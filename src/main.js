@@ -7133,15 +7133,21 @@ function friendsVisitBlocked(options) {
   const theme = getActiveTheme();
   return !theme || theme._id !== "clawd" || getCompanionDebugBlockReason(options) !== null;
 }
+// Awake: idle, or mid-walk in Free roam (the companion's scene stops the
+// walk when it starts). Not asleep, dozing, yawning or waking: the doze
+// guard can say free while nothing has woken him yet.
+function isFriendsPetAwake() {
+  const state = _state.getCurrentState();
+  return state === "idle" || state === "roam";
+}
 // Hosting: "off" while visits are switched off. A new guest also needs the pet
-// free for idle and awake (idle, as the companion's scenes ask: the doze guard
-// can say free while nothing has woken him yet); once one is here only work
-// sends him home (asked every 500 ms then, and the host opening his own menu
-// must not end the visit).
+// free for idle and awake; once one is here only work sends him home (asked
+// every 500 ms then, and the host opening his own menu must not end the
+// visit).
 function canHostFriendsVisit(guestHere) {
   if (_settingsController.get("lanFriendsVisits") !== true) return "off";
   if (friendsVisitBlocked()) return false;
-  return guestHere === true || (isPetFreeForIdle() && _state.getCurrentState() === "idle");
+  return guestHere === true || (isPetFreeForIdle() && isFriendsPetAwake());
 }
 // Travelling: "Accept visits" is about hosting, so it is not asked here. By
 // box he must be free for idle and awake, as for a new guest. Thrown (phase
@@ -7149,7 +7155,7 @@ function canHostFriendsVisit(guestHere) {
 // he leaves: the throw is no reason to stay home, work still is.
 function canTravelToFriend(mode) {
   if (mode === "thrown") return !friendsVisitBlocked({ inFlight: true });
-  return !friendsVisitBlocked() && isPetFreeForIdle() && _state.getCurrentState() === "idle";
+  return !friendsVisitBlocked() && isPetFreeForIdle() && isFriendsPetAwake();
 }
 // A throw leaves for a friend only through an outer edge of the screen, the
 // window rect `at` it reaches there: with another of our monitors beside it
@@ -7333,10 +7339,10 @@ function readFriendsBallHooks() {
     openBall: openFriendsBall,
     canPlay: () => !friendsBallBlocked(),
     // A new rally (our serve, or a friend's coming in) also needs a pet that
-    // can start a scene now, as a new guest does: awake, idle, nothing
-    // paused. Asleep, he would only drop the ball and lose a game he never
-    // played. Once a rally is on, canPlay alone keeps it.
-    canStart: () => !friendsBallBlocked() && isPetFreeForIdle() && _state.getCurrentState() === "idle",
+    // can start a scene now, as a new guest does: awake (idle or walking),
+    // nothing paused. Asleep, he would only drop the ball and lose a game he
+    // never played. Once a rally is on, canPlay alone keeps it.
+    canStart: () => !friendsBallBlocked() && isPetFreeForIdle() && isFriendsPetAwake(),
     getHostBounds: () => friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
     getWorkArea: friendsPetWorkArea,
     outerSide: () => friendsBallRules().outerSideFor({

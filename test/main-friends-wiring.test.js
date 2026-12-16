@@ -327,6 +327,11 @@ it("hosting asks the switch, work, the theme and, until a guest is here, a pet f
   }
   h.ctx.petState = "idle";
   assert.deepEqual([canHost(false), canTravel("box")], [true, true]);
+  // Free roam: a walk is "roam", and he is just as awake. The companion's
+  // scene stops the walk when the guest, or the box, comes.
+  h.ctx.petState = "roam";
+  assert.deepEqual([canHost(false), canTravel("box")], [true, true], "mid-walk");
+  h.ctx.petState = "idle";
 });
 
 it("a visit gets the pet, our personality and the clawd art; one skit by name only outside the package", () => {
@@ -652,8 +657,12 @@ it("a ball game gets the pet, one ball window controller, the pet's body and scr
   assert.equal(ball.canStart(), false);
   assert.equal(ball.canPlay(), true, "a rally under way goes on");
   h.ctx.petFree = true;
-  h.ctx.petState = "sleeping";
-  assert.equal(ball.canStart(), false, "only from idle");
+  for (const state of ["yawning", "dozing", "sleeping", "waking", "working"]) {
+    h.ctx.petState = state;
+    assert.equal(ball.canStart(), false, `${state}: only awake`);
+  }
+  h.ctx.petState = "roam";
+  assert.equal(ball.canStart(), true, "mid-walk in Free roam: awake");
   h.ctx.petState = "idle";
   h.ctx.working = true;
   assert.equal(ball.canStart(), false, "work blocks it too");
