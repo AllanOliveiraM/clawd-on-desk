@@ -19,12 +19,12 @@ Settings → Friends → `Visit` next to a friend who is online, or right-click 
 - **Ten things to do together** — a hello, then two or three of: boo, poke war, coffee, toys, catch, a party, a nap, copycat, and hide and seek. Both personalities pick which.
 - **Back home** — after the scenes (never much more than 2 minutes) he climbs back into the box, it floats away on two balloons, and he climbs out at home.
 - **Call back, send home** — click the box to call him back. The host can right-click the guest → `Send home`. Both are also in the `Friends` submenu and on the Friends page.
-- **Work always wins** — an agent starting, a permission or Do Not Disturb on either computer, or a click or drag on its own Clawd, ends the visit at once: your Clawd is home right away, and a guest is gone within 4 seconds. Clicking the guest only makes him react.
+- **Work always wins** — an agent starting, a permission, Do Not Disturb or dragging its own Clawd, on either computer, ends the visit at once: your Clawd is home right away, and a guest is gone within 4 seconds. A click on the host's own Clawd plays its reaction (when it cuts his part of a scene, the guest leaves too). Clicking the guest only makes him react.
 - **Accept visits** — on by default, under Settings → Friends. A Clawd that is busy, asleep or in Do Not Disturb says no, and a short bubble on your screen says so.
 
 ### Privacy
 
-- **What a visit sends** — a few short messages (ask, yes or no, start, call back, home) and the names of the scenes played. The guest is drawn with the other computer's own art; only the names of the pieces he wears travel, not his body color.
+- **What a visit sends** — a few short messages (ask, yes or no, start, call back, home) and the names of the scenes played. The guest is drawn with the other computer's own art: what travels is the names of the pieces he wears and his body color, as an id from the wardrobe catalogue, which the other computer turns into its own fixed color.
 - **The rest as in 1.7.0.15** — your Clawd's name and a fixed id of this install are announced on the local network so other Clawds can find it; everything between two friends goes encrypted. Never your work, sessions, files, window titles, computer name or user name.
 
 ### Also for friends
