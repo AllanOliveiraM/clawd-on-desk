@@ -970,6 +970,34 @@ test("inviting someone whose bubble for us is up: the lower id's invitation stil
   }
 });
 
+test("an invitation claiming the id we invite, from another address, is no crossing", async (t) => {
+  for (const spoofFirst of [false, true]) {
+    const { a, b } = await twoLinks(t);
+    // Anyone can reveal Bia's public key; only Bia's address is Bia.
+    const spoof = async () => {
+      const m = raw(t, a.port, { localAddress: "127.0.0.5" });
+      await m.opened;
+      const key = b.store.identity().publicKey;
+      const r = randomNonce();
+      m.send({ t: "pair-request", v: 1, name: "Bia?", commit: commitOf(key, r) });
+      assert.equal(JSON.parse(await m.recv()).t, "pair-keys");
+      m.send({ t: "pair-reveal", pub: key, r });
+      const shown = await a.next("invite");
+      assert.equal(shown.name, "Bia?", "an ordinary invitation, with its bubble");
+    };
+    if (spoofFirst) await spoof();
+    a.link.invite({ address: HOST, port: b.port });
+    const asked = await b.next("invite");
+    await a.next("invite-code");
+    if (!spoofFirst) await spoof();
+    await sleep(50);
+    assert.deepEqual([a.count("invite-result"), a.count("invite-closed")], [0, 0], `neither ends the other (${spoofFirst})`);
+    b.link.answerInvite(asked.inviteId, true);
+    assert.deepEqual(await a.next("invite-result"), { status: "accepted", friend: { id: b.id, name: "Bia" } });
+    await Promise.all([a.next("online"), b.next("online")]);
+  }
+});
+
 test("the line is handed over only to one that proved the key", async (t) => {
   const a = await makeLink(t);
   const friend = createIdentity();

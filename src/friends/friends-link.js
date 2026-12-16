@@ -227,6 +227,7 @@ function createFriendsLink({
   function newConn(ws, role, ip) {
     const conn = {
       ws, role, ip,
+      dialedIp: null, // on a line we opened: the IP its socket reached
       phase: role === "client" ? "connecting" : "start",
       closed: false,
       step: null,
@@ -285,6 +286,9 @@ function createFriendsLink({
       return null;
     }
     const conn = newConn(ws, "client", null);
+    ws.on("upgrade", (response) => {
+      try { conn.dialedIp = remoteIp(response.socket.remoteAddress); } catch {}
+    });
     ws.on("open", () => onOpen(conn));
     arm(conn);
     return conn;
@@ -720,6 +724,11 @@ function createFriendsLink({
   function settleCrossing(conn, id, mine) {
     const other = otherPairing(id, conn);
     if (!other || other.mine === mine) return false;
+    // An id is not proven before the key is: anyone can reveal someone's
+    // public key. Only an invitation from the address ours reached crosses it;
+    // any other one is an ordinary invitation.
+    const [ours, theirs] = mine ? [conn, other.conn] : [other.conn, conn];
+    if (!ours || !theirs || !ours.dialedIp || ours.dialedIp !== theirs.ip) return false;
     const keepThis = (mine ? self.id : id) < (other.mine ? self.id : id);
     const loser = keepThis ? other : { conn, mine };
     if (loser.mine && outgoing && outgoing.conn === loser.conn) finishInvite(outgoing, "crossed");
