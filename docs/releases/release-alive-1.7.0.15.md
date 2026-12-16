@@ -27,7 +27,7 @@ Settings → Friends → `Make friends on this network`. It needs Clawd Alive on
 - **What travels** — your Clawd's name, personality, mood and outfit, and when it waves or parties. Never your work, sessions, files, window titles, computer name or user name.
 - **Announced in the open** — while Friends is on, your Clawd's name and a fixed id of this install are announced to the local network, unencrypted, about every 30 seconds, so other Clawds can find it.
 - **Encrypted** — everything else between two friends goes encrypted with a key only those two Clawds have.
-- **No invitation spam** — during Do Not Disturb an invitation waits on the Friends page instead of in a bubble. After `Not now`, or an invitation left unanswered, that computer cannot invite again for 10 minutes, and at most 3 invitations reach your screen in 10 minutes.
+- **No invitation spam** — during Do Not Disturb an invitation waits on the Friends page instead of in a bubble. After `Not now`, an invitation left unanswered or one withdrawn while on screen, that computer cannot invite again for 10 minutes, and at most 3 invitations reach your screen in 10 minutes.
 
 Guest networks keep devices apart, so Clawds there do not see each other. With `ufw` active, open the ports on both computers: `sudo ufw allow 23390:23394/tcp` and `sudo ufw allow 23395/udp`.
 

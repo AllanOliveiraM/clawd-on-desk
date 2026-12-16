@@ -358,7 +358,7 @@ Mini 状态映射：
   - `friends-protocol.js`：线上的词汇。端口、组播地址、公告与消息的解析器（只返回已知字段的新副本，或 null）、`sanitizeProfile`
   - `friends-discovery.js`：组播公告，启动时 0 / 1 / 3 s 各一次，之后每 30 s ± 5 s；95 s 没听到即移除；在每个外部 IPv4 接口上发送，按 id 认人而不是按地址。`CLAWD_FRIENDS_NO_MULTICAST=1` 时不开 socket（双实例测试用）
   - `friends-channel.js`：纯加密，无 I/O。X25519 身份、6 位验证码、HKDF 派生的配对密钥与会话密钥、AES-256-GCM 封帧（计数器 IV，打不开、乱序或重放即断开）
-  - `friends-link.js`：WebSocket 服务与客户端。拒绝带 `Origin` 头的连接（网页碰不到 Clawd）；邀请握手 commit → keys → reveal → 验证码 → accept，邀请 90 s 过期；每个好友一条加密会话，id 小的一方拨号，ping 20 s、静默 60 s 断开，重拨退避 5 / 15 / 60 / 300 s；连接数（总共 40 个 TCP，每个 IP 最多 8 个）、每 IP 配对次数、每秒消息数都有上限。防骚扰：邀请被拒（「以后再说」）、过期或被屏蔽后，该 IP 的配对请求 10 分钟内一律静默关闭；每 10 分钟最多 3 个邀请出现在屏幕上（气泡或设置页），超出的静默关闭；`blockInvite(inviteId)` 拒绝当前邀请并屏蔽邀请者的 id（reveal 之后才知道）
+  - `friends-link.js`：WebSocket 服务与客户端。拒绝带 `Origin` 头的连接（网页碰不到 Clawd）；邀请握手 commit → keys → reveal → 验证码 → accept，邀请 90 s 过期；每个好友一条加密会话，id 小的一方拨号，ping 20 s、静默 60 s 断开，重拨退避 5 / 15 / 60 / 300 s；连接数（总共 40 个 TCP，每个 IP 最多 8 个）、每 IP 配对次数、每秒消息数都有上限。防骚扰：邀请被拒（「以后再说」）、过期、被屏蔽，或出现在屏幕上之后被邀请方撤回（关闭或违规断开）后，该 IP 的配对请求 10 分钟内一律静默关闭；每 10 分钟最多 3 个邀请出现在屏幕上（气泡或设置页），超出的静默关闭；`blockInvite(inviteId)` 拒绝当前邀请（该 IP 同样等 10 分钟），邀请者不是好友时再屏蔽它的 id。reveal 里只有公钥，而任何 Clawd 都会把公钥发给来请求配对的人，接受之前没有证明私钥，所以邀请卡片上的屏蔽从不屏蔽或移除好友；好友只能在自己那一行屏蔽，那里的会话证明了身份
   - `friends-store.js`：userData 下的 `lan-friends.json`（0600，tmp + rename 原子写入），存本机身份、好友和屏蔽列表。文件读不了或由更新的版本写入时只读，网络保持关闭，绝不覆盖
   - `friends-bubble.js`：更新气泡里的邀请（接受 / 以后再说）和挥手气泡；等气泡空闲再显示，从不挤掉更新提示。DND 期间邀请不出气泡（只在设置页），DND 开启时收起，结束后 2 s 内回来；DND 期间也没有挥手气泡
   - `friends-service.js`：把上面几个组合成 main 开关的一个服务。决定谁拨号（看不见的好友按添加时的地址）、发送 profile、挥手、派对，并向设置页和右键菜单提供 `snapshot()` / `action()`（含 `block-invite`）。按地址邀请只接受 IPv4（服务只监听 IPv4），IPv6 地址返回 `ipv6`
