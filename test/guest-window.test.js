@@ -13,6 +13,7 @@ const { fileURLToPath } = require("node:url");
 const themeLoader = require("../src/theme-loader");
 const { createGuestWindow, facing } = require("../src/friends/guest-window");
 const { cleanName } = require("../src/friends-name");
+const { PET_TINT_CATALOG } = require("../src/pet-customization-catalog");
 
 const ROOT = path.resolve(__dirname, "..");
 themeLoader.init(path.join(ROOT, "src"));
@@ -484,8 +485,9 @@ test("plays any animation, @ keys turned towards the host, and resolves at its e
 test("everything he shows or wears comes from the app's own folders", async (t) => {
   const h = harness(t);
   const w = await h.opened({ head: "top-hat", eyes: "sunglasses", neck: "scarf", back: "angel-wings", mouth: "cigarette" });
-  const [slots] = w.wears();
+  const [{ tint, ...slots }] = w.wears();
   assert.deepEqual(Object.keys(slots).sort(), ["back", "eyes", "head", "mouth", "neck"]);
+  assert.deepEqual(tint, { id: "none", filter: "" }, "no tint: his own color");
   for (const [slot, entry] of Object.entries(slots)) {
     assert.ok(entry, `${slot} is worn`);
     const file = fileURLToPath(entry.payload.assetUrl);
@@ -510,12 +512,34 @@ test("everything he shows or wears comes from the app's own folders", async (t) 
   }
   // wear() replaces the whole outfit; a piece this version does not know is left off.
   h.guest.wear({ head: "space-helmet", eyes: "../../etc/passwd", tint: "gold" });
-  const bare = w.wears().at(-1);
+  const { tint: gold, ...bare } = w.wears().at(-1);
   assert.deepEqual(Object.values(bare), [null, null, null, null, null]);
+  assert.equal(gold.id, "gold");
   h.guest.wear({ neck: "scarf" });
   const scarf = w.wears().at(-1);
   assert.equal(scarf.neck.payload.id, "scarf");
   assert.equal(scarf.head, null);
+});
+
+test("his body color is the filter our own catalogue has for his tint id, and nothing else", async (t) => {
+  const recipe = (id) => PET_TINT_CATALOG.find((entry) => entry.id === id).filter;
+  const h = harness(t);
+  const w = await h.opened({ head: "top-hat", tint: "gold" });
+  assert.deepEqual(w.wears()[0].tint, { id: "gold", filter: recipe("gold") });
+  assert.ok(recipe("gold"), "gold is a color");
+  h.guest.wear({ tint: "mono" });
+  assert.deepEqual(w.wears().at(-1).tint, { id: "mono", filter: recipe("mono") }, "a new look, a new color");
+  // Anything that is not one of our tint ids is his own color: no CSS ever
+  // comes from the network.
+  for (const tint of ["neon", "hue-rotate(90deg)", "url(#x)", { id: "gold", filter: "url(#x)" }, ["gold"], 7, null, "__proto__", "none"]) {
+    h.guest.wear({ tint });
+    assert.deepEqual(w.wears().at(-1).tint, { id: "none", filter: "" }, JSON.stringify(tint));
+  }
+  // A host theme that cannot be tinted draws him in his own color, as it
+  // draws the host.
+  const plain = harness(t, { theme: { ...THEME, _capabilities: { ...THEME._capabilities, petTint: false } } });
+  const p = await plain.opened({ tint: "gold" });
+  assert.deepEqual(p.wears()[0].tint, { id: "none", filter: "" });
 });
 
 test("a click makes him react on that side, then he goes back to what he was doing", async (t) => {

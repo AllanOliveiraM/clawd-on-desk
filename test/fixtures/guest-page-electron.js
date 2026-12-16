@@ -14,7 +14,7 @@ const { app, BrowserWindow, net, protocol } = require("electron");
 const ROOT = path.resolve(__dirname, "..", "..");
 const SRC = path.join(ROOT, "src");
 const themeLoader = require(path.join(SRC, "theme-loader"));
-const { buildPetAccessorySlotsCandidate } = require(path.join(SRC, "pet-customization-catalog"));
+const { buildPetAccessorySlotsCandidate, resolvePetTintPayload } = require(path.join(SRC, "pet-customization-catalog"));
 const { getAssetRectScreen } = require(path.join(SRC, "hit-geometry"));
 
 const SCALE = Number(process.env.CLAWD_GUEST_SCALE) || 1;
@@ -62,6 +62,17 @@ async function until(check, what, timeoutMs = 5000) {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Reads until `ok` holds: what the page does after a guest:* message.
+async function eventually(read, ok, what, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(value)}`);
+    await sleep(20);
+  }
+}
 const near = (a, b) => !!a && !!b && Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1;
 const fmt = (point) => (point ? `${point.x.toFixed(2)},${point.y.toFixed(2)}` : "nowhere");
 
@@ -410,6 +421,34 @@ async function main() {
     const seen = partly.slots[slot];
     assert.ok(near(seen.actual, seen.expected), `${slot} without the missing pieces at ${fmt(seen.actual)}, the layout says ${fmt(seen.expected)}`);
   }
+
+  // His body color: the filter main took from our own catalogue for his tint
+  // id goes on his body only, as on the pet and in the Friends tab, stays on
+  // through new animations and comes off with a look without it. A filter
+  // made of anything but the catalogue's own functions is never applied.
+  const gold = resolvePetTintPayload("gold", theme);
+  assert.ok(gold.id === "gold" && gold.filter, "the clawd theme takes a tint");
+  const filters = () => run(() => ({
+    bodies: [...window.probe.stage.querySelectorAll("object")].map((el) => getComputedStyle(el).filter),
+    pieces: ["back", "neck", "eyes", "head", "mouth"].map((slot) => getComputedStyle(window.probe.piece(slot)).filter),
+  }));
+  const bodiesAre = (filter) => (seen) => seen.bodies.length === 1 && seen.bodies[0] === filter;
+  win.webContents.send("guest:wear", { ...slots, tint: gold });
+  await show("clawd-idle-follow.svg");
+  const tinted = await eventually(filters, bodiesAre(gold.filter), "the gold body");
+  assert.deepEqual(tinted.pieces, ["none", "none", "none", "none", "none"], "the clothes keep their own colors");
+  await shot("tinted");
+  await show("clawd-react-left.svg");
+  await eventually(filters, bodiesAre(gold.filter), "the gold body in a new animation");
+  win.webContents.send("guest:wear", slots);
+  await eventually(filters, bodiesAre("none"), "his own color again");
+  for (const filter of ["url(#x)", "blur(4px)", "hue-rotate(90deg) url(x)", "var(--tint)", "hue-rotate(90deg);color:red", 7]) {
+    win.webContents.send("guest:wear", { ...slots, tint: gold });
+    await eventually(filters, bodiesAre(gold.filter), "gold again");
+    win.webContents.send("guest:wear", { ...slots, tint: { id: "gold", filter } });
+    await eventually(filters, bodiesAre("none"), `no filter for ${JSON.stringify(filter)}`);
+  }
+  await show("clawd-idle-follow.svg");
 
   // Rotation turns the whole stage about the window's middle, clothes and all.
   win.webContents.send("guest:wear", slots);

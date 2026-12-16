@@ -13,10 +13,14 @@
 //     only once it has loaded, so no frame is ever empty, and he turns round
 //     with it. Resolves once it is on screen, at once when a newer show
 //     overtakes it, and when it cannot load (the old animation stays on).
-//   wear(slots): slots = { back, neck, eyes, head, mouth }, each
+//   wear(slots): slots = { back, neck, eyes, head, mouth, tint }, each piece
 //     { payload: { id, assetFile, assetUrl, aspect, widthScale, offsetY }, attachments }
 //     or null. A slot left out is taken off. A piece that does not load stays
-//     off and the others are worn.
+//     off and the others are worn. tint = { id, filter }: his body color, a
+//     CSS filter main took from the app's own catalogue by the tint's id
+//     (src/pet-customization-catalog.js). It goes on the body only, never on
+//     the pieces, as on the pet; a filter made of anything but the
+//     catalogue's own functions is not applied, and no tint is his own color.
 //   setRotation(degrees): turns the whole stage, clothes and all, about its middle.
 //   dispose(): removes everything and settles a pending show.
 (function exposeDressedSprite(root, factory) {
@@ -38,8 +42,20 @@
   const DOCUMENT_RETRY_MS = 16;
   const DOCUMENT_RETRIES = 60;
   const SAFE_TARGET = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
+  // The functions a tint in the catalogue is made of, as the pet's renderer
+  // checks them (src/renderer.js): no url(), no var(), nothing else.
+  const TINT_TOKEN = /^(?:hue-rotate\(-?\d+(?:\.\d+)?deg\)|(?:saturate|brightness|contrast|sepia|grayscale)\(\d+(?:\.\d+)?\))$/;
+  const MAX_TINT_LENGTH = 240;
 
   const isObject = (value) => !!value && typeof value === "object";
+
+  // The filter of a tint, or "" (his own color).
+  function tintFilter(tint) {
+    if (!isObject(tint) || typeof tint.filter !== "string") return "";
+    const filter = tint.filter.trim();
+    if (!filter || filter.length > MAX_TINT_LENGTH) return "";
+    return filter.split(/\s+/).every((token) => TINT_TOKEN.test(token)) ? filter : "";
+  }
 
   function createDressedSprite({ root, layout, descriptors, gaze = null, raf } = {}) {
     const doc = root.ownerDocument;
@@ -78,6 +94,7 @@
     let pending = null; // { el, file, rect, mirror, resolve, timer }: the body loading
     let facingLeft = false;
     let rotation = 0;
+    let bodyFilter = ""; // his body color, on every body <object>
     let scheduled = false;
     let disposed = false;
     const eyesByDocument = new WeakMap();
@@ -283,8 +300,14 @@
       piece.el.src = url;
     }
 
+    function setTint(tint) {
+      bodyFilter = tintFilter(tint);
+      for (const el of bodyLayer.querySelectorAll("object")) el.style.filter = bodyFilter;
+    }
+
     function wear(slots) {
       if (disposed) return;
+      setTint(isObject(slots) ? slots.tint : null);
       for (const slot of SLOTS) {
         const piece = pieces[slot];
         const entry = isObject(slots) ? slots[slot] : null;
@@ -382,6 +405,7 @@
           height: `${box.height * 100}%`,
           opacity: "0",
           pointerEvents: "none",
+          filter: bodyFilter,
         });
         const request = { el, file, rect: box, mirror: mirror === true, resolve, timer: null };
         pending = request;

@@ -28,7 +28,8 @@
 //     "close" | "beside" | "near" | "far" (on the side he is on) or "behind"
 //     (beside, on the other side). True once he is there.
 //   side() -> "left" | "right": the side of the host he is on.
-//   wear(look): the whole outfit, as normalizeLook (src/pet-wardrobe.js) gives it.
+//   wear(look): the whole outfit and his body color, as normalizeLook
+//     (src/pet-wardrobe.js) gives them.
 //   fly() -> Promise<false>: phase C.
 //   leave({ quick }) -> Promise<void>: into the box, the box lifted away, the
 //     window closed. Quick cuts what he is doing and is over within 4 s.
@@ -52,7 +53,7 @@ const { pathToFileURL } = require("node:url");
 const themeLoader = require("../theme-loader");
 const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox } = require("../hit-geometry");
 const { createHitboxRuntime, resolveHitBoxForSvg } = require("../state-hitbox-resolver");
-const { buildPetAccessorySlotsCandidate } = require("../pet-customization-catalog");
+const { buildPetAccessorySlotsCandidate, resolvePetTintPayload } = require("../pet-customization-catalog");
 const { ENTER_MARGIN, LEAVE_MARGIN } = require("../companion-pet-hit");
 const { IME_EDIT_PET_FADE_OPACITY } = require("../topmost-runtime");
 const { keepOutOfTaskbar: keepOutOfTaskbarDefault } = require("../taskbar");
@@ -350,10 +351,18 @@ function createGuestWindow({
     }));
   }
 
+  // His body color: the filter our own catalogue has for his tint id, as the
+  // host's theme draws the host's (none when it takes no tint). Nothing from
+  // the network ever becomes CSS: an id we do not know is his own color.
+  function tintFor(theme, worn) {
+    return resolvePetTintPayload(typeof worn.tint === "string" ? worn.tint : "none", theme);
+  }
+
   function sendWear() {
     if (!alive() || !ready) return;
     try {
-      win.webContents.send("guest:wear", slotsFor(getTheme(), look));
+      const theme = getTheme();
+      win.webContents.send("guest:wear", { ...slotsFor(theme, look), tint: tintFor(theme, look) });
     } catch (err) {
       warn("could not dress him", err);
     }
