@@ -40,6 +40,13 @@
 // bounces as always (a late yes gets visit-cancel too). A thrown ask that
 // comes to nothing is never a refusal: he just bounced.
 //
+// Between the wall and the box: the drag pose a hand throw leaves on him
+// ends with the flight, and the pet is free again (idle no longer paused)
+// a frame or two later, once the renderer answers. The box tries again
+// every BOX_TRY_MS until then, BOX_WAIT_MS at most, and then gives up
+// (visit-cancel). The caller hears once how it went (wallHit's afterWall):
+// away (the box took his place) or not (he never left).
+//
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
 //   canTravel, timers, now, random, onChange, onRefused, onVisited, selfId,
 //   personality, hasArt, skit, setHead, ownHat, friendLevel, onHatTaken,
@@ -89,7 +96,7 @@
 //
 // -> { go(friendId): { ok, reason? },
 //      throwTo(friendId, { flight, side, speed, etaMs }),
-//      wallHit({ flight, side, vx, vy, y }), withdrawThrow(flight?), recall(),
+//      wallHit({ flight, side, vx, vy, y }, afterWall?), withdrawThrow(flight?), recall(),
 //      sendGuestHome(), receive(friendId, message), friendOffline(friendId),
 //      hatChanged(),
 //      state(), dispose() }
@@ -104,7 +111,11 @@
 //     is taken back: that flight is over, whatever this one turns out to be.
 //   wallHit(): he reached the wall (y: 0 at the top, 1 on the floor). true
 //     only for the wall of the flight that asked, and only when the friend
-//     already said yes: he leaves through it.
+//     already said yes: he leaves through it. Then, never before wallHit
+//     returns, afterWall(away) once: true when the box took his place, false
+//     when the trip was given up before it did (the pet never got free, a
+//     recall, the line lost, dispose). Either way it is time to drop what
+//     stands at the wall: the box, or him.
 //   withdrawThrow(flight): that flight is over without leaving (caught,
 //     landed, replaced): its ask is taken back with visit-cancel. With no
 //     flight, whichever thrown ask is waiting. True when there was one.
@@ -166,6 +177,11 @@ const MAX_SKITS = 8;
 const THROW_MIN_SPEED = 900;
 // A thrown ask waits for its wall twice the time it should take, plus this.
 const THROW_LATE_MS = 1000;
+// At the wall, the box waits for the pet to be free (a hand throw's drag
+// pose clears a frame or two after the flight): a try every frame, this
+// long at most.
+const BOX_TRY_MS = 16;
+const BOX_WAIT_MS = 300;
 // The flight a thrown visit-start carries, as the protocol checks it.
 const THROW_MAX_SPEED = 10_000;
 const VISIT_ID_RE = /^[a-z0-9-]{1,32}$/;
@@ -370,7 +386,7 @@ function createVisits({
   const onlySkit = typeof skit === "string" && skit !== "hello" && Object.hasOwn(SKITS, skit) ? SKITS[skit] : null;
   // The traveler's side: { friendId, visitId, mode, phase, started, timer,
   // leftAt, returnedAt, homeHeard }; thrown also { flight, side, yes, fly,
-  // boxing }.
+  // boxing, afterWall }.
   let trip = null;
   let host = null; // the host's side: see onAsk
   let disposed = false;
@@ -590,8 +606,22 @@ function createVisits({
     trip = null;
     t.timer = cancel(t.timer);
     unwatchIfIdle();
+    leftWall(t, false);
     changed();
     if (t.started) visited(t.friendId);
+  }
+
+  // The wall he went through is settled: the box took his place (away), or
+  // the trip is over before it did. Once.
+  function leftWall(t, away) {
+    const fn = t.afterWall;
+    if (typeof fn !== "function") return;
+    t.afterWall = null;
+    try {
+      fn(away === true);
+    } catch (err) {
+      warn("could not settle the wall", err);
+    }
   }
 
   // ── thrown (phase C) ──
@@ -621,7 +651,7 @@ function createVisits({
     if (!yes(() => canTravel("thrown"))) return fail("cannot");
     const t = {
       friendId, visitId: newVisitId(), mode: "thrown", phase: "asking", started: false, timer: null, leftAt: null,
-      returnedAt: null, flight: flightOf(flight), side, yes: false, fly: null, boxing: false,
+      returnedAt: null, flight: flightOf(flight), side, yes: false, fly: null, boxing: false, afterWall: null,
     };
     trip = t;
     const eta = Number.isFinite(etaMs) && etaMs >= 0 ? etaMs : ASK_MS;
@@ -640,7 +670,7 @@ function createVisits({
     return { ok: true };
   }
 
-  function wallHit(info) {
+  function wallHit(info, afterWall) {
     const t = trip;
     if (disposed || !t || t.mode !== "thrown" || t.phase !== "asking") return false;
     t.timer = cancel(t.timer);
@@ -658,26 +688,43 @@ function createVisits({
     t.leftAt = now();
     t.fly = fly;
     t.boxing = true;
+    t.afterWall = typeof afterWall === "function" ? afterWall : null;
     changed();
-    // The flight ends right after this answer; then the closed box takes his
-    // place (thrown: no boxIn, he is already gone).
+    // The flight ends right after this answer (and with it the drag pose);
+    // then the closed box takes his place (thrown: no boxIn, he is already
+    // gone).
     t.timer = later(() => {
       t.timer = null;
-      t.boxing = false;
-      boxUp(t);
+      boxUp(t, 0);
     }, 0);
     watchSoon();
     return true;
   }
 
-  function boxUp(t) {
+  // `waited`: ms since the first try. While the pet is not free yet (the
+  // renderer has not let go of the drag pose) the box tries again.
+  function boxUp(t, waited) {
     if (trip !== t || t.phase !== "leaving") return;
+    t.boxing = false;
     const started = petDoes("startAway", {
       thrown: true,
       onAway: () => tripAway(t),
       onEnded: (reason) => tripEnded(t, reason),
     }) === true;
-    if (trip !== t || started) return;
+    if (trip !== t) return;
+    if (started) {
+      leftWall(t, true);
+      return;
+    }
+    if (waited < BOX_WAIT_MS) {
+      t.boxing = true;
+      const next = Math.min(BOX_TRY_MS, BOX_WAIT_MS - waited);
+      t.timer = later(() => {
+        t.timer = null;
+        boxUp(t, waited + next);
+      }, next);
+      return;
+    }
     tell(t.friendId, { t: "visit-cancel", visitId: t.visitId });
     endTrip(t);
   }
@@ -1314,6 +1361,7 @@ function createVisits({
         tell(t.friendId, { t: t.started ? "visit-recall" : "visit-cancel", visitId: t.visitId });
         petDoes("endAway");
       }
+      leftWall(t, false);
     }
     if (v) closeHost(v, "visit-cancel");
     loans.dispose(); // every hat back on its own head, and the friend told

@@ -6348,6 +6348,8 @@ function createWindow() {
     endGravityPress: () => _gravity.endPress(),
     isGravityFalling: () => _gravity.isFalling(),
     setGravityFallEndHandler: (handler) => _gravity.setFallEndHandler(handler),
+    // Clawd Amigos: the box in his place drops a late drag resume's state.
+    isPetAway: () => _companion.isAway(),
     beginDragSnapshot: () => beginDragSnapshot(),
     clearDragSnapshot: () => clearDragSnapshot(),
     syncHitWin: () => syncHitWin(),
@@ -7179,18 +7181,24 @@ function noteFriendsThrow(info) {
   }
 }
 // ... and the wall: true when he leaves through it for the friend's screen.
-// The flight ends there, in the air; right after, the box takes his place
-// (the visit's own 0 ms timer comes first) and drops to the floor. If the
-// trip fell through meanwhile, he drops instead.
+// The flight ends there, in the air, and with it the drag pose of a hand
+// throw; once the pet is free again the box takes his place, and only then
+// does it drop to the floor. If the trip is given up first (the pet never
+// got free, a recall), he drops instead, as a throw that went nowhere.
 function friendsWallHit(info) {
   if (!_friends) return false;
   let exits = false;
+  let dropped = false;
+  const drop = () => {
+    if (!exits || dropped) return;
+    dropped = true;
+    _gravity.startFall();
+  };
   try {
-    exits = _friends.wallHit(info) === true;
+    exits = _friends.wallHit(info, drop) === true;
   } catch {
     exits = false;
   }
-  if (exits) setTimeout(() => _gravity.startFall(), 0);
   return exits;
 }
 // ... or the flight that asked is over without leaving (caught, landed,

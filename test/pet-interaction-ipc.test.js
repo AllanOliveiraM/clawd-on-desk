@@ -382,6 +382,37 @@ test("resume-from-reaction from an earlier gesture is dropped once the holding p
   ]);
 });
 
+test("a drag's late resume never lands its state on the box that took his place (thrown to a friend)", () => {
+  // A hand throw through the wall: the drag pose ends with the flight, the
+  // box takes his place once the pet is free, and a drag resume that comes
+  // after that is the old gesture's: its idle would cut the box and bring
+  // him home at once.
+  let away = false;
+  const { ipcMain, calls } = createHarness({ extra: { isPetAway: () => away } });
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+  const unpaused = () => calls.filter(([name, value]) => name === "setIdlePaused" && value === false).length;
+
+  away = true;
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+  assert.deepStrictEqual(stateChanges(), [], "the box stays");
+  assert.strictEqual(unpaused(), 1, "cursor polling still resumes");
+
+  // A click reaction's resume is the click's own (a click on the box calls
+  // him home anyway): delivered.
+  ipcMain.send("resume-from-reaction");
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+  // Home again: a drag's resume delivers the state as always.
+  away = false;
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+  assert.strictEqual(stateChanges().length, 2);
+  // A broken hook is no box.
+  const broken = createHarness({ extra: { isPetAway: () => { throw new Error("boom"); } } });
+  broken.ipcMain.send("resume-from-reaction", { fromDrag: true });
+  assert.strictEqual(broken.calls.filter(([, channel]) => channel === "state-change").length, 1);
+});
+
 test("a click reaction's resume is delivered even when a drag press holds the lock", () => {
   // Only a drag's late resume can replace a new drag pose, so only that one is
   // dropped. endReaction() sends its resume without the drag mark.

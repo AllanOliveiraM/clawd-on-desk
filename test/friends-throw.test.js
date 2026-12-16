@@ -408,14 +408,49 @@ test("the box cannot take his place at home: the friend is told and nobody flies
   a.pet.refuse = true;
   a.visits.throwTo(B, THROW);
   await w.clock.advance(2 * LATENCY_MS);
-  assert.equal(a.visits.wallHit(WALL), true);
-  await w.clock.advance(0);
-  assert.deepEqual(a.pet.log, [["startAway", true]]);
+  const dropped = [];
+  assert.equal(a.visits.wallHit(WALL, (away) => dropped.push(away)), true);
+  await w.clock.advance(299);
+  assert.ok(a.pet.log.length > 1, "he keeps trying while the pet is not free");
+  assert.deepEqual(w.types(), ["visit-ask", "visit-yes"], "for up to 300 ms");
+  assert.deepEqual(dropped, [], "meanwhile he stays where he left the screen");
+  await w.clock.advance(1);
+  assert.ok(a.pet.log.every((entry) => entry[0] === "startAway" && entry[1] === true));
   assert.deepEqual(w.types(), ["visit-ask", "visit-yes", "visit-cancel"]);
   assert.deepEqual(a.visits.state(), { away: null, guest: null });
-  await w.clock.advance(100);
+  assert.deepEqual(dropped, [false], "then he falls, as a throw that went nowhere");
+  const tries = a.pet.log.length;
+  await w.clock.advance(1000);
+  assert.equal(a.pet.log.length, tries, "and stops trying");
   assert.equal(w.nodes[B].guests.length, 0);
   assert.deepEqual(w.nodes[B].visits.state(), { away: null, guest: null });
+  assert.deepEqual(dropped, [false]);
+});
+
+test("a real hand throw: the drag pose holds idle paused at the wall, and the box comes once it clears", async () => {
+  // The renderer's drag pose pauses idle (main's idlePaused) and main holds
+  // that pose through the flight: it ends only at the wall, and the pause
+  // clears when the renderer answers, a frame or two later. Until then the
+  // companion refuses the box (canStartSocial is isPetFreeForIdle).
+  const w = world();
+  const a = w.nodes[A];
+  a.visits.throwTo(B, THROW);
+  await w.clock.advance(2 * LATENCY_MS);
+  a.pet.refuse = true; // idlePaused: the drag pose is still on
+  const dropped = [];
+  assert.equal(a.visits.wallHit(WALL, (away) => dropped.push(away)), true);
+  w.clock.timers.setTimeout(() => { a.pet.refuse = false; }, 15); // the renderer's answer
+  await w.clock.advance(0);
+  assert.deepEqual(a.pet.log, [["startAway", true]], "refused at first");
+  assert.deepEqual(dropped, [], "no drop before the box: he waits at the wall");
+  await w.clock.advance(20);
+  assert.deepEqual(a.pet.log, [["startAway", true], ["startAway", true]], "the next try gets the box");
+  assert.equal(w.log.at(-1).t, "visit-start", "the friend is told");
+  assert.deepEqual(dropped, [true], "and only then the box drops to the floor");
+  await w.clock.advance(2 * LATENCY_MS + 30);
+  assert.equal(w.nodes[B].guests.length, 1, "he flies in on the friend's screen");
+  assert.deepEqual(w.nodes[B].guests[0].flown.length, 1);
+  assert.ok(!w.types().includes("visit-cancel"));
 });
 
 test("called home between the wall and the box: the trip ends at once", async () => {
@@ -423,13 +458,67 @@ test("called home between the wall and the box: the trip ends at once", async ()
   const a = w.nodes[A];
   a.visits.throwTo(B, THROW);
   await w.clock.advance(2 * LATENCY_MS);
-  assert.equal(a.visits.wallHit(WALL), true);
+  const dropped = [];
+  assert.equal(a.visits.wallHit(WALL, (away) => dropped.push(away)), true);
   assert.equal(a.visits.recall(), true);
   assert.deepEqual(a.visits.state(), { away: null, guest: null }, "no box to climb out of");
+  assert.deepEqual(dropped, [false], "he drops where he is");
   await w.clock.advance(100);
   assert.deepEqual(a.pet.log, [], "the box never came");
   assert.deepEqual(w.types(), ["visit-ask", "visit-yes", "visit-cancel"]);
   assert.deepEqual(w.nodes[B].visits.state(), { away: null, guest: null });
+  assert.deepEqual(dropped, [false], "once");
+
+  // The same while he waits for the pet to be free, and when the friend's
+  // line drops or the network is switched off then.
+  for (const end of ["offline", "dispose"]) {
+    const v = world();
+    const n = v.nodes[A];
+    n.visits.throwTo(B, THROW);
+    await v.clock.advance(2 * LATENCY_MS);
+    n.pet.refuse = true;
+    const fell = [];
+    assert.equal(n.visits.wallHit(WALL, (away) => fell.push(away)), true);
+    await v.clock.advance(50);
+    if (end === "offline") n.visits.friendOffline(B);
+    else n.visits.dispose();
+    assert.deepEqual(fell, [false], end);
+    const tries = n.pet.log.filter((entry) => entry[0] === "startAway").length;
+    n.pet.refuse = false;
+    await v.clock.advance(400);
+    assert.deepEqual(fell, [false], `${end}: once`);
+    assert.equal(n.pet.log.filter((entry) => entry[0] === "startAway").length, tries, `${end}: no box after that`);
+    assert.equal(n.pet.away, null, `${end}: never left`);
+  }
+});
+
+test("the drop after the wall comes once, and only for a wall he went through", async () => {
+  const w = world();
+  const a = w.nodes[A];
+  const dropped = [];
+  a.visits.throwTo(B, THROW);
+  await w.clock.advance(LATENCY_MS + 2); // no yes yet
+  assert.equal(a.visits.wallHit(WALL, (away) => dropped.push(away)), false, "he bounces");
+  await w.clock.advance(1000);
+  assert.deepEqual(dropped, [], "a bounce is gravity's own: nothing to drop");
+  // A visit that went: once, when the box took his place.
+  const v = world();
+  const n = v.nodes[A];
+  n.visits.throwTo(B, THROW);
+  await v.clock.advance(2 * LATENCY_MS);
+  const fell = [];
+  assert.equal(n.visits.wallHit(WALL, (away) => fell.push(away)), true);
+  await v.clock.advance(0);
+  assert.deepEqual(fell, [true]);
+  assert.ok(await until(v, () => n.visits.state().away === null), "the visit ends");
+  assert.deepEqual(fell, [true], "and the end of the visit drops nothing more");
+  // A wall with no callback still works (the drop is the caller's business).
+  const x = world();
+  x.nodes[A].visits.throwTo(B, THROW);
+  await x.clock.advance(2 * LATENCY_MS);
+  assert.equal(x.nodes[A].visits.wallHit(WALL), true);
+  await x.clock.advance(0);
+  assert.deepEqual(x.nodes[A].pet.log, [["startAway", true]]);
 });
 
 test("a friend who cannot fly him in still gets him, in the box", async () => {
@@ -888,6 +977,10 @@ test("main: the throw reaches the friends service, with the edge judged; the wal
   assert.ok(options.includes("onThrow: (info) => noteFriendsThrow(info),"), "onThrow wired");
   assert.ok(options.includes("onWallExit: (info) => friendsWallHit(info),"), "onWallExit wired");
   assert.ok(options.includes("onThrowEnd: (info) => friendsThrowEnd(info),"), "onThrowEnd wired");
+  // A drag's late resume finds the box in his place: it leaves it there.
+  const ipcStart = MAIN.indexOf("registerPetInteractionIpc({");
+  const ipcOptions = MAIN.slice(ipcStart, MAIN.indexOf("\n  });", ipcStart));
+  assert.ok(ipcOptions.includes("isPetAway: () => _companion.isAway(),"), "isPetAway wired");
   const calls = [];
   const later = [];
   const ctx = {
@@ -911,9 +1004,14 @@ this.friendsThrowEnd = friendsThrowEnd;`, ctx);
   assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.5 }), false, "network off: he bounces");
   assert.deepEqual(calls, [], "network off: no screen question either");
   ctx.friendsThrowEnd({ flight: 1 });
+  let settle = null;
   ctx._friends = {
     noteThrow: (info) => { calls.push(["noteThrow", info]); return true; },
-    wallHit: (info) => { calls.push(["wallHit", info]); return info.y === 0.5; },
+    wallHit: (info, afterWall) => {
+      calls.push(["wallHit", info]);
+      settle = afterWall;
+      return info.y === 0.5;
+    },
     throwEnd: (info) => { calls.push(["throwEnd", info]); return true; },
   };
   ctx.noteFriendsThrow({ side: "right", speed: 2600, etaMs: 400, at });
@@ -921,17 +1019,25 @@ this.friendsThrowEnd = friendsThrowEnd;`, ctx);
     ["outer", "right", at],
     ["noteThrow", { side: "right", speed: 2600, etaMs: 400, at, outer: true }],
   ]);
-  assert.deepEqual(later, [], "a bounce drops nothing");
+  assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.4 }), false, "no yes: he bounces");
+  settle(false);
+  assert.equal(calls.filter((c) => c[0] === "drop").length, 0, "a bounce drops nothing");
   assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.5 }), true);
-  // Once the box took his place there (the visit's own 0 ms timer comes
-  // first), it drops to the floor; if the trip fell through, he does.
-  assert.deepEqual(later.map(([, ms]) => ms), [0]);
-  assert.equal(calls.filter((c) => c[0] === "drop").length, 0, "not before the flight ended");
-  later[0][0]();
-  assert.deepEqual(calls.at(-1), ["drop"]);
+  // The pose ends with the flight, then the box takes his place (once the
+  // pet is free), then it drops: main waits for the visit's word.
+  assert.deepEqual(later, [], "no timer of main's own: the drop waits for the box");
+  assert.equal(calls.filter((c) => c[0] === "drop").length, 0, "not before the box");
+  settle(true);
+  assert.deepEqual(calls.at(-1), ["drop"], "the box drops to the floor");
+  settle(true);
+  assert.equal(calls.filter((c) => c[0] === "drop").length, 1, "once");
+  // The trip given up at the wall: he drops as a throw that went nowhere.
+  assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.5 }), true);
+  settle(false);
+  assert.equal(calls.filter((c) => c[0] === "drop").length, 2);
   ctx._friends.wallHit = () => { throw new Error("boom"); };
   assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.5 }), false, "a failure is a bounce");
-  assert.equal(later.length, 1);
+  assert.equal(calls.filter((c) => c[0] === "drop").length, 2);
   // A flight that asked is over (caught, replaced, landed): the service hears it.
   ctx.friendsThrowEnd({ flight: 7 });
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ["throwEnd", { flight: 7 }]);

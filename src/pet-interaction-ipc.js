@@ -114,6 +114,11 @@ function registerPetInteractionIpc(options = {}) {
   const endGravityPress = options.endGravityPress || (() => false);
   const isGravityFalling = options.isGravityFalling || (() => false);
   const setGravityFallEndHandler = options.setGravityFallEndHandler || (() => {});
+  // Clawd Amigos: isPetAway() is true while the closed box stands in his
+  // place (he is at a friend's). A thrown trip starts the box right after the
+  // drag pose of the throw ends, so a drag's resume that comes after that is
+  // late, and its state would cut the box.
+  const isPetAwayOption = typeof options.isPetAway === "function" ? options.isPetAway : null;
   const statPath = requiredDependency(options.statPath, "statPath");
   const openTerminalAt = requiredDependency(options.openTerminalAt, "openTerminalAt");
   const dropLog = options.dropLog || (() => {});
@@ -192,6 +197,15 @@ function registerPetInteractionIpc(options = {}) {
   }
   // All fall entry points share this end handler.
   setGravityFallEndHandler(finishGravityFall);
+
+  function petIsAway() {
+    if (!isPetAwayOption) return false;
+    try {
+      return isPetAwayOption() === true;
+    } catch {
+      return false;
+    }
+  }
 
   // The pet stays in its drag pose until the gesture's fall ends. When there
   // is no fall to wait for (gravity off, or nothing to drop), the pose ends
@@ -355,6 +369,9 @@ function registerPetInteractionIpc(options = {}) {
     // renderer ends the previous drag; then the resume must deliver the state.
     // Once it has started, the resume is the previous gesture's late one.
     if (fromDrag && isDragLocked() && dragPoseStartedPress === dragLockHolderPress) return;
+    // Away (the box in his place): the box is the visual now, and whatever
+    // calls him home sends its own.
+    if (fromDrag && petIsAway()) return;
     sendToRenderer("state-change", getCurrentState(), getCurrentSvg(), { resumeFromReaction: true });
   });
   on("released-pose-fallback", (_event, request) => {

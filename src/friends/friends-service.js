@@ -799,10 +799,12 @@ function createFriendsService({
     return !!result && result.ok === true;
   }
 
-  // He reached the wall: true when he leaves through it.
-  function wallHit(info) {
+  // He reached the wall: true when he leaves through it. afterWall(away)
+  // then comes once, when the box took his place or the trip was given up
+  // (friends-visit.js wallHit).
+  function wallHit(info, afterWall) {
     if (!up() || !visits) return false;
-    return visitsDo((v) => v.wallHit(info)) === true;
+    return visitsDo((v) => v.wallHit(info, afterWall)) === true;
   }
 
   // A flight that asked is over without leaving (caught, landed, replaced):
