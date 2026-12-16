@@ -305,11 +305,33 @@ test("hatHeist: the guest pounces, the hat changes heads, and 60% of the time it
   const parts = (beats) => beats.map((b) => [b.host && (b.host.key || `walk ${b.host.walk}`), b.guest && (b.guest.key || `walk ${b.guest.walk} ${b.guest.to}`)]);
   const back = resolveSkit(skit, { host: { personality: "shy" }, guest: { personality: "shy" }, random: () => 0.59 });
   const kept = resolveSkit(skit, { host: { personality: "balanced" }, guest: { personality: "balanced" }, random: () => 0.6 });
-  const common = [[null, "curious"], [null, "pounce@"], ["searchMouse", "landCheer"], ["grumpy", "walk bouncy near"]];
+  const common = [[null, "curious"], [null, "pounce@"], ["searchMouse", "content"], ["grumpy", "walk bouncy near"]];
   assert.deepEqual(parts(back), [...common, ["content", "greet@"]]);
   assert.deepEqual(effects(back), [null, null, "take-hat", null, "give-back"]);
-  assert.deepEqual(parts(kept), [...common, ["grumpy", "landCheer"]]);
+  assert.deepEqual(parts(kept), [...common, ["grumpy", "content"]]);
   assert.deepEqual(effects(kept), [null, null, "take-hat", null, null]);
+});
+
+test("whenever the guest has the hat on, he plays something that shows it", () => {
+  // The clawd theme hides every head piece in some animations (landCheer, party, the box ones).
+  const theme = require("../themes/clawd/theme.json");
+  const shown = (key) => {
+    const file = theme.companionAnimations[key] && theme.companionAnimations[key].file;
+    const anchor = file && theme.customization.accessories.files[file];
+    return !!anchor && anchor.visibility !== "hidden";
+  };
+  for (const random of [() => 0.1, () => 0.9]) {
+    const beats = resolveSkit(SKITS.hatHeist, { host: { personality: "balanced" }, guest: { personality: "balanced" }, random });
+    let onHim = false;
+    for (const b of beats) {
+      if (b.effect === "take-hat") onHim = true;
+      if (b.effect === "give-back") onHim = false;
+      if (!onHim || !b.guest) continue;
+      const keys = b.guest.walk ? ["walk" + b.guest.walk[0].toUpperCase() + b.guest.walk.slice(1)]
+        : b.guest.key.endsWith("@") ? [facing(b.guest.key, "left"), facing(b.guest.key, "right")] : [b.guest.key];
+      for (const key of keys) assert.ok(shown(key), `${key} hides the hat he just took`);
+    }
+  }
 });
 
 test("hatHeist is drawn only with a hat on the host's head and a level of 1 or more", () => {
@@ -353,7 +375,7 @@ test("a visit draws it with our hat and the friend's level, never while a hat is
 
 // ── the hat changes heads in the visit ──
 
-test("take-hat moves the host's hat onto the guest in the beat he cheers; give-back undoes it in the next", async () => {
+test("take-hat moves the host's hat onto the guest in the beat he shows it off; give-back undoes it in the next", async () => {
   const w = world({ hostRandom: GIVES_BACK });
   const a = w.nodes[A];
   const b = w.nodes[B];
@@ -362,11 +384,11 @@ test("take-hat moves the host's hat onto the guest in the beat he cheers; give-b
 
   assert.deepEqual(heads(b), ["none", null], "bare, then his own hat again");
   assert.deepEqual(guest.hats.map((h) => h.id), ["wizard-hat", null]);
-  // The same beat: the host searches bare-headed while the guest cheers in his hat.
+  // The same beat: the host searches bare-headed while the guest stands there in his hat.
   const took = b.heads[0].at;
   assert.equal(guest.hats[0].at, took);
   assert.equal(startOf(b.pet.plays, "searchMouse"), took);
-  assert.equal(startOf(guest.acts, "landCheer"), took);
+  assert.equal(startOf(guest.acts, "content"), took);
   assert.ok(startOf(guest.acts, "pounceLeft") < took, "after the pounce");
   // Given back as the host calms down and the guest greets him.
   const gave = b.heads[1].at;

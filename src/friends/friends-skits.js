@@ -112,18 +112,19 @@ const SKITS = {
     ],
   },
   // The guest pounces and the hat changes heads; 60% of the time he gives it
-  // back ("hit"), else he keeps it and goes home in it.
+  // back ("hit"), else he keeps it and goes home in it. He shows it off with
+  // content, never landCheer: the theme hides every hat in landCheer.
   hatHeist: {
     id: "hatHeist", level: 1, swap: false, hat: true,
     beats: [
       beat(null, k("curious")),
       beat(null, k("pounce@")),
-      beat(k("searchMouse"), k("landCheer"), "take-hat"),
+      beat(k("searchMouse"), k("content"), "take-hat"),
       beat(k("grumpy"), go("bouncy", "near")),
     ],
     hitChance: 0.6,
     hit: [beat(k("content"), k("greet@"), "give-back")],
-    miss: [beat(k("grumpy"), k("landCheer"))],
+    miss: [beat(k("grumpy"), k("content"))],
   },
 };
 
