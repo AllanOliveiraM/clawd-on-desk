@@ -588,6 +588,14 @@ test("without a port every Clawd port is tried until one answers", async (t) => 
   h.link.emit("invite-result", { status: "unreachable" });
   assert.equal(h.link.invites.length, 2, "a port given is the only one tried");
   assert.deepEqual(h.service.snapshot().inviteResult, { status: "unreachable" });
+
+  // A Clawd that answers "busy" was found: the search stops there and says so.
+  h.link.invites.length = 0;
+  await h.service.action({ op: "invite-address", address: "192.168.0.12" });
+  h.link.emit("invite-result", { status: "unreachable" });
+  h.link.emit("invite-result", { status: "busy" });
+  assert.deepEqual(h.link.invites.map((i) => i.port), [23390, 23391]);
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "busy" });
 });
 
 test("inviting someone nearby, cancelling, and a result with a new friend", async (t) => {
@@ -607,8 +615,11 @@ test("inviting someone nearby, cancelling, and a result with a new friend", asyn
   assert.equal(h.service.snapshot().invite, null);
 
   await h.service.action({ op: "invite", id: cid });
+  h.link.emit("invite-result", { status: "busy" });
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "busy", name: "Cid" }, "the name Nearby showed");
+  await h.service.action({ op: "invite", id: cid });
   h.link.emit("invite-result", { status: "crossed" });
-  assert.deepEqual(h.service.snapshot().inviteResult, { status: "crossed" });
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "crossed", name: "Cid" });
   h.link.emit("invite-result", { status: "accepted", friend: { id: cid, name: "Cid" } });
   assert.deepEqual(h.service.snapshot().inviteResult, { status: "accepted", name: "Cid" });
   assert.deepEqual(await h.service.action({ op: "nope" }), { status: "error", message: "unknown-op" });

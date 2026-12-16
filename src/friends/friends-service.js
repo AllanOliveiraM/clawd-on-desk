@@ -137,6 +137,7 @@ function createFriendsService({
   let lastRedialAt = -Infinity;
   let lastSnapshotKey = null;
   let invite = null; // our own invitation, once its code is known: { name, code }
+  let invitedName = null; // the name Nearby showed for whom we invite, if it came from there
   let inviteResult = null; // how the last one ended, for 10 s: { status, name? }
   let portTry = null; // an address without a port: { host, index } into PORTS
   let incoming = null; // an invitation to us, until answered or closed: { inviteId, name, code, handle }
@@ -462,24 +463,29 @@ function createFriendsService({
     changed();
   }
 
+  // Without a port, only "unreachable" tries the next one: any other answer
+  // ("busy", say) came from a Clawd, so the search ends there.
   function onInviteResult({ status, friend }) {
     if (portTry && status === "unreachable" && portTry.index + 1 < PORTS.length) {
       portTry.index += 1;
       if (link.invite({ address: portTry.host, port: PORTS[portTry.index] })) return;
     }
     portTry = null;
-    const name = friend && typeof friend.name === "string" ? friend.name : invite ? invite.name : null;
+    const name = friend && typeof friend.name === "string" ? friend.name : invite ? invite.name : invitedName;
     invite = null;
+    invitedName = null;
     setResult(name ? { status, name } : { status });
     changed();
   }
 
-  function startInvite(host, givenPort) {
+  function startInvite(host, givenPort, name = null) {
     portTry = givenPort === null ? { host, index: 0 } : null;
     invite = null;
+    invitedName = name;
     setResult(null);
     if (!link.invite({ address: host, port: givenPort === null ? PORTS[0] : givenPort })) {
       portTry = null;
+      invitedName = null;
       return fail("off");
     }
     changed();
@@ -558,6 +564,7 @@ function createFriendsService({
     if (waveBubble) waveBubble.close();
     waveBubble = null;
     invite = null;
+    invitedName = null;
     portTry = null;
     profiles.clear();
     asked.clear();
@@ -701,7 +708,7 @@ function createFriendsService({
     switch (op) {
       case "invite": {
         const peer = isId(id) ? nearby().find((p) => p.id === id) : null;
-        return peer ? startInvite(peer.address, peer.port) : fail("not-nearby");
+        return peer ? startInvite(peer.address, peer.port, peer.name) : fail("not-nearby");
       }
       case "invite-address": {
         const parsed = parseAddress(payload.address);
@@ -713,6 +720,7 @@ function createFriendsService({
       case "cancel-invite":
         portTry = null;
         invite = null;
+        invitedName = null;
         link.cancelInvite();
         changed();
         return OK;

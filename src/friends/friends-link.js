@@ -740,8 +740,9 @@ function createFriendsLink({
   }
 
   function pairDeclined(conn, msg) {
-    // "busy": the other person already has a bubble open, try again later.
-    const status = msg.reason === "full" ? "full" : msg.reason === "busy" ? "unreachable" : "declined";
+    // "busy": not now (a bubble is already open there, or this address has to
+    // wait): try again in a few minutes. alive.15 told it as "unreachable".
+    const status = msg.reason === "full" ? "full" : msg.reason === "busy" ? "busy" : "declined";
     if (conn.invite) finishInvite(conn.invite, status);
     return drop(conn, CLOSE.NORMAL);
   }
@@ -779,12 +780,9 @@ function createFriendsLink({
     return shownAt.length;
   }
 
-  // Who may ask at all: not an address that was just told no (or whose
-  // invitation ran out), not past the few invitations a person sees per 10
-  // minutes, and at most 3 attempts per address per minute.
+  // At most 3 attempts per address per minute, whatever their answer.
   function pairAllowed(ip) {
     const t = now();
-    if (coolingDown(ip, t) || shownRecently(t) >= SHOWN_MAX) return false;
     const recent = (pairTries.get(ip) || []).filter((at) => at <= t && t - at < PAIR_WINDOW_MS);
     pairTries.delete(ip);
     if (recent.length >= PAIR_MAX) {
@@ -797,10 +795,17 @@ function createFriendsLink({
     return true;
   }
 
+  // Not now: an address that was just told no (or whose invitation ran out),
+  // past the few invitations a person sees per 10 minutes, or one bubble
+  // already open. A pairing between its first and last step counts too.
+  function notNow(ip) {
+    const t = now();
+    return coolingDown(ip, t) || shownRecently(t) >= SHOWN_MAX || !!incoming;
+  }
+
   function pairRequest(conn, msg) {
     if (!pairAllowed(conn.ip)) return drop(conn, CLOSE.POLICY); // no answer at all
-    // One bubble at a time: a pairing between its first and last step counts too.
-    if (incoming) {
+    if (notNow(conn.ip)) {
       sendPlain(conn, { t: "pair-decline", reason: "busy" });
       return drop(conn, CLOSE.NORMAL);
     }

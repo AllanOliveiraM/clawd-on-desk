@@ -315,6 +315,9 @@ async function main() {
     await page.push({ invite: null, inviteResult: { status: "crossed" } });
     seen.result = page.$(".friends-result").textContent;
     seen.tone = page.$(".friends-result").classList.contains("off");
+    await page.push({ inviteResult: { status: "busy", name: "Dona Formiga" } });
+    seen.busy = page.$(".friends-result") && page.$(".friends-result").textContent;
+    seen.busyTone = !!page.$(".friends-result") && page.$(".friends-result").classList.contains("warn");
     await page.push({ inviteResult: { status: "accepted", name: "Dona Formiga" } });
     seen.accepted = page.$(".friends-result").textContent;
     await page.push({ inviteResult: null });
@@ -328,6 +331,8 @@ async function main() {
   assert.match(invites.hint, /code/);
   assert.match(invites.result, /same time/);
   assert.equal(invites.tone, true, "crossing is neutral, not an error");
+  assert.equal(invites.busy, "Dona Formiga can’t take an invitation right now. Try again in a few minutes.");
+  assert.equal(invites.busyTone, true, "busy is a warning, like unreachable");
   assert.match(invites.accepted, /Dona Formiga/);
   assert.equal(invites.gone, false);
   assert.deepEqual(invites.actions, [

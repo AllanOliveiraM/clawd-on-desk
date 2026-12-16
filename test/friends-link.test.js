@@ -379,7 +379,7 @@ test("a second invite while one is on screen is declined without a bubble", asyn
   const asked = await b.next("invite");
   await a.next("invite-code");
   c.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await c.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual(await c.next("invite-result"), { status: "busy" }, "try again later, not a wrong address");
   assert.deepEqual([c.count("invite-code"), b.count("invite"), b.count("invite-closed")], [0, 1, 0]);
   b.link.answerInvite(asked.inviteId, true);
   assert.equal((await a.next("invite-result")).status, "accepted");
@@ -477,6 +477,29 @@ test("a 4th pairing request from one address within a minute is closed", async (
   assert.equal(b.count("invite"), 0);
 });
 
+test("past 3 tries a minute an address gets no answer at all, even one that also waits", async (t) => {
+  const clock = makeClock();
+  const { a, b } = await twoLinks(t, { b: { clock } });
+  a.link.invite({ address: HOST, port: b.port });
+  const asked = await b.next("invite");
+  await a.next("invite-code");
+  b.link.answerInvite(asked.inviteId, false);
+  assert.deepEqual(await a.next("invite-result"), { status: "declined" });
+  const ask = async () => {
+    const line = raw(t, b.port);
+    await line.opened;
+    line.send({ t: "pair-request", v: 1, name: "L", commit: commitOf(createIdentity().publicKey, randomNonce()) });
+    const first = await Promise.race([line.recv(), line.closed.then(() => null)]);
+    await line.closed;
+    return first === null ? "closed" : JSON.parse(first);
+  };
+  assert.deepEqual(await ask(), { t: "pair-decline", reason: "busy" }, "2nd try this minute: busy");
+  assert.deepEqual(await ask(), { t: "pair-decline", reason: "busy" }, "3rd");
+  assert.equal(await ask(), "closed", "4th: no answer at all");
+  clock.advance(60_000);
+  assert.deepEqual(await ask(), { t: "pair-decline", reason: "busy" }, "a minute later, still waiting: busy again");
+});
+
 test("after a no or an expiry, that address may not invite for 10 minutes; others still can", async (t) => {
   const clock = makeClock();
   const { a, b } = await twoLinks(t, { b: { clock } });
@@ -487,9 +510,9 @@ test("after a no or an expiry, that address may not invite for 10 minutes; other
   await a.next("invite-code");
   assert.equal(b.link.answerInvite(first.inviteId, false), true);
   assert.deepEqual(await a.next("invite-result"), { status: "declined" });
-  // Asking again at once: closed with no answer, and no bubble.
+  // Asking again at once: "busy", and no bubble.
   a.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual(await a.next("invite-result"), { status: "busy" });
   assert.deepEqual([a.count("invite-code"), b.count("invite")], [1, 1]);
 
   // Another computer is not held back; an invitation of its own that runs
@@ -501,12 +524,12 @@ test("after a no or an expiry, that address may not invite for 10 minutes; other
   assert.deepEqual(await b.next("invite-closed"), { inviteId: fromCid.inviteId });
   assert.deepEqual(await c.next("invite-result"), { status: "expired" });
   c.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await c.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual(await c.next("invite-result"), { status: "busy" });
 
   // Ten minutes after the no, the first address may ask again.
   clock.advance(600_000 - 90_000 - 1);
   a.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual(await a.next("invite-result"), { status: "busy" });
   clock.advance(1);
   a.link.invite({ address: HOST, port: b.port });
   assert.match((await b.next("invite")).inviteId, /^[0-9a-f]{16}$/);
@@ -527,8 +550,8 @@ test("at most 3 invitations reach the screen per 10 minutes, from anyone", async
   }
   const fourth = guests[3];
   fourth.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await fourth.next("invite-result"), { status: "unreachable" });
-  assert.deepEqual([fourth.count("invite-code"), b.count("invite")], [0, 3], "closed with no answer");
+  assert.deepEqual(await fourth.next("invite-result"), { status: "busy" });
+  assert.deepEqual([fourth.count("invite-code"), b.count("invite")], [0, 3], "no bubble");
 
   clock.advance(600_000);
   fourth.link.invite({ address: HOST, port: b.port });
@@ -550,9 +573,9 @@ test("blocking an invitation from a stranger says no, blocks it, and its address
   assert.equal(b.link.blockInvite(asked.inviteId), false, "already answered");
   assert.equal(b.link.answerInvite(asked.inviteId, true), false);
 
-  // Same address: closed at once, as after any no.
+  // Same address: "busy" at once, as after any no.
   a.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual(await a.next("invite-result"), { status: "busy" });
   assert.equal(a.count("invite-code"), 1);
   // Later, the address may ask again, but the blocked Clawd never gets a bubble.
   clock.advance(600_000);
@@ -592,7 +615,8 @@ test("Block on an invitation never touches a friend: anyone can reveal a friend'
   const again = raw(t, b.port, { localAddress: "127.0.0.4" });
   await again.opened;
   again.send({ t: "pair-request", v: 1, name: "Spam Bot 3000", commit: commitOf(anaKey, randomNonce()) });
-  assert.equal(typeof await within(again.closed, 2000, "closed with no answer"), "number");
+  assert.deepEqual(JSON.parse(await again.recv()), { t: "pair-decline", reason: "busy" });
+  assert.equal(typeof await within(again.closed, 2000, "then closed"), "number");
 });
 
 test("an invitation withdrawn after it reached the screen makes that address wait too", async (t) => {
@@ -604,7 +628,7 @@ test("an invitation withdrawn after it reached the screen makes that address wai
   a.link.cancelInvite();
   assert.deepEqual(await b.next("invite-closed"), { inviteId: asked.inviteId });
   a.link.invite({ address: HOST, port: b.port });
-  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" }, "closed with no answer");
+  assert.deepEqual(await a.next("invite-result"), { status: "busy" });
   assert.deepEqual([a.count("invite-code"), b.count("invite")], [1, 1]);
 
   // Withdrawn by breaking the rules instead of closing: the same.
@@ -622,7 +646,8 @@ test("an invitation withdrawn after it reached the screen makes that address wai
   const retry = raw(t, b.port, { localAddress: "127.0.0.5" });
   await retry.opened;
   retry.send({ t: "pair-request", v: 1, name: "Rude", commit: commitOf(key, randomNonce()) });
-  assert.equal(typeof await within(retry.closed, 2000, "closed with no answer"), "number");
+  assert.deepEqual(JSON.parse(await retry.recv()), { t: "pair-decline", reason: "busy" });
+  assert.equal(typeof await within(retry.closed, 2000, "then closed"), "number");
 
   // Another address is not held back.
   c.link.invite({ address: HOST, port: b.port });

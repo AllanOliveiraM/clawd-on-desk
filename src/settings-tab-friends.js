@@ -26,6 +26,8 @@
     declined: { key: "friendsResultDeclined", tone: "warn" },
     expired: { key: "friendsResultExpired", tone: "warn" },
     unreachable: { key: "friendsResultUnreachable", tone: "warn" },
+    // Found, but not now: a bubble already open there, or this address must wait.
+    busy: { key: "friendsResultBusy", tone: "warn" },
     full: { key: "friendsResultFull", tone: "warn" },
     // Both invited at once: one invitation goes on, nothing went wrong.
     crossed: { key: "friendsResultCrossed", tone: "off" },
