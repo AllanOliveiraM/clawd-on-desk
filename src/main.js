@@ -7132,19 +7132,22 @@ function friendsVisitBlocked(options) {
   return !theme || theme._id !== "clawd" || getCompanionDebugBlockReason(options) !== null;
 }
 // Hosting: "off" while visits are switched off. A new guest also needs the pet
-// free for idle; once one is here only work sends him home (asked every
-// 500 ms then, and the host opening his own menu must not end the visit).
+// free for idle and awake (idle, as the companion's scenes ask: the doze guard
+// can say free while nothing has woken him yet); once one is here only work
+// sends him home (asked every 500 ms then, and the host opening his own menu
+// must not end the visit).
 function canHostFriendsVisit(guestHere) {
   if (_settingsController.get("lanFriendsVisits") !== true) return "off";
   if (friendsVisitBlocked()) return false;
-  return guestHere === true || isPetFreeForIdle();
+  return guestHere === true || (isPetFreeForIdle() && _state.getCurrentState() === "idle");
 }
-// Travelling: "Accept visits" is about hosting, so it is not asked here.
-// Thrown (phase C), he is still in the air when the friend is asked and when
+// Travelling: "Accept visits" is about hosting, so it is not asked here. By
+// box he must be free for idle and awake, as for a new guest. Thrown (phase
+// C), he is still in the air when the friend is asked and when
 // he leaves: the throw is no reason to stay home, work still is.
 function canTravelToFriend(mode) {
   if (mode === "thrown") return !friendsVisitBlocked({ inFlight: true });
-  return !friendsVisitBlocked() && isPetFreeForIdle();
+  return !friendsVisitBlocked() && isPetFreeForIdle() && _state.getCurrentState() === "idle";
 }
 // A throw leaves for a friend only through an outer edge of the screen, the
 // window rect `at` it reaches there: with another of our monitors beside it

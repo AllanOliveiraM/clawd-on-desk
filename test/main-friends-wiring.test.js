@@ -312,6 +312,21 @@ it("hosting asks the switch, work, the theme and, until a guest is here, a pet f
   h.ctx.blockReason = null;
   h.values.theme = "calico";
   assert.equal(canTravel(), false);
+  h.values.theme = "clawd";
+  h.values.lanFriendsVisits = true;
+
+  // Asleep (or dozing, waking...) with the doze guard saying free, as when
+  // GNOME's idle time is short but nothing woke him: no new guest and no
+  // trip, as the companion would refuse both scenes anyway. A guest already
+  // here stays: only work sends him home.
+  for (const state of ["yawning", "dozing", "sleeping", "waking", "working"]) {
+    h.ctx.petState = state;
+    assert.equal(canHost(false), false, `${state}: a new guest waits`);
+    assert.equal(canHost(true), true, `${state}: one under way goes on`);
+    assert.equal(canTravel("box"), false, `${state}: he stays home`);
+  }
+  h.ctx.petState = "idle";
+  assert.deepEqual([canHost(false), canTravel("box")], [true, true]);
 });
 
 it("a visit gets the pet, our personality and the clawd art; one skit by name only outside the package", () => {
