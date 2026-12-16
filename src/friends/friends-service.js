@@ -26,7 +26,9 @@ const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
-const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block"]);
+const OPS = new Set([
+  "invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block", "unblock",
+]);
 const TAILSCALE_IF_RE = /^tailscale/i;
 
 const OK = Object.freeze({ status: "ok" });
@@ -692,6 +694,7 @@ function createFriendsService({
       addresses: on ? addresses() : [],
       nearby: on ? nearby().map((p) => ({ id: p.id, name: p.name })).sort(byName) : [],
       friends,
+      blocked: store ? store.blockedList() : [], // newest first
       invite: invite ? { ...invite } : null,
       inviteResult: inviteResult ? { ...inviteResult } : null,
       incoming: incoming ? { inviteId: incoming.inviteId, name: incoming.name, code: incoming.code } : null,
@@ -754,12 +757,22 @@ function createFriendsService({
         return removed ? OK : fail("unknown");
       }
       case "block": {
-        if (!isId(id)) return fail("unknown");
-        link.removeFriend(id); // a friend first stops being one; a stranger is just blocked
+        // Friends only: a Nearby id comes from an announcement anyone can
+        // send, so blocking from there could block the wrong Clawd. Strangers
+        // are blocked from their invitation ("block-invite").
+        const friend = isId(id) ? store.get(id) : null;
+        if (!friend) return fail("unknown");
+        link.removeFriend(id); // it first stops being a friend
         forget(id);
-        const blocked = store.block(id);
+        const blocked = store.block(id, friend.name);
         changed();
         return blocked ? OK : fail("unknown");
+      }
+      case "unblock": {
+        // It can be seen nearby and invite again; a friend it is not.
+        if (!isId(id) || !store.unblock(id)) return fail("unknown");
+        changed();
+        return OK;
       }
       default:
         return fail("unknown-op");

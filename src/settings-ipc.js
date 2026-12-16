@@ -27,7 +27,7 @@ const CLEANUP_EXEMPT_AGENT_IDS = new Set(DEFAULT_INTEGRATION_INSTALLED_IDS);
 // (the same shape the service reports when off; nothing under src/friends/
 // is loaded for it).
 const friendsOffSnapshot = () => ({
-  enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
 });
 // These commands mutate trust material or persist facts learned from an SSH
 // transaction. They are main-process capabilities, not renderer commands.
@@ -522,10 +522,9 @@ function registerSettingsIpc(options = {}) {
     try {
       const op = payload && typeof payload === "object" ? payload.op : null;
       if (op === "remove" || op === "block") {
-        const snapshot = service.snapshot();
-        // A friend can be removed or blocked; a stranger nearby only blocked.
-        const people = op === "block" ? [...snapshot.friends, ...snapshot.nearby] : snapshot.friends;
-        const person = people.find((entry) => entry.id === payload.id);
+        // Friends only: a Nearby id comes from an announcement anyone can
+        // send. A stranger is blocked from its invitation ("block-invite").
+        const person = service.snapshot().friends.find((entry) => entry.id === payload.id);
         if (!person) return { status: "error", message: "unknown" };
         const confirm = options.confirmFriendAction;
         if (typeof confirm !== "function" || await confirm(op, person.name) !== true) return { status: "cancel" };

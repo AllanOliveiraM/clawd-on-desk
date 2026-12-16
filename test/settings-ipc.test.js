@@ -567,7 +567,7 @@ test("the wardrobe page gets its pieces as plain data", async () => {
 });
 
 const FRIENDS_OFF = {
-  enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
 };
 
 test("the friends page gets an off snapshot without the service, and the service only when it exists", async () => {
@@ -593,10 +593,12 @@ test("the friends page gets an off snapshot without the service, and the service
     { op: "invite-address", address: "100.64.0.9" },
     { op: "answer-invite", inviteId: "d".repeat(16), accept: true },
     { op: "cancel-invite" },
+    { op: "unblock", id: "b".repeat(16) },
   ]) {
     assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-action", payload), { status: "error", message: "too-soon" });
   }
-  assert.deepStrictEqual(calls.map((payload) => payload.op), ["wave", "invite-address", "answer-invite", "cancel-invite"]);
+  assert.deepStrictEqual(calls.map((payload) => payload.op), ["wave", "invite-address", "answer-invite", "cancel-invite", "unblock"],
+    "unblocking needs no box");
 
   const working = service;
   service = { snapshot: () => { throw new Error("broken"); }, action: async () => { throw new Error("broken"); } };
@@ -641,12 +643,14 @@ test("removing or blocking a friend asks in main, by name, before the service is
   assert.deepStrictEqual(calls, [], "a cancelled box changes nothing");
   answer = true;
   assert.deepStrictEqual(await act({ op: "remove", id: BIA }), { status: "ok" });
-  assert.deepStrictEqual(await act({ op: "block", id: JORGE }), { status: "ok" }, "a stranger nearby can be blocked too");
-  assert.deepStrictEqual(asked, [["remove", "Bia & Cia"], ["block", "Bia & Cia"], ["remove", "Bia & Cia"], ["block", "Seu Jorge"]]);
-  assert.deepStrictEqual(calls, [{ op: "remove", id: BIA }, { op: "block", id: JORGE }]);
+  assert.deepStrictEqual(await act({ op: "block", id: BIA }), { status: "ok" });
+  assert.deepStrictEqual(asked, [["remove", "Bia & Cia"], ["block", "Bia & Cia"], ["remove", "Bia & Cia"], ["block", "Bia & Cia"]]);
+  assert.deepStrictEqual(calls, [{ op: "remove", id: BIA }, { op: "block", id: BIA }]);
 
   asked.length = 0;
   assert.deepStrictEqual(await act({ op: "remove", id: JORGE }), { status: "error", message: "unknown" }, "only a friend can be removed");
+  // A Nearby id comes from an announcement anyone can send: no box, no block.
+  assert.deepStrictEqual(await act({ op: "block", id: JORGE }), { status: "error", message: "unknown" }, "nor blocked");
   assert.deepStrictEqual(await act({ op: "block", id: "f".repeat(16) }), { status: "error", message: "unknown" });
   assert.deepStrictEqual(await act({ op: "remove" }), { status: "error", message: "unknown" });
   assert.deepStrictEqual(asked, [], "nobody to ask about");

@@ -6,7 +6,8 @@
 // time main says it changed (settings:friends-changed). Every action goes
 // through settings:friends-action; removing and blocking are confirmed there,
 // in a native box. Names come from other computers: they only ever go in as
-// text.
+// text. A block is undone from the Blocked list, which shows only while
+// someone is on it.
 
 (function initSettingsTabFriends(root) {
   const DEFAULT_PORT = 23390;
@@ -18,7 +19,7 @@
   // walks, say) must not touch it; only another language rebuilds it.
   const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsName", "companionEnabled"]);
   const OFF = Object.freeze({
-    enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
   });
   const NETWORK_ERRORS = { "read-only": "friendsErrorReadOnly", "no-port": "friendsErrorNoPort" };
   const RESULTS = {
@@ -156,7 +157,8 @@
 
   // Rows are kept by id and only touched where they changed, so the button
   // under the cursor or the keyboard stays where it is while the network talks.
-  function reconcile(rows, wrap, items, build, empty) {
+  // `empty` stands in for no rows, when given.
+  function reconcile(rows, wrap, items, build, empty = null) {
     const seen = new Set();
     const nodes = [];
     for (const item of items) {
@@ -171,7 +173,7 @@
       nodes.push(row.element);
     }
     for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
-    const next = nodes.length ? nodes : [empty];
+    const next = nodes.length || !empty ? nodes : [empty];
     const current = Array.from(wrap.children);
     if (next.length === current.length && next.every((node, index) => node === current[index])) return;
     const focused = document.activeElement;
@@ -272,6 +274,26 @@
         remove.setAttribute("aria-label", fill("friendsRemoveName", { name: label }));
         block.setAttribute("aria-label", fill("friendsBlockName", { name: label }));
         drawDoll(next.look && typeof next.look === "object" && !Array.isArray(next.look) ? next.look : {});
+      },
+    };
+  }
+
+  // Someone blocked: by the name it had then. Unblocking makes no friend.
+  function buildBlockedRow(person) {
+    let current = person;
+    const { row, name, control } = buildRow("blocked", person.id);
+    const unblock = helpers.buildButton({
+      labelKey: "friendsUnblock",
+      size: "compact",
+      onClick: () => void busy(unblock, () => act({ op: "unblock", id: current.id })),
+    });
+    control.appendChild(unblock);
+    return {
+      element: row,
+      update(next) {
+        current = next;
+        name.textContent = nameOf(next);
+        unblock.setAttribute("aria-label", fill("friendsUnblockName", { name: nameOf(next) }));
       },
     };
   }
@@ -454,6 +476,11 @@
     body.appendChild(friends);
     const friendRows = new Map();
 
+    const blocked = helpers.buildSection(t("friendsBlocked"), []);
+    blocked.classList.add("friends-blocked");
+    body.appendChild(blocked);
+    const blockedRows = new Map();
+
     // A Clawd on another network (Tailscale, say): by address.
     const addressRow = el("div", "row friends-address-row");
     addressRow.appendChild(el("p", "row-desc", t("friendsByAddressDesc")));
@@ -527,6 +554,8 @@
       syncInvites(snapshot);
       reconcile(nearbyRows, nearby.querySelector(".section-rows"), list(snapshot.nearby), buildNearbyRow, nearbyEmpty);
       reconcile(friendRows, friends.querySelector(".section-rows"), list(snapshot.friends), buildFriendRow, friendsEmpty);
+      reconcile(blockedRows, blocked.querySelector(".section-rows"), list(snapshot.blocked), buildBlockedRow);
+      blocked.hidden = !!error || !blockedRows.size;
       syncHere(snapshot);
     };
     return page;

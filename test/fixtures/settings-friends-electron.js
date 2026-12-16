@@ -24,10 +24,12 @@ const CAIO = "bbbbbbbbbbbbbbbb";
 const ZE = "cccccccccccccccc";
 const FORMIGA = "1111111111111111";
 const JORGE = "2222222222222222";
+const SPAM = "4444444444444444";
 const XSS = '<img src=x onerror="window.__pwned = true">';
 
 // What the network reports in the screenshots: an invitation waiting, two
-// Clawds nearby, three friends, one of them online in a hat and glasses.
+// Clawds nearby, three friends, one of them online in a hat and glasses, and
+// a Clawd that was blocked.
 const FULL = {
   enabled: true,
   port: 23390,
@@ -38,13 +40,14 @@ const FULL = {
     { id: CAIO, name: "Caio & Cia", online: false, personality: "calm", mood: null, look: { neck: "scarf", tint: "midnight" }, visits: false },
     { id: ZE, name: "Zé", online: false, personality: null, mood: null, look: {}, visits: false },
   ],
+  blocked: [{ id: SPAM, name: "Spam Bot 3000" }],
   invite: null,
   inviteResult: null,
   incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" },
   error: null,
 };
 const OFF = {
-  enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
 };
 
 // Runs inside the page.
@@ -231,7 +234,11 @@ async function main() {
       renders: page.renders - renders,
       sections: page.$$(".friends-body .section-title").filter((node) => page.shown(node)).map((node) => node.textContent),
       nearby: page.names("nearby"),
+      // Invite only: a Nearby id comes from an announcement anyone can send.
+      nearbyButtons: page.$$("button", page.row("nearby", "1111111111111111")).map((node) => node.textContent),
       friends: page.names("friend"),
+      blocked: page.names("blocked"),
+      blockedButtons: page.$$("button", page.row("blocked", "4444444444444444")).map((node) => node.textContent),
       presence: [bia, caio].map((row) => page.$(".settings-status-text", row).textContent),
       wave: [bia, caio].map((row) => page.button(row, "friendsWave").disabled),
       painted: pictures.map((img) => img.getAttribute("src").split("/").pop().replace(".svg", "")),
@@ -249,9 +256,12 @@ async function main() {
   assert.equal(on.pref, true);
   assert.equal(on.body, true);
   assert.equal(on.renders, 0, "turning it on is patched in place");
-  assert.deepEqual(on.sections, ["My Clawd", "Nearby", "Friends", "Connect by address"]);
+  assert.deepEqual(on.sections, ["My Clawd", "Nearby", "Friends", "Blocked", "Connect by address"]);
   assert.deepEqual(on.nearby, ["Dona Formiga", "Seu Jorge"]);
+  assert.deepEqual(on.nearbyButtons, ["Invite"], "no Block on someone nearby");
   assert.deepEqual(on.friends, ["Bia", "Caio & Cia", "Zé"]);
+  assert.deepEqual(on.blocked, ["Spam Bot 3000"]);
+  assert.deepEqual(on.blockedButtons, ["Unblock"]);
   assert.deepEqual(on.presence, ["Online", "Offline"]);
   assert.deepEqual(on.wave, [false, true], "no waving at someone offline");
   assert.deepEqual(on.painted, ["clawd-static-base", "sunglasses", "cowboy-hat"], "the friend's own look, from the shared doll");
@@ -378,6 +388,38 @@ async function main() {
     { op: "block", id: "cccccccccccccccc" },
   ]);
 
+  // Unblocking: asked of main, no box; the section goes when the list is empty.
+  const unblock = await run(async () => {
+    const row = page.row("blocked", "4444444444444444");
+    const seen = { label: page.button(row, "friendsUnblock").getAttribute("aria-label") };
+    page.results.unblock = { status: "error", message: "unknown" };
+    await page.press(row, "friendsUnblock");
+    seen.failed = page.toasts.splice(0);
+    delete page.results.unblock;
+    await page.press(row, "friendsUnblock");
+    seen.toasts = page.toasts.splice(0);
+    seen.actions = page.actions.splice(0);
+    await page.push({ blocked: [{ id: "5555555555555555", name: "Eve" }, { id: "4444444444444444", name: "Spam Bot 3000" }] });
+    seen.kept = page.row("blocked", "4444444444444444") === row;
+    seen.names = page.names("blocked");
+    await page.push({ blocked: [] });
+    seen.shown = page.shown(page.$(".friends-blocked"));
+    seen.sections = page.$$(".friends-body .section-title").filter((node) => page.shown(node)).map((node) => node.textContent);
+    await page.push({ blocked: [{ id: "4444444444444444", name: "Spam Bot 3000" }] });
+    seen.back = page.shown(page.$(".friends-blocked"));
+    return seen;
+  });
+  assert.equal(unblock.label, "Unblock Spam Bot 3000");
+  assert.equal(unblock.failed.length, 1);
+  assert.equal(unblock.failed[0].error, true);
+  assert.deepEqual(unblock.toasts, []);
+  assert.deepEqual(unblock.actions, [{ op: "unblock", id: "4444444444444444" }, { op: "unblock", id: "4444444444444444" }]);
+  assert.equal(unblock.kept, true, "rows are patched in place");
+  assert.deepEqual(unblock.names, ["Eve", "Spam Bot 3000"]);
+  assert.equal(unblock.shown, false, "no Blocked section while nobody is blocked");
+  assert.deepEqual(unblock.sections, ["My Clawd", "Nearby", "Friends", "Connect by address"]);
+  assert.equal(unblock.back, true);
+
   // Names from the network are text, never markup.
   const xss = await run(async (name) => {
     const snapshot = page.snapshot;
@@ -479,7 +521,7 @@ async function main() {
     const seen = {
       error: page.$(".friends-error").textContent,
       shown: page.shown(page.$(".friends-error")),
-      lists: page.$$(".friends-nearby, .friends-list, .friends-address-section, .friends-invites").filter((node) => page.shown(node)).length,
+      lists: page.$$(".friends-nearby, .friends-list, .friends-blocked, .friends-address-section, .friends-invites").filter((node) => page.shown(node)).length,
       name: page.shown(page.$(".friends-name-input")),
     };
     await page.push({ error: null, enabled: true });
@@ -521,7 +563,7 @@ async function main() {
       buttons: page.$$("button", page.row("friend", "aaaaaaaaaaaaaaaa")).map((node) => node.textContent),
     };
   }, FULL);
-  assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Conectar por endereço"]);
+  assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Bloqueados", "Conectar por endereço"]);
   assert.equal(portuguese.incoming, "Nina quer ser amigo do seu Clawd");
   assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
   assert.deepEqual(portuguese.buttons, ["Acenar", "Remover", "Bloquear"]);

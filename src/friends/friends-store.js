@@ -7,12 +7,16 @@ const nodeFs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { cleanName } = require("./friends-protocol");
+const { cleanNameText } = require("../friends-name");
 const { createIdentity, identityId } = require("./friends-channel");
 
 const FILE_VERSION = 1;
 const MAX_BYTES = 32 * 1024;
 const MAX_FRIENDS = 24;
 const MAX_BLOCKED = 200;
+// The name each blocked id had, for the Settings list: kept for the newest
+// ones only, so the file stays far below 32 KB with every name 24 emoji long.
+const MAX_BLOCKED_NAMES = 50;
 const MAX_COUNTS = 64;
 const DEBOUNCE_MS = 5000;
 const ID_RE = /^[0-9a-f]{16}$/;
@@ -95,6 +99,9 @@ function createFriendsStore(options = {}) {
   let identity = null; // { publicKey, privateKey }
   let friends = []; // Friend[]
   let blocked = []; // oldest first
+  // id -> its name when blocked. A file field of its own: phase A builds read
+  // `blocked` as plain ids and leave anything else alone.
+  let blockedNames = new Map();
   let readOnly = false;
   let dirty = false;
   let timer = null;
@@ -161,6 +168,21 @@ function createFriendsStore(options = {}) {
     }
     blocked = blocked.slice(-MAX_BLOCKED);
     friends = friends.filter((f) => !blocked.includes(f.id));
+    // A name that is missing or junk shows as "Clawd": never a reason to quarantine.
+    if (isObject(raw.blockedNames)) {
+      for (const id of blocked) {
+        if (!Object.prototype.hasOwnProperty.call(raw.blockedNames, id)) continue;
+        const name = cleanNameText(raw.blockedNames[id]);
+        if (name) blockedNames.set(id, name);
+      }
+      trimBlockedNames();
+    }
+  }
+
+  // Only the newest blocked ids keep a name.
+  function trimBlockedNames() {
+    const keep = new Set(blocked.slice(-MAX_BLOCKED_NAMES));
+    for (const id of [...blockedNames.keys()]) if (!keep.has(id)) blockedNames.delete(id);
   }
 
   function clearTimer_() {
@@ -177,7 +199,7 @@ function createFriendsStore(options = {}) {
       dirty = false;
       return;
     }
-    const body = JSON.stringify({ version: FILE_VERSION, identity, friends, blocked });
+    const body = JSON.stringify({ version: FILE_VERSION, identity, friends, blocked, blockedNames: Object.fromEntries(blockedNames) });
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -280,15 +302,37 @@ function createFriendsStore(options = {}) {
     return true;
   }
 
-  function block(id) {
+  // `name`: what that Clawd was called, for the Settings list. A friend
+  // blocked from its row keeps its own name when none is given.
+  function block(id, name) {
     if (typeof id !== "string" || !ID_RE.test(id)) return false;
     getIdentity();
+    const friend = friends.find((f) => f.id === id);
+    const known = cleanNameText(name) || (friend ? friend.name : "");
     friends = friends.filter((f) => f.id !== id);
     blocked = blocked.filter((b) => b !== id);
     blocked.push(id);
     if (blocked.length > MAX_BLOCKED) blocked = blocked.slice(-MAX_BLOCKED);
+    blockedNames.delete(id);
+    if (known) blockedNames.set(id, known);
+    trimBlockedNames();
     saveNow();
     return true;
+  }
+
+  // Unblocking never makes a friend again: that Clawd can be seen nearby and
+  // invite again, nothing more. False when the id was not blocked.
+  function unblock(id) {
+    if (!isBlocked(id)) return false;
+    blocked = blocked.filter((b) => b !== id);
+    blockedNames.delete(id);
+    saveNow();
+    return true;
+  }
+
+  // Newest first, with the name each had ("Clawd" when none is known).
+  function blockedList() {
+    return blocked.map((id) => ({ id, name: cleanName(blockedNames.get(id)) })).reverse();
   }
 
   // True when the file must never be written: unreadable, or from a newer build.
@@ -298,7 +342,9 @@ function createFriendsStore(options = {}) {
 
   load();
 
-  return { identity: getIdentity, list, get, add, update, rekey, remove, block, isBlocked, flush, isReadOnly };
+  return {
+    identity: getIdentity, list, get, add, update, rekey, remove, block, unblock, blockedList, isBlocked, flush, isReadOnly,
+  };
 }
 
 module.exports = { createFriendsStore };

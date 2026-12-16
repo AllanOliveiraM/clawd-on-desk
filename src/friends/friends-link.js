@@ -916,12 +916,13 @@ function createFriendsLink({
   // reveal only shows a public key, which every Clawd hands to anyone who
   // asks; nothing proves the private key before Accept. So a friend is never
   // blocked or removed from here: its own row, behind a proven line, can.
+  // The Blocked list in Settings shows it by the name it invited with.
   // False when that invitation is gone.
   function blockInvite(inviteId) {
     if (!isAsking(inviteId)) return false;
-    const { id } = incoming.peer;
+    const { id, name } = incoming.peer;
     answerInvite(inviteId, false);
-    if (!store.get(id)) store.block(id);
+    if (!store.get(id)) store.block(id, name);
     return true;
   }
 

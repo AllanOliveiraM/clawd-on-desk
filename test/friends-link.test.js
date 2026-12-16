@@ -570,6 +570,7 @@ test("blocking an invitation from a stranger says no, blocks it, and its address
   assert.equal(b.link.blockInvite(asked.inviteId), true);
   assert.deepEqual(await a.next("invite-result"), { status: "declined" }, "told like any no");
   assert.equal(b.store.isBlocked(a.id), true);
+  assert.deepEqual(b.store.blockedList(), [{ id: a.id, name: "Ana" }], "listed by the name it invited with");
   assert.equal(b.link.blockInvite(asked.inviteId), false, "already answered");
   assert.equal(b.link.answerInvite(asked.inviteId, true), false);
 

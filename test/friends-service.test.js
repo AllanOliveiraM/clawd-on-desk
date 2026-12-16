@@ -286,7 +286,7 @@ const peer = (id, name, address = "192.168.0.40", port = 23390) => ({ id, name, 
 test("off by default: nothing loads, the snapshot is empty", (t) => {
   const h = setup(t, { enabled: false });
   assert.deepEqual(h.service.snapshot(), {
-    enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
   });
   assert.equal(h.link, null);
 });
@@ -741,9 +741,12 @@ test("remove and block", async (t) => {
   assert.equal(h.store().get(cid.id), null);
   assert.deepEqual(h.service.snapshot().friends, []);
 
-  assert.deepEqual(await h.service.action({ op: "block", id: stranger }), { status: "ok" }, "a stranger nearby");
-  assert.equal(h.store().isBlocked(stranger), true);
-  assert.deepEqual(h.service.snapshot().nearby, []);
+  // A Nearby id comes from an announcement anyone can send: never blocked from there.
+  const removed = h.link.removed.length;
+  assert.deepEqual(await h.service.action({ op: "block", id: stranger }), { status: "error", message: "unknown" }, "a stranger nearby");
+  assert.equal(h.store().isBlocked(stranger), false);
+  assert.deepEqual(h.service.snapshot().nearby, [{ id: stranger, name: "Eve" }]);
+  assert.equal(h.link.removed.length, removed, "nothing changed");
   assert.deepEqual(await h.service.action({ op: "block", id: "nope" }), { status: "error", message: "unknown" });
 
   // The other side unfriended us.
@@ -751,6 +754,39 @@ test("remove and block", async (t) => {
   h.store().remove(dan.id);
   h.link.emit("friend-removed", { id: dan.id });
   assert.deepEqual(h.service.snapshot().friends, []);
+});
+
+test("blocked Clawds are listed by name and can be unblocked, which makes no friend", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  const eve = newIdentity(h).id;
+  h.discovery.see([peer(eve, "Eve")]);
+  assert.deepEqual(h.service.snapshot().blocked, []);
+  assert.deepEqual(await h.service.action({ op: "block", id: bia.id }), { status: "ok" });
+  h.store().block(eve, "Eve");
+  assert.deepEqual(h.service.snapshot().blocked, [{ id: eve, name: "Eve" }, { id: bia.id, name: "Bia" }], "newest first");
+  h.discovery.see([peer(eve, "Eve"), peer(bia.id, "Bia")]);
+  assert.deepEqual(h.service.snapshot().nearby, []);
+
+  h.clock.advance(1000);
+  const changes = h.changes;
+  assert.deepEqual(await h.service.action({ op: "unblock", id: bia.id }), { status: "ok" });
+  assert.ok(h.changes > changes, "the page hears of it");
+  const snap = h.service.snapshot();
+  assert.deepEqual(snap.blocked, [{ id: eve, name: "Eve" }]);
+  assert.deepEqual(snap.friends, [], "not a friend again");
+  assert.deepEqual(snap.nearby, [{ id: bia.id, name: "Bia" }], "seen nearby again, and can be invited");
+  assert.equal(h.store().isBlocked(bia.id), false);
+  assert.deepEqual(await h.service.action({ op: "unblock", id: bia.id }), { status: "error", message: "unknown" });
+  assert.deepEqual(await h.service.action({ op: "unblock", id: "nope" }), { status: "error", message: "unknown" });
+  assert.deepEqual(await h.service.action({ op: "unblock" }), { status: "error", message: "unknown" });
+
+  // Off: the list is still the file's.
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.deepEqual(h.service.snapshot().blocked, [{ id: eve, name: "Eve" }]);
+  assert.deepEqual(await h.service.action({ op: "unblock", id: eve }), { status: "error", message: "off" });
 });
 
 test("other message types reach on() handlers, and send() goes through the link", async (t) => {

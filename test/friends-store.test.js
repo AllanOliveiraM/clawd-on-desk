@@ -92,6 +92,67 @@ test("a removed friend is forgotten, a blocked one is remembered", (t) => {
   assert.equal(again.add(b), false);
 });
 
+test("a blocked id keeps the name it had, newest first, until it is unblocked", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const pip = makeFriend({ name: "Pip" });
+  store.add(pip);
+  const EVE = "0123456789abcdef";
+  const NOBODY = "1123456789abcdef";
+  assert.equal(store.block(pip.id), true, "a friend: its own name");
+  assert.equal(store.block(EVE, "  Eve ‮ "), true, "a stranger: the name it gave, cleaned");
+  assert.equal(store.block(NOBODY), true, "nothing known");
+  const expected = [{ id: NOBODY, name: "Clawd" }, { id: EVE, name: "Eve" }, { id: pip.id, name: "Pip" }];
+  assert.deepEqual(store.blockedList(), expected);
+
+  // Phase A builds read the same file: the ids stay a plain list.
+  const body = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(body.blocked, [pip.id, EVE, NOBODY]);
+  const again = createFriendsStore({ filePath: file });
+  assert.deepEqual(again.blockedList(), expected, "kept across a restart");
+
+  assert.equal(again.unblock(EVE), true);
+  assert.equal(again.isBlocked(EVE), false);
+  assert.equal(again.unblock(EVE), false, "no longer blocked");
+  assert.equal(again.unblock("nope"), false);
+  assert.equal(again.unblock(pip.id), true);
+  assert.equal(again.get(pip.id), null, "unblocking never makes a friend again");
+  assert.deepEqual(createFriendsStore({ filePath: file }).blockedList(), [{ id: NOBODY, name: "Clawd" }]);
+
+  // Blocked again later, it shows the name it has then.
+  again.block(EVE, "Eva");
+  assert.deepEqual(again.blockedList()[0], { id: EVE, name: "Eva" });
+});
+
+test("a phase A file has blocked ids without names; junk names are left out", (t) => {
+  const file = tmpFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const ids = ["0123456789abcdef", "1123456789abcdef", "2123456789abcdef"];
+  fs.writeFileSync(file, JSON.stringify({
+    version: 1, identity: createIdentity(), friends: [], blocked: ids,
+    blockedNames: { [ids[1]]: 7, [ids[2]]: "‮  ", ffffffffffffffff: "Ghost" },
+  }));
+  const store = createFriendsStore({ filePath: file });
+  assert.deepEqual(store.blockedList().map((b) => b.name), ["Clawd", "Clawd", "Clawd"]);
+  assert.equal(fs.existsSync(file), true, "never quarantined for a name");
+  fs.writeFileSync(file, JSON.stringify({ version: 1, identity: createIdentity(), friends: [], blocked: ids, blockedNames: [] }));
+  assert.equal(createFriendsStore({ filePath: file }).blockedList().length, 3);
+});
+
+test("names are kept for the 50 newest blocks only, so the file stays small", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const ids = Array.from({ length: 200 }, (_, i) => i.toString(16).padStart(16, "0"));
+  for (const id of ids) store.block(id, "🦀".repeat(24));
+  const list = store.blockedList();
+  assert.equal(list.length, 200);
+  assert.equal(list.filter((b) => b.name !== "Clawd").length, 50);
+  assert.deepEqual(list.slice(0, 50).map((b) => b.id), ids.slice(-50).reverse());
+  for (let i = 0; i < 24; i++) store.add(makeFriend({ name: "🦀".repeat(24), address: "x".repeat(255) }));
+  assert.ok(fs.statSync(file).size < 32 * 1024, `${fs.statSync(file).size} bytes`);
+  assert.equal(createFriendsStore({ filePath: file }).blockedList().filter((b) => b.name !== "Clawd").length, 50);
+});
+
 test("list never leaks keys, get returns the pair key", (t) => {
   const store = createFriendsStore({ filePath: tmpFile(t) });
   const f = makeFriend();
