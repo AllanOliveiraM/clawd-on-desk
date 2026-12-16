@@ -123,7 +123,10 @@ function harness(t, {
     setOpacity(value) { this.calls.push(["setOpacity", value]); }
     setSkipTaskbar(value) { this.calls.push(["setSkipTaskbar", value]); }
     setIgnoreMouseEvents(ignore, options) { this.calls.push(["setIgnoreMouseEvents", ignore, options]); }
+    setShape(rects) { this.calls.push(["setShape", rects]); }
     showInactive() { this.visible = true; this.calls.push(["showInactive"]); }
+    hide() { this.visible = false; this.calls.push(["hide"]); }
+    isHit() { return path.basename(this.options.webPreferences.preload) === "preload-guest-hit.js"; }
     show() { throw new Error("the guest window must never take the focus"); }
     focus() { throw new Error("the guest window must never take the focus"); }
     shows() { return this.sent.filter(([channel]) => channel === "guest:show").map(([, value]) => value); }
@@ -138,7 +141,11 @@ function harness(t, {
   const ipcMain = new EventEmitter();
   const screen = new EventEmitter();
   screen.getAllDisplays = () => state.displays;
-  screen.getCursorScreenPoint = () => ({ ...state.cursor });
+  state.cursorReads = 0;
+  screen.getCursorScreenPoint = () => {
+    state.cursorReads += 1;
+    return { ...state.cursor };
+  };
   screen.getDisplayMatching = (b) => state.displays.find((d) => b.x + b.width / 2 >= d.bounds.x && b.x + b.width / 2 < d.bounds.x + d.bounds.width) || state.displays[0];
   const Menu = {
     buildFromTemplate: (items) => Object.assign([...items], {
@@ -179,10 +186,23 @@ function harness(t, {
   const listeners = () => ["guest:ready", "guest:shown", "guest:click", "guest:menu", "guest:pointer"]
     .reduce((sum, channel) => sum + ipcMain.listenerCount(channel), 0);
   const screenListeners = () => screen.eventNames().length;
-  return { guest, clock, wins, menus, sentHome, lost, state, ipcMain, screen, opened, listeners, screenListeners };
+  const hits = () => wins.filter((w) => w.isHit());
+  return { guest, clock, wins, hits, menus, sentHome, lost, state, ipcMain, screen, opened, listeners, screenListeners };
 }
 
 const center = (b) => b.x + b.width / 2;
+// The hit window covers his body as drawn in his window, grown to whole pixels.
+function assertOverBody(hit, w, show, what) {
+  const body = show.body;
+  const b = w.bounds;
+  const want = { left: b.x + body.left * b.width, top: b.y + body.top * b.height, right: b.x + body.right * b.width, bottom: b.y + body.bottom * b.height };
+  const got = hit.bounds;
+  const ok = got.x <= want.left + 1e-6 && want.left - got.x < 1
+    && got.y <= want.top + 1e-6 && want.top - got.y < 1
+    && got.x + got.width >= want.right - 1e-6 && got.x + got.width - want.right < 1
+    && got.y + got.height >= want.bottom - 1e-6 && got.y + got.height - want.bottom < 1;
+  assert.ok(ok, `${what}: hit window ${JSON.stringify(got)} over body ${JSON.stringify(want)}`);
+}
 const inside = (b, area) => b.x >= area.x && b.x + b.width <= area.x + area.width;
 const fileOf = (show) => show && show.file;
 
@@ -489,6 +509,8 @@ test("leave({ quick: true }) puts him in the box and lifts it away within 4 s", 
     await left;
     assert.ok(gone, "gone within 4 s");
     assert.ok(w.destroyed);
+    if (answers) assert.equal(h.hits().length, 1, "he had a hit window");
+    assert.ok(h.wins.every((x) => x.destroyed), "no hit window left");
     assert.equal(h.clock.count(), 0, "no timer left");
     assert.equal(h.listeners(), 0);
     assert.equal(h.lost.length, 0, "leaving is not getting lost");
@@ -522,6 +544,13 @@ test("close() in the middle of anything resolves false and leaves no window, tim
       return { pending };
     },
     "waiting walk": async (h) => { await h.opened(); return { pending: h.guest.walk("tired", "beside") }; },
+    "shown play": async (h) => {
+      await h.opened();
+      const pending = h.guest.play("content");
+      await h.clock.settle();
+      assert.equal(h.hits().length, 1, "a hit window to close");
+      return { pending };
+    },
     reaction: async (h) => {
       const w = await h.opened();
       const pending = h.guest.play("content");
@@ -566,6 +595,7 @@ test("a page that never says it is ready gives up, and a window that dies is rep
   w.destroy();
   assert.equal(await playing, false);
   assert.deepEqual(h2.lost, ["gone"]);
+  assert.ok(h2.wins.every((x) => x.destroyed), "the hit window goes with him");
   assert.equal(h2.clock.count(), 0);
   assert.equal(h2.listeners(), 0);
 });
@@ -619,7 +649,7 @@ test("a new host size or a lost monitor puts him back beside the host on the rig
   h4.screen.emit("display-metrics-changed", {}, DISPLAY_A, ["workArea"]);
   assert.equal(await playing, false);
   assert.deepEqual(h4.lost, ["no-room"]);
-  assert.ok(h4.wins[0].destroyed);
+  assert.ok(h4.wins.every((x) => x.destroyed));
   assert.equal(h4.clock.count(), 0);
   assert.equal(h4.listeners(), 0);
   assert.equal(h4.screenListeners(), 0);
@@ -633,8 +663,8 @@ test("a new host size or a lost monitor puts him back beside the host on the rig
 });
 
 test("only his body takes the mouse: the rest of the window lets clicks through", async (t) => {
-  // Linux cannot forward mouse moves to an ignoring window, so main checks
-  // the cursor against his body.
+  // Linux: his window never takes the mouse (a hit window over his body does),
+  // and main does not need the cursor, which XWayland may not report.
   const h = harness(t);
   const w = await h.opened();
   assert.equal(w.ignoring(), true, "click-through from the start");
@@ -643,17 +673,14 @@ test("only his body takes the mouse: the rest of the window lets clicks through"
   await h.clock.settle();
   const body = w.lastShow().body;
   assert.ok(body && body.left > 0 && body.right < 1 && body.top > 0 && body.bottom <= 1, JSON.stringify(body));
-  // The middle of his body.
   h.state.cursor = {
     x: w.bounds.x + ((body.left + body.right) / 2) * w.bounds.width,
     y: w.bounds.y + ((body.top + body.bottom) / 2) * w.bounds.height,
   };
-  await h.clock.advance(150);
-  assert.equal(w.ignoring(), false, "his body catches the mouse");
-  // The transparent top corner of the same window.
-  h.state.cursor = { x: w.bounds.x + 4, y: w.bounds.y + 4 };
-  await h.clock.advance(150);
-  assert.equal(w.ignoring(), true, "the rest lets it through");
+  w.page("guest:pointer", { onBody: true });
+  await h.clock.advance(300);
+  assert.equal(w.ignoring(), true, "his own window still lets the mouse through");
+  assert.equal(h.state.cursorReads, 0, "no cursor polling on Linux");
   // Native moves reset the input region on Linux; it is put back.
   w.calls.length = 0;
   w.emit("move");
@@ -681,6 +708,117 @@ test("only his body takes the mouse: the rest of the window lets clicks through"
   assert.equal(m.ignoring(), true);
   await mac.clock.advance(4000);
   await shown;
+  assert.equal(mac.hits().length, 0, "no hit window off Linux");
+  const win = harness(t, { platform: "win32" });
+  await win.opened();
+  const winPlay = win.guest.play("content");
+  await win.clock.advance(4000);
+  await winPlay;
+  assert.equal(win.hits().length, 0, "no hit window off Linux");
+});
+
+test("on Linux a small hit window over his body takes his clicks and follows him everywhere", async (t) => {
+  const h = harness(t);
+  const w = await h.opened();
+  assert.equal(h.hits().length, 0, "nothing to catch before he is on screen");
+  const played = h.guest.play("content");
+  await h.clock.settle();
+  assert.equal(h.hits().length, 1);
+  const [hit] = h.hits();
+  const o = hit.options;
+  assert.equal(o.type, "toolbar");
+  assert.equal(o.focusable, false);
+  assert.equal(o.transparent, true);
+  assert.equal(o.frame, false);
+  assert.equal(o.skipTaskbar, true);
+  assert.equal(o.show, false);
+  assert.equal(o.alwaysOnTop, true);
+  assert.equal(o.webPreferences.sandbox, true);
+  assert.equal(o.webPreferences.contextIsolation, true);
+  assert.equal(o.webPreferences.nodeIntegration, false);
+  assert.equal(path.basename(hit.file), "guest-hit.html", "a blank local page");
+  assert.deepEqual(hit.openHandler(), { action: "deny" });
+  let prevented = false;
+  hit.webContents.emit("will-navigate", { preventDefault: () => { prevented = true; } }, "file:///etc/passwd");
+  assert.ok(prevented);
+  assert.ok(hit.visible, "shown without activation");
+  assert.ok(hit.calls.some((call) => call[0] === "setSkipTaskbar" && call[1] === true), "kept out of the taskbar");
+  assertOverBody(hit, w, w.lastShow(), "after the first animation");
+  const shape = hit.calls.filter((call) => call[0] === "setShape").at(-1)[1];
+  assert.deepEqual(shape, [{ x: 0, y: 0, width: hit.bounds.width, height: hit.bounds.height }]);
+
+  // A click on it is a click on him, on that half of him.
+  hit.page("guest:click", { side: "left" });
+  await h.clock.settle();
+  assert.equal(fileOf(w.lastShow()), "clawd-react-left.svg");
+  // A right click opens his menu.
+  hit.page("guest:menu");
+  assert.equal(h.menus.length, 1);
+  h.menus[0].items.find((item) => item.label === "friendsGuestSendHome").click();
+  assert.deepEqual(h.sentHome.length, 1);
+  h.menus[0].close();
+  await h.clock.advance(2500 + 3500);
+  assert.equal(await played, true);
+
+  // Every step of a walk.
+  const walked = h.guest.walk("curious", "beside");
+  await h.clock.advance(300);
+  assert.ok(w.moves.length > 3);
+  assertOverBody(hit, w, w.lastShow(), "in the middle of a walk");
+  await h.clock.advance(5000);
+  assert.equal(await walked, true);
+  assertOverBody(hit, w, w.lastShow(), "at the end of a walk");
+
+  // A new host size puts him, and the hit window, at the new place.
+  h.state.host = { x: 760, y: 520, width: 280, height: 280 };
+  await h.clock.advance(200);
+  assert.equal(w.bounds.width, 280);
+  assertOverBody(hit, w, w.lastShow(), "after a new host size");
+  assert.deepEqual(hit.calls.filter((call) => call[0] === "setShape").at(-1)[1], [{ x: 0, y: 0, width: hit.bounds.width, height: hit.bounds.height }]);
+  assert.equal(h.hits().length, 1, "the same hit window all along");
+
+  // One that dies on its own comes back with his next move.
+  hit.destroy();
+  const again = h.guest.walk("bouncy", "near");
+  await h.clock.advance(5000);
+  assert.equal(await again, true);
+  const live = h.hits().filter((x) => !x.destroyed);
+  assert.equal(live.length, 1);
+  assertOverBody(live[0], w, w.lastShow(), "a new hit window");
+  assert.deepEqual(h.lost, [], "a lost hit window is not a lost guest");
+
+  // Other pages cannot click through his hit window's channels.
+  const stranger = new EventEmitter();
+  stranger.mainFrame = {};
+  const count = w.shows().length;
+  h.ipcMain.emit("guest:click", { sender: stranger, senderFrame: stranger.mainFrame }, { side: "left" });
+  h.ipcMain.emit("guest:click", { sender: live[0].webContents, senderFrame: {} }, { side: "left" });
+  await h.clock.settle();
+  assert.equal(w.shows().length, count);
+
+  h.guest.close();
+  assert.ok(h.wins.every((x) => x.destroyed), "his window and the hit window are gone");
+});
+
+test("on Linux the hit window turns round with him", async (t) => {
+  const theme = { ...THEME, fileHitBoxes: { ...THEME.fileHitBoxes, "clawd-alive-walk-curious.svg": { x: -1, y: 5, w: 8, h: 12 } } };
+  const h = harness(t, { theme });
+  const w = await h.opened();
+  const toLeft = h.guest.walk("curious", "beside");
+  await h.clock.advance(200);
+  const [hit] = h.hits();
+  assert.equal(w.lastShow().mirror, true);
+  assertOverBody(hit, w, w.lastShow(), "facing left");
+  assert.ok(center(hit.bounds) > center(w.bounds), "his off-centre body is on the right when he faces left");
+  await h.clock.advance(5000);
+  await toLeft;
+  const toRight = h.guest.walk("curious", "far");
+  await h.clock.advance(200);
+  assert.equal(w.lastShow().mirror, false);
+  assertOverBody(hit, w, w.lastShow(), "facing right");
+  assert.ok(center(hit.bounds) < center(w.bounds), "and on the left when he faces right");
+  await h.clock.advance(20_000);
+  await toRight;
 });
 
 test("his body is mirrored with him when he faces left", async (t) => {

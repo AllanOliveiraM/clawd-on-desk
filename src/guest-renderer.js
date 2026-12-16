@@ -61,7 +61,7 @@
 
   // The window lets the mouse through everywhere but on him. Windows and
   // macOS still forward moves to it, so the page tells main when the pointer
-  // gets on or off him; on Linux main watches the cursor itself.
+  // gets on or off him; on Linux a small hit window over him takes the clicks.
   document.addEventListener("mousemove", (event) => {
     report(hit.pointerOnBody(bodyInPage(), event.clientX, event.clientY, onBody));
   });

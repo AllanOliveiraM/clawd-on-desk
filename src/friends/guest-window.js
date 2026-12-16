@@ -35,6 +35,13 @@
 //   close(): the window goes now; every pending promise resolves false.
 //   windows(): [{ win, getBodyRect, setDodgeFallback }] while he is on
 //     screen, for getGuestPetWindows in src/topmost-runtime.js.
+//
+// Only his body takes the mouse. On Windows and macOS his window lets the
+// mouse through and the page, which still hears forwarded moves, says when
+// the pointer is on him. Linux forwards nothing, and under XWayland the
+// cursor main can read is frozen away from the app's own windows, so there
+// his window always lets the mouse through and a small hit window kept over
+// his body takes the clicks, as the pet's own hit window does.
 
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -48,6 +55,8 @@ const { keepOutOfTaskbar: keepOutOfTaskbarDefault } = require("../taskbar");
 
 const PAGE = path.join(__dirname, "..", "guest.html");
 const PRELOAD = path.join(__dirname, "..", "preload-guest.js");
+const HIT_PAGE = path.join(__dirname, "..", "guest-hit.html");
+const HIT_PRELOAD = path.join(__dirname, "..", "preload-guest-hit.js");
 // Every piece he wears comes from here, by its catalogue file name.
 const PIECE_DIR = path.join(__dirname, "..", "..", "assets", "accessories");
 const DISPLAY_EVENTS = ["display-added", "display-removed", "display-metrics-changed"];
@@ -191,6 +200,12 @@ function createGuestWindow({
   let observing = false;
   let menuOpen = false;
   let sentHome = false;
+  // Linux only: the hit window over his body, the rect it was given, its shape.
+  const usesHitWindow = platform === "linux";
+  let hitWin = null;
+  let hitRect = null;
+  let hitShape = null;
+  let hitShown = false;
 
   const alive = () => !!win && !win.isDestroyed();
 
@@ -295,6 +310,7 @@ function createGuestWindow({
     if (seen) {
       shown = request.visual;
       if (!shown.body) setWantsMouse(false);
+      syncHit();
     }
     request.resolve(seen);
   }
@@ -348,6 +364,7 @@ function createGuestWindow({
     size = { width: nextSize.width, height: nextSize.height };
     bounds = { x: Math.round(x), y: Math.round(y), width: size.width, height: size.height };
     if (alive()) win.setBounds(bounds);
+    syncHit();
   }
 
   function side() {
@@ -626,10 +643,7 @@ function createGuestWindow({
 
   // ---- the mouse ----
 
-  // The body in screen coordinates, or null before the first animation.
-  function bodyOnScreen() {
-    if (!alive() || !shown || !shown.body) return null;
-    const b = win.getBounds();
+  function bodyIn(b) {
     const body = shown.body;
     return {
       x: b.x + body.left * b.width,
@@ -637,6 +651,12 @@ function createGuestWindow({
       width: (body.right - body.left) * b.width,
       height: (body.bottom - body.top) * b.height,
     };
+  }
+
+  // The body in screen coordinates, or null before the first animation.
+  function bodyOnScreen() {
+    if (!alive() || !shown || !shown.body) return null;
+    return bodyIn(win.getBounds());
   }
 
   function setIgnoring(ignore, force = false) {
@@ -647,9 +667,9 @@ function createGuestWindow({
   }
 
   // Only his body takes the mouse; everywhere else in the window it goes
-  // through to whatever is behind.
+  // through to whatever is behind. On Linux the hit window takes it instead.
   function updateMouse() {
-    setIgnoring(dodgeFallback || !wantsMouse);
+    setIgnoring(usesHitWindow || dodgeFallback || !wantsMouse);
   }
 
   function setWantsMouse(on) {
@@ -657,9 +677,9 @@ function createGuestWindow({
     updateMouse();
   }
 
-  // Linux forwards no moves to a window that lets the mouse through, and a
-  // window that walks moves under a still pointer, so main also checks the
-  // cursor itself, with the page's margins.
+  // A window that walks moves under a still pointer, and Windows can lose the
+  // page's mouseleave, so main also checks the cursor itself, with the page's
+  // margins (not on Linux, where the hit window takes the clicks).
   function judgeCursor() {
     const rect = bodyOnScreen();
     if (!rect) {
@@ -678,7 +698,7 @@ function createGuestWindow({
     if (!alive() || !ready) return;
     const host = readHost();
     if (host && size && (host.width !== size.width || host.height !== size.height) && !fit()) return;
-    judgeCursor();
+    if (!usesHitWindow) judgeCursor();
   }
 
   // Native moves and resizes reset a Linux window's input region; the
@@ -689,6 +709,102 @@ function createGuestWindow({
       reassertTimer = null;
       if (alive() && ignoringMouse === true) setIgnoring(true, true);
     }, 0);
+  }
+
+  // ---- the Linux hit window ----
+
+  // His body on screen in whole pixels, from where his window was put.
+  function hitRectNow() {
+    if (!alive() || !bounds || !shown || !shown.body) return null;
+    const body = bodyIn(bounds);
+    const x = Math.floor(body.x);
+    const y = Math.floor(body.y);
+    const width = Math.max(1, Math.ceil(body.x + body.width) - x);
+    const height = Math.max(1, Math.ceil(body.y + body.height) - y);
+    return { x, y, width, height };
+  }
+
+  function createHitWindow(rect) {
+    let h;
+    try {
+      h = new BrowserWindow({
+        ...rect, title: name, show: false, frame: false, transparent: true, skipTaskbar: true,
+        alwaysOnTop: !!getAlwaysOnTop(), focusable: false, hasShadow: false, resizable: false,
+        fullscreenable: false, maximizable: false, minimizable: false, autoHideMenuBar: true,
+        type: "toolbar",
+        webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, preload: HIT_PRELOAD },
+      });
+    } catch (err) {
+      warn("could not create its hit window", err);
+      return null;
+    }
+    h.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    h.webContents.on("will-navigate", (event) => event.preventDefault());
+    // A hit window that dies on its own comes back with the next move or animation.
+    const forget = () => {
+      if (hitWin !== h) return;
+      hitWin = null;
+      hitRect = null;
+      hitShape = null;
+      hitShown = false;
+      if (!h.isDestroyed()) h.destroy();
+    };
+    h.on("closed", forget);
+    h.webContents.on("render-process-gone", forget);
+    h.loadFile(HIT_PAGE).catch((err) => {
+      if (hitWin === h) warn("could not load its hit window", err);
+    });
+    return h;
+  }
+
+  // Keeps the hit window exactly over his body: after every animation (a new
+  // file's body, facing either way), every step of a walk and every move.
+  function syncHit() {
+    if (!usesHitWindow || !alive() || !onScreen) return;
+    const rect = hitRectNow();
+    if (!rect) {
+      if (hitWin && hitShown && !hitWin.isDestroyed()) hitWin.hide();
+      hitShown = false;
+      return;
+    }
+    if (!hitWin || hitWin.isDestroyed()) {
+      hitWin = createHitWindow(rect);
+      hitRect = null;
+      hitShape = null;
+      hitShown = false;
+      if (!hitWin) return;
+    }
+    try {
+      if (!hitRect || hitRect.x !== rect.x || hitRect.y !== rect.y || hitRect.width !== rect.width || hitRect.height !== rect.height) {
+        hitWin.setBounds(rect);
+        hitRect = rect;
+      }
+      // A native hit region the size of the window, as on the pet's hit window.
+      if (!hitShape || hitShape.width !== rect.width || hitShape.height !== rect.height) {
+        hitWin.setShape([{ x: 0, y: 0, width: rect.width, height: rect.height }]);
+        hitShape = { width: rect.width, height: rect.height };
+      }
+      if (!hitShown) {
+        hitWin.showInactive();
+        hitShown = true;
+        keepOutOfTaskbar(hitWin);
+      }
+    } catch (err) {
+      warn("could not move its hit window", err);
+    }
+  }
+
+  function closeHitWindow() {
+    const h = hitWin;
+    hitWin = null;
+    hitRect = null;
+    hitShape = null;
+    hitShown = false;
+    try {
+      if (h && !h.isDestroyed()) h.destroy();
+    } catch (err) {
+      warn("could not close its hit window", err);
+    }
   }
 
   function setDodgeFallback(on) {
@@ -738,6 +854,13 @@ function createGuestWindow({
     return alive() && !!event && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame;
   }
 
+  // A click or a right click comes from his page or, on Linux, his hit window.
+  function fromHim(event) {
+    if (fromPage(event)) return true;
+    return alive() && !!event && !!hitWin && !hitWin.isDestroyed()
+      && event.sender === hitWin.webContents && event.senderFrame === event.sender.mainFrame;
+  }
+
   function onReady(event) {
     if (!fromPage(event)) return;
     ready = true;
@@ -754,6 +877,7 @@ function createGuestWindow({
       watchTimer = timers.setInterval(watch, WATCH_MS);
       try { onShown(win); } catch (err) { warn("could not report the window", err); }
     }
+    syncHit();
     if (opening) {
       const { resolve, timer } = opening;
       opening = null;
@@ -768,16 +892,16 @@ function createGuestWindow({
   }
 
   function onClick(event, value) {
-    if (!fromPage(event) || !value || (value.side !== "left" && value.side !== "right")) return;
+    if (!fromHim(event) || !value || (value.side !== "left" && value.side !== "right")) return;
     react(value.side);
   }
 
   function onMenu(event) {
-    if (fromPage(event)) openMenu();
+    if (fromHim(event)) openMenu();
   }
 
   function onPointer(event, value) {
-    if (!fromPage(event) || !value || typeof value.onBody !== "boolean") return;
+    if (usesHitWindow || !fromPage(event) || !value || typeof value.onBody !== "boolean") return;
     setWantsMouse(value.onBody);
   }
 
@@ -898,6 +1022,7 @@ function createGuestWindow({
       resolve();
     }
     checkIdle();
+    closeHitWindow();
     onScreen = false;
     requested = null;
     shown = null;
