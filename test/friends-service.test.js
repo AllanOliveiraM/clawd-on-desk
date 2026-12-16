@@ -684,6 +684,7 @@ test("who dials: the lower id for a friend nearby, anyone for a stored address u
   h.discovery.see([peer(low.id, "Lo", "192.168.0.30"), peer(high.id, "Hi", "192.168.0.31", 23391)]);
   h.clock.advance(15_000);
   assert.deepEqual(h.link.dials.slice(2), [{ id: home.id, address: "10.0.0.7", port: 23393 }]);
+  h.link.up(low.id); // 30 s in, the lower id has dialed us: never dialed from here
 
   // Online friends are left alone; offline ones are dialed again.
   h.link.dials.length = 0;
@@ -694,6 +695,30 @@ test("who dials: the lower id for a friend nearby, anyone for a stored address u
   h.clock.advance(60_000);
   assert.equal(h.link.dials.filter((d) => d.id === high.id).length, 1);
   assert.equal(h.link.dials.some((d) => d.id === low.id), false, "the lower id dials us");
+});
+
+test("seen for 30 s and still not online: the higher id dials too", async (t) => {
+  const h = setup(t);
+  await h.service.sync(); // the 15 s check runs at 15, 30, 45 s...
+  const low = befriend(h, "Lo", { side: "below" }); // it should dial us
+  const dials = () => h.link.dials.filter((d) => d.id === low.id);
+  h.clock.advance(1000);
+  h.discovery.see([peer(low.id, "Lo", "192.168.0.30")]);
+  h.clock.advance(29_999);
+  assert.equal(dials().length, 0, "for 30 s the lower id gets to dial first");
+  h.clock.advance(15_000); // the first check after 30 s seen (a firewall one way, say)
+  assert.deepEqual(dials(), [{ id: low.id, address: "192.168.0.30", port: 23390 }]);
+  h.clock.advance(60_000);
+  assert.equal(dials().length, 1, "once: the link keeps trying");
+
+  // Online, then dropped: the wait starts over.
+  h.link.up(low.id);
+  h.clock.advance(1000);
+  h.link.down(low.id);
+  h.clock.advance(29_000);
+  assert.equal(dials().length, 1, "the lower id gets to dial first again");
+  h.clock.advance(15_000);
+  assert.equal(dials().length, 2);
 });
 
 test("remove and block", async (t) => {

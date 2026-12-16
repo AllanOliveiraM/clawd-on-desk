@@ -14,6 +14,7 @@ const { reachableIPv4 } = require("./friends-interfaces");
 const PROFILE_QUIET_MS = 2000;
 const CHECK_MS = 15_000;
 const UNSEEN_MS = 10_000;
+const SEEN_DIAL_MS = 30_000; // seen this long and still not online: the higher id dials too
 const GREET_GAP_MS = 10_000; // a received wave greets at most this often per friend
 const WAVE_SEND_GAP_MS = 3000; // we wave at a friend at most this often
 const WAVE_BUBBLE_GAP_MS = 30_000;
@@ -146,6 +147,7 @@ function createFriendsService({
   const asked = new Map(); // friend id -> the "host port" last handed to dial()
   const unseenSince = new Map(); // friend id -> since when the search misses it
   const seenAt = new Map(); // friend id -> the "host port" the search last gave
+  const waitingSince = new Map(); // friend id -> since when it is seen but not online
   const lastGreet = new Map();
   const lastWaveSent = new Map();
   const lastWaveBubble = new Map();
@@ -290,14 +292,17 @@ function createFriendsService({
     asked.delete(id);
     unseenSince.delete(id);
     seenAt.delete(id);
+    waitingSince.delete(id);
   }
 
   // ── who dials ──
 
   function target(friend, peer, t) {
     if (peer) {
-      // Two Clawds that see each other: the lower id dials.
-      return selfId < friend.id && peer.address && Number.isInteger(peer.port)
+      // Two Clawds that see each other: the lower id dials. If that never
+      // works (a firewall one way), the higher one dials too after 30 s.
+      const ours = selfId < friend.id || t - waitingSince.get(friend.id) >= SEEN_DIAL_MS;
+      return ours && peer.address && Number.isInteger(peer.port)
         ? { address: peer.address, port: peer.port } : null;
     }
     // Out of sight (another network, Tailscale): the address it was added by.
@@ -324,8 +329,11 @@ function createFriendsService({
         if (unseenSince.has(id) || (seenAt.has(id) && seenAt.get(id) !== where)) asked.delete(id);
         unseenSince.delete(id);
         seenAt.set(id, where);
+        if (online.has(id)) waitingSince.delete(id);
+        else if (!waitingSince.has(id)) waitingSince.set(id, t);
       } else {
         seenAt.delete(id);
+        waitingSince.delete(id);
         if (!unseenSince.has(id)) unseenSince.set(id, t);
       }
       if (online.has(id)) continue;
@@ -496,6 +504,7 @@ function createFriendsService({
     if (!up() || !payload || typeof payload !== "object") return;
     switch (type) {
       case "online": {
+        waitingSince.delete(payload.id); // if it drops, the lower id gets to dial first again
         const message = profileMessage();
         if (message) link.send(payload.id, message);
         changed();
@@ -570,6 +579,7 @@ function createFriendsService({
     asked.clear();
     unseenSince.clear();
     seenAt.clear();
+    waitingSince.clear();
     lastGreet.clear();
     lastWaveSent.clear();
     lastWaveBubble.clear();
