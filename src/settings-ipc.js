@@ -529,6 +529,14 @@ function registerSettingsIpc(options = {}) {
         if (!person) return { status: "error", message: "unknown" };
         const confirm = options.confirmFriendAction;
         if (typeof confirm !== "function" || await confirm(op, person.name) !== true) return { status: "cancel" };
+      } else if (op === "block-invite") {
+        // Block on the invitation card: asked by the inviter's name while it is still open.
+        const { incoming } = service.snapshot();
+        if (!incoming || typeof payload.inviteId !== "string" || incoming.inviteId !== payload.inviteId) {
+          return { status: "error", message: "gone" };
+        }
+        const confirm = options.confirmFriendAction;
+        if (typeof confirm !== "function" || await confirm(op, incoming.name) !== true) return { status: "cancel" };
       }
       return await service.action(payload);
     } catch (err) {

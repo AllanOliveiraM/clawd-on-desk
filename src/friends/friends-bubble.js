@@ -40,7 +40,7 @@ function buildWaveBubble(name, { t, lang = "en" } = {}) {
   return {
     mode: t("friendsBubbleMode"),
     title: t("friendsWaveTitle").replace("{name}", () => clean),
-    message: t("friendsWaveMsg"),
+    message: t("friendsWaveMsg").replace("{name}", () => clean),
     detail: "",
     version: "",
     actions: [],
@@ -89,31 +89,67 @@ function present(updateBubble, payload, onSettle) {
 
 // Waits for a free bubble (never pushes an update prompt away), at most as
 // long as the invitation lives. Only a click on Accept or Not now answers:
-// anything else leaves the invitation open for the Settings tab.
+// anything else leaves the invitation open for the Settings tab. With
+// isQuiet (Do Not Disturb), it never shows while that is on, is taken down
+// when it starts, and comes back within 2 s of it ending.
 function showInviteBubble(invite, {
-  updateBubble, t, lang, onAnswer = () => {}, timers = { setTimeout, clearTimeout }, now = Date.now,
+  updateBubble, t, lang, onAnswer = () => {}, isQuiet = null,
+  timers = { setTimeout, clearTimeout }, now = Date.now,
 } = {}) {
   const payload = buildInviteBubble(invite, { t, lang });
   if (!payload || !updateBubble) return null;
   const startedAt = now();
-  let retry = null;
+  let retry = null; // the next attempt, or the next look at isQuiet while shown
   let shown = null;
   let done = false;
 
+  function quiet() {
+    if (typeof isQuiet !== "function") return false;
+    try {
+      return isQuiet() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function timeLeft() {
+    return now() - startedAt + RETRY_MS <= INVITE_WAIT_MS;
+  }
+
   function tryLater() {
-    if (now() - startedAt + RETRY_MS <= INVITE_WAIT_MS) retry = timers.setTimeout(attempt, RETRY_MS);
+    if (timeLeft()) retry = timers.setTimeout(attempt, RETRY_MS);
     else done = true; // the invitation expires on the other side
+  }
+
+  // While it is on screen, a look every 2 s: Do Not Disturb takes it down.
+  function watch() {
+    if (typeof isQuiet === "function" && timeLeft()) retry = timers.setTimeout(check, RETRY_MS);
+  }
+
+  function check() {
+    retry = null;
+    if (done || !shown) return;
+    if (!quiet()) {
+      watch();
+      return;
+    }
+    const current = shown;
+    shown = null;
+    current.close(); // ours, unanswered: it settles without calling back
+    tryLater();
   }
 
   function attempt() {
     retry = null;
     if (done) return;
-    if (isBusy(updateBubble)) {
+    if (quiet() || isBusy(updateBubble)) {
       tryLater();
       return;
     }
     shown = present(updateBubble, payload, (answer) => {
       shown = null;
+      if (retry) timers.clearTimeout(retry);
+      retry = null;
       if (done) return;
       const action = answer && answer.source === "user" ? answer.action : null;
       if (action === "accept" || action === "decline") {
@@ -125,6 +161,7 @@ function showInviteBubble(invite, {
         done = true; // auto-closed or bubbles off: the tab still can answer
       }
     });
+    if (shown) watch();
   }
 
   attempt();

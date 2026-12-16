@@ -57,6 +57,7 @@ function harness(prefs = {}) {
     getLook,
     isQuitting: false,
     lang: "pt-BR",
+    doNotDisturb: false,
     t: (key) => `t:${key}`,
     _updateBubble: { kind: "update-bubble" },
     rebuildAllMenus: () => calls.push("menus"),
@@ -129,8 +130,8 @@ it("turning it on loads the service once, with its file, config, profile, scenes
   h.values.lanFriendsVisits = true;
 
   assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
-    name: "Bolinha", personality: "curious", mood: "content", look: { head: "cowboy-hat", tint: "midnight" }, visits: true,
-  });
+    name: "Bolinha", personality: "curious", mood: "content", look: { head: "cowboy-hat", tint: "midnight" }, visits: false,
+  }, "this version hosts no visits, whatever the preference says");
   h.values.theme = "calico";
   assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
     name: "Bolinha", personality: "curious", mood: "content", look: {}, visits: false,
@@ -145,20 +146,33 @@ it("turning it on loads the service once, with its file, config, profile, scenes
   assert.equal(o.bubble.getLang(), "pt-BR");
   h.ctx.lang = "es";
   assert.equal(o.bubble.getLang(), "es", "the language is read when the bubble shows");
+  assert.equal(o.bubble.getDoNotDisturb(), false);
+  h.ctx.doNotDisturb = true;
+  assert.equal(o.bubble.getDoNotDisturb(), true, "Do Not Disturb is read live, so an invite can wait for its end");
 
+  // The pet menu is built on every popup and the tray has no friends: no rebuild here.
   h.calls.length = 0;
   o.onChange();
-  assert.deepEqual(h.calls, ["menus"], "no Settings window loaded: only the menus");
+  assert.deepEqual(h.calls, [], "no Settings window loaded: nobody to tell");
   h.ctx.settingsLoaded = true;
   o.onChange();
-  assert.deepEqual(h.calls, ["menus", ["settings", "settings:friends-changed", undefined], "menus"],
+  assert.deepEqual(h.calls, [["settings", "settings:friends-changed", undefined]],
     "an open Settings page hears that something changed, and pulls the rest itself");
+});
+
+it("this version tells friends it hosts no visits", () => {
+  assert.ok(/const HOSTS_VISITS = false;/.test(friendsSource), "one switch for phase B");
+  for (const theme of ["clawd", "calico"]) {
+    const h = harness({ lanFriendsEnabled: true, lanFriendsVisits: true, theme });
+    h.sync();
+    assert.equal(h.options.getProfile().visits, false, theme);
+  }
 });
 
 it("removing and blocking a friend are asked in a native box over Settings", async () => {
   const h = harness();
   const boxes = [];
-  const answers = [1, 0, 1];
+  const answers = [1, 0, 1, 1];
   h.ctx.dialog = { showMessageBox: async (win, options) => { boxes.push([win, options]); return { response: answers.shift() }; } };
   h.ctx.t = (key) => ({
     cancel: "Cancel",
@@ -168,10 +182,12 @@ it("removing and blocking a friend are asked in a native box over Settings", asy
     friendsBlock: "Block",
     friendsBlockConfirm: "Block {name}?",
     friendsBlockDetail: "It cannot invite your Clawd again.",
+    friendsBlockInviteDetail: "It won't show up nearby anymore.",
   })[key] || key;
   assert.equal(await h.ctx._confirmFriendAction("remove", "Bia $& Cia"), true);
   assert.equal(await h.ctx._confirmFriendAction("block", "Zé"), false);
   assert.equal(await h.ctx._confirmFriendAction("wave", "Zé"), false, "anything else is never confirmed");
+  assert.equal(await h.ctx._confirmFriendAction("block-invite", "Nina"), true);
   assert.deepEqual(JSON.parse(JSON.stringify(boxes.map(([win, options]) => [win, options]))), [
     [{ kind: "settings-window" }, {
       type: "question", message: "Remove Bia $& Cia?", detail: "You can invite it again later.",
@@ -179,6 +195,10 @@ it("removing and blocking a friend are asked in a native box over Settings", asy
     }],
     [{ kind: "settings-window" }, {
       type: "warning", message: "Block Zé?", detail: "It cannot invite your Clawd again.",
+      buttons: ["Cancel", "Block"], defaultId: 0, cancelId: 0,
+    }],
+    [{ kind: "settings-window" }, {
+      type: "warning", message: "Block Nina?", detail: "It won't show up nearby anymore.",
       buttons: ["Cancel", "Block"], defaultId: 0, cancelId: 0,
     }],
   ]);

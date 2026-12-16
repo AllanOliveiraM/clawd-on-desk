@@ -7010,22 +7010,26 @@ Object.defineProperties(this || {}, {}); // no-op placeholder
 const FRIENDS_SYNC_KEYS = ["lanFriendsEnabled", "companionEnabled", "lanFriendsName", "lanFriendsVisits"];
 // What another Clawd sees of ours: the wardrobe, the theme and the personality.
 const FRIENDS_PROFILE_KEYS = ["petAccessory", "petMouthAccessory", "petTint", "petWearables", "theme", "companionPersonality"];
+// Visits are phase B: until this build can host one, friends are told it
+// cannot, whatever lanFriendsVisits says (the preference stays for then).
+const HOSTS_VISITS = false;
 let _friends = null;
 // An open Settings page hears that something changed and pulls the snapshot
-// itself (the service tells at most once per 250 ms); the menus are rebuilt
-// on every change.
+// itself (the service tells at most once per 250 ms). The menus need nothing:
+// the pet menu is built on each popup and the tray has no friends in it.
 function friendsChanged() {
   if (settingsWindowRuntime.isRendererLoaded()) broadcastSettingsWindow("settings:friends-changed");
 }
 // Removing and blocking are asked in a native box before the service hears
 // of them (settings-ipc calls this; the page never decides it alone).
+// "block-invite" is Block on an invitation: same box, words for a stranger.
 async function confirmFriendAction(op, name) {
-  const kind = op === "remove" ? "Remove" : op === "block" ? "Block" : null;
+  const kind = op === "remove" ? "Remove" : op === "block" || op === "block-invite" ? "Block" : null;
   if (!kind) return false;
   const { response } = await dialog.showMessageBox(getSettingsWindow(), {
-    type: op === "block" ? "warning" : "question",
+    type: kind === "Block" ? "warning" : "question",
     message: t(`friends${kind}Confirm`).replace("{name}", () => name),
-    detail: t(`friends${kind}Detail`),
+    detail: t(op === "block-invite" ? "friendsBlockInviteDetail" : `friends${kind}Detail`),
     buttons: [t("cancel"), t(`friends${kind}`)],
     defaultId: 0,
     cancelId: 0,
@@ -7057,7 +7061,7 @@ function readFriendsProfile() {
     personality: _settingsController.get("companionPersonality"),
     mood,
     look: onClawd ? getLook(_settingsController.getSnapshot(), "clawd") : {},
-    visits: config.visits && onClawd,
+    visits: HOSTS_VISITS && config.visits && onClawd,
   };
 }
 function ensureFriends() {
@@ -7068,11 +7072,9 @@ function ensureFriends() {
     getConfig: () => readFriendsConfig(),
     getProfile: readFriendsProfile,
     playSocial: (parts, opts) => _companion.playSocial(parts, opts),
-    bubble: { updateBubble: _updateBubble, t, getLang: () => lang },
-    onChange: () => {
-      friendsChanged();
-      rebuildAllMenus();
-    },
+    // Do Not Disturb keeps invitations in the Settings tab until it ends.
+    bubble: { updateBubble: _updateBubble, t, getLang: () => lang, getDoNotDisturb: () => doNotDisturb },
+    onChange: friendsChanged,
   });
   return _friends;
 }

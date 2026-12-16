@@ -14,6 +14,7 @@ const {
 const VERSION = 1;
 const MAX_SOCKETS = 32; // inbound WebSockets, each counted until it is really closed
 const MAX_TCP = 40; // every TCP connection to the server, upgraded or not
+const MAX_TCP_PER_IP = 8; // so one host cannot take every slot from the friends
 const MAX_UNPROVEN_PER_IP = 4; // inbound sockets that have not proven a key yet
 const MAX_FRIENDS = 24; // same cap as the store
 const MAX_PLAIN_BYTES = 1024;
@@ -27,6 +28,9 @@ const RATE_MAX = 20;
 const PAIR_WINDOW_MS = 60_000;
 const PAIR_MAX = 3;
 const PAIR_IPS_MAX = 256;
+const COOLDOWN_MS = 600_000; // after a no, an expiry or a block, that address waits
+const SHOWN_WINDOW_MS = 600_000;
+const SHOWN_MAX = 3; // invitations put before the person per 10 minutes, from anyone
 const REDIAL_MS = [5_000, 15_000, 60_000, 300_000];
 const HANDSHAKE_MS = 5000;
 const SHUTDOWN_MS = 250;
@@ -101,6 +105,11 @@ function parseTarget(address, port) {
   return { url: `ws://${urlHost}:${port}${WS_PATH}`, label: `${urlHost}:${port}` };
 }
 
+// The remote address as one key for IPv4 and IPv4-mapped IPv6.
+function remoteIp(address) {
+  return String(address || "").replace(/^::ffff:/, "");
+}
+
 function refuse(socket, status) {
   try {
     socket.once("finish", () => socket.destroy());
@@ -142,6 +151,10 @@ function createFriendsLink({
   const limbo = new Set();
   const dials = new Map(); // friend id -> { target, tries, timer }
   const pairTries = new Map(); // remote ip -> times of pairing attempts
+  // These two outlive stop(): turning Friends off and on must not let a
+  // stranger back on the screen sooner.
+  const cooling = new Map(); // remote ip -> when its invitation was declined, ran out or was blocked
+  let shownAt = []; // when each recent invitation reached the screen
 
   function fire(type, payload) {
     try {
@@ -731,8 +744,32 @@ function createFriendsLink({
 
   // ── invitations, their side (we are B, the server) ──
 
+  function coolDown(ip) {
+    if (!ip) return;
+    cooling.delete(ip);
+    cooling.set(ip, now());
+    while (cooling.size > PAIR_IPS_MAX) cooling.delete(cooling.keys().next().value);
+  }
+
+  function coolingDown(ip, t) {
+    const at = cooling.get(ip);
+    if (at === undefined) return false;
+    if (at <= t && t - at < COOLDOWN_MS) return true;
+    cooling.delete(ip);
+    return false;
+  }
+
+  function shownRecently(t) {
+    shownAt = shownAt.filter((at) => at <= t && t - at < SHOWN_WINDOW_MS);
+    return shownAt.length;
+  }
+
+  // Who may ask at all: not an address that was just told no (or whose
+  // invitation ran out), not past the few invitations a person sees per 10
+  // minutes, and at most 3 attempts per address per minute.
   function pairAllowed(ip) {
     const t = now();
+    if (coolingDown(ip, t) || shownRecently(t) >= SHOWN_MAX) return false;
     const recent = (pairTries.get(ip) || []).filter((at) => at <= t && t - at < PAIR_WINDOW_MS);
     pairTries.delete(ip);
     if (recent.length >= PAIR_MAX) {
@@ -787,19 +824,26 @@ function createFriendsLink({
     inv.timer = later(() => {
       if (incoming !== inv) return;
       incoming = null;
+      coolDown(conn.ip);
       fire("invite-closed", { inviteId });
       drop(conn, CLOSE.EXPIRED);
     }, INVITE_MS);
+    shownAt.push(now());
     return fire("invite", { inviteId, name: pair.name, code });
   }
 
+  function isAsking(inviteId) {
+    return !!incoming && !!incoming.inviteId && typeof inviteId === "string" && incoming.inviteId === inviteId;
+  }
+
   function answerInvite(inviteId, accept) {
-    if (!incoming || !incoming.inviteId || typeof inviteId !== "string" || incoming.inviteId !== inviteId) return false;
+    if (!isAsking(inviteId)) return false;
     const inv = incoming;
     incoming = null;
     cancel(inv.timer);
     const conn = inv.conn;
     if (accept !== true) {
+      coolDown(conn.ip);
       sendPlain(conn, { t: "pair-decline" });
       drop(conn, CLOSE.NORMAL);
       return true;
@@ -818,6 +862,18 @@ function createFriendsLink({
     conn.phase = "await-hello";
     arm(conn);
     return true;
+  }
+
+  // "Block" on an invitation: a no like "Not now" (its address waits 10
+  // minutes), and the inviter's id is blocked, a friend's included. The id is
+  // known here since the reveal. Returns it, or null when that invitation is gone.
+  function blockInvite(inviteId) {
+    if (!isAsking(inviteId)) return null;
+    const { id } = incoming.peer;
+    answerInvite(inviteId, false);
+    removeFriend(id);
+    store.block(id);
+    return id;
   }
 
   // ── friends ──
@@ -851,7 +907,7 @@ function createFriendsLink({
     if (req.url !== WS_PATH) return refuse(socket, 404);
     // Only browsers send Origin: a web page must never reach the Clawd.
     if (req.headers.origin !== undefined || req.headers["sec-websocket-origin"] !== undefined) return refuse(socket, 403);
-    const ip = String((req.socket && req.socket.remoteAddress) || "").replace(/^::ffff:/, "");
+    const ip = remoteIp(req.socket && req.socket.remoteAddress);
     // Sockets count until their close event, so one closing slowly still holds its slot.
     let unproven = 0;
     for (const conn of inbound.values()) if (conn.ip === ip && !conn.ready) unproven += 1;
@@ -896,9 +952,22 @@ function createFriendsLink({
       res.end();
     });
     srv.maxConnections = MAX_TCP; // Node drops any connection past this at once
-    // A connection that sends nothing at all is not covered by the header
-    // timeout. ws clears this timer once the socket is upgraded.
+    const perIp = new Map(); // remote ip -> open TCP connections, upgraded or not
     srv.on("connection", (socket) => {
+      const ip = remoteIp(socket.remoteAddress);
+      const open = perIp.get(ip) || 0;
+      if (open >= MAX_TCP_PER_IP) {
+        socket.destroy();
+        return;
+      }
+      perIp.set(ip, open + 1);
+      socket.once("close", () => {
+        const left = (perIp.get(ip) || 1) - 1;
+        if (left > 0) perIp.set(ip, left);
+        else perIp.delete(ip);
+      });
+      // A connection that sends nothing at all is not covered by the header
+      // timeout. ws clears this timer once the socket is upgraded.
       socket.setTimeout(STEP_MS, () => socket.destroy());
     });
     srv.on("upgrade", onUpgrade);
@@ -1023,7 +1092,7 @@ function createFriendsLink({
   }
 
   return {
-    start, stop, dial, undial, invite, cancelInvite, answerInvite, send, online, removeFriend,
+    start, stop, dial, undial, invite, cancelInvite, answerInvite, blockInvite, send, online, removeFriend,
   };
 }
 

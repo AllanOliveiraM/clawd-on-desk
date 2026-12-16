@@ -25,7 +25,7 @@ const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
-const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "wave", "remove", "block"]);
+const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block"]);
 // Interfaces nobody else can reach us on. Loopback only by its exact Unix
 // names: a "lo" prefix would also drop Windows "Local Area Connection".
 const VIRTUAL_IF_RE = /^(docker|br-|veth|virbr)|^lo\d*$/i;
@@ -112,7 +112,7 @@ function createFriendsService({
   getConfig,
   getProfile,
   playSocial,
-  bubble = null, // { updateBubble, t, getLang }
+  bubble = null, // { updateBubble, t, getLang, getDoNotDisturb }
   onChange,
   deps = {},
 } = {}) {
@@ -172,7 +172,8 @@ function createFriendsService({
   }
 
   // Tells main.js only when what the Settings page and the menu show really
-  // changed, and at most once per 250 ms (the menus are rebuilt each time).
+  // changed, and at most once per 250 ms (an open Settings page pulls a
+  // snapshot each time).
   function notify() {
     notifyTimer = null;
     if (disposed) return;
@@ -220,6 +221,15 @@ function createFriendsService({
       return (bubble && bubble.getLang && bubble.getLang()) || "en";
     } catch {
       return "en";
+    }
+  }
+
+  // Do Not Disturb keeps every friends bubble off the screen.
+  function quiet() {
+    try {
+      return !!(bubble && bubble.getDoNotDisturb && bubble.getDoNotDisturb() === true);
+    } catch {
+      return false;
     }
   }
 
@@ -384,7 +394,7 @@ function createFriendsService({
     const shown = lastWaveBubble.get(id);
     if (shown !== undefined && t - shown < WAVE_BUBBLE_GAP_MS) return;
     const friend = store.get(id);
-    if (!friend || !bubble || !bubble.updateBubble) return;
+    if (!friend || !bubble || !bubble.updateBubble || quiet()) return;
     const handle = showWaveBubble(friend.name, { updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers });
     if (!handle) return; // the bubble is busy: the greet is enough
     lastWaveBubble.set(id, t);
@@ -448,6 +458,8 @@ function createFriendsService({
         lang: lang(),
         timers,
         now,
+        // While Do Not Disturb is on it waits in the Settings tab only.
+        isQuiet: quiet,
         onAnswer: (accept) => {
           if (incoming === entry) answerIncoming(inviteId, accept);
         },
@@ -698,7 +710,10 @@ function createFriendsService({
       }
       case "invite-address": {
         const parsed = parseAddress(payload.address);
-        return parsed ? startInvite(parsed.host, parsed.port) : fail("bad-address");
+        if (!parsed) return fail("bad-address");
+        // The line listens on IPv4 only: an IPv6 address could never answer.
+        if (net.isIPv6(parsed.host)) return fail("ipv6");
+        return startInvite(parsed.host, parsed.port);
       }
       case "cancel-invite":
         portTry = null;
@@ -708,6 +723,16 @@ function createFriendsService({
         return OK;
       case "answer-invite":
         return answerIncoming(payload.inviteId, payload.accept === true) ? OK : fail("gone");
+      case "block-invite": {
+        // A no from the link itself, which also blocks the inviter's id (it
+        // knows it since the reveal) and makes that address wait.
+        if (!incoming || incoming.inviteId !== payload.inviteId) return fail("gone");
+        closeIncoming();
+        const blocked = link.blockInvite(payload.inviteId);
+        if (blocked) forget(blocked);
+        changed();
+        return blocked ? OK : fail("gone");
+      }
       case "wave":
         return wave(id);
       case "remove": {

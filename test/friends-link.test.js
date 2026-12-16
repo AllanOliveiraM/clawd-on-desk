@@ -263,6 +263,24 @@ function upgradeStatus(url, options = {}) {
   });
 }
 
+// Another computer: the link's own connections leave from another loopback address.
+function leavingFrom(localAddress) {
+  return class extends WebSocket {
+    constructor(url, options) {
+      super(url, { ...options, localAddress });
+    }
+  };
+}
+
+// Opens a bare TCP connection from a given address and waits until it is up.
+async function tcpFrom(t, port, localAddress) {
+  const socket = net.connect({ port, host: HOST, localAddress });
+  socket.on("error", () => {});
+  t.after(() => socket.destroy());
+  await new Promise((resolve) => socket.once("connect", resolve));
+  return socket;
+}
+
 function listenOnce(port) {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -305,6 +323,7 @@ test("declined, expired after 90 s and unreachable say so", async (t) => {
   await a.next("invite-code");
   assert.equal(b.link.answerInvite(first.inviteId, false), true);
   assert.deepEqual(await a.next("invite-result"), { status: "declined" });
+  clock.advance(600_000); // after a no, that address waits 10 minutes
 
   a.link.invite({ address: HOST, port: b.port });
   const second = await b.next("invite");
@@ -433,23 +452,114 @@ test("IPv6 addresses get brackets and the client keeps frames small", async (t) 
   assert.deepEqual(seen[0].options, { maxPayload: 4096, perMessageDeflate: false, handshakeTimeout: 5000 });
 });
 
-test("4th pairing from one address within a minute is closed", async (t) => {
+test("a 4th pairing request from one address within a minute is closed", async (t) => {
+  const clock = makeClock();
+  const b = await makeLink(t, { name: "Bia", clock });
+  // A request by hand; a reveal that does not match then ends it, so the
+  // next one is not "busy". Never shown, so only the per-address count runs.
+  const ask = async (localAddress) => {
+    const line = raw(t, b.port, { localAddress });
+    await line.opened;
+    line.send({ t: "pair-request", v: 1, name: "L", commit: commitOf(createIdentity().publicKey, randomNonce()) });
+    const first = await Promise.race([line.recv(), line.closed.then(() => null)]);
+    if (first === null) return "closed";
+    line.send({ t: "pair-reveal", pub: createIdentity().publicKey, r: randomNonce() });
+    await line.closed;
+    return JSON.parse(first).t;
+  };
+  for (let i = 0; i < 3; i++) assert.equal(await ask("127.0.0.2"), "pair-keys");
+  assert.equal(await ask("127.0.0.2"), "closed", "no answer at all");
+  assert.equal(await ask("127.0.0.3"), "pair-keys", "another address is not held back");
+  clock.advance(60_000);
+  assert.equal(await ask("127.0.0.2"), "pair-keys");
+  assert.equal(b.count("invite"), 0);
+});
+
+test("after a no or an expiry, that address may not invite for 10 minutes; others still can", async (t) => {
   const clock = makeClock();
   const { a, b } = await twoLinks(t, { b: { clock } });
-  for (let i = 0; i < 3; i++) {
-    a.link.invite({ address: HOST, port: b.port });
-    const asked = await b.next("invite");
-    await a.next("invite-code");
-    b.link.answerInvite(asked.inviteId, false);
-    assert.deepEqual(await a.next("invite-result"), { status: "declined" });
-  }
+  const c = await makeLink(t, { name: "Cid", WebSocketImpl: leavingFrom("127.0.0.3") });
+
+  a.link.invite({ address: HOST, port: b.port });
+  const first = await b.next("invite");
+  await a.next("invite-code");
+  assert.equal(b.link.answerInvite(first.inviteId, false), true);
+  assert.deepEqual(await a.next("invite-result"), { status: "declined" });
+  // Asking again at once: closed with no answer, and no bubble.
   a.link.invite({ address: HOST, port: b.port });
   assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
-  assert.deepEqual([a.count("invite-code"), b.count("invite")], [3, 3]);
+  assert.deepEqual([a.count("invite-code"), b.count("invite")], [1, 1]);
 
-  clock.advance(60_000);
+  // Another computer is not held back; an invitation of its own that runs
+  // out unanswered makes it wait too.
+  c.link.invite({ address: HOST, port: b.port });
+  const fromCid = await b.next("invite");
+  await c.next("invite-code");
+  clock.advance(90_000);
+  assert.deepEqual(await b.next("invite-closed"), { inviteId: fromCid.inviteId });
+  assert.deepEqual(await c.next("invite-result"), { status: "expired" });
+  c.link.invite({ address: HOST, port: b.port });
+  assert.deepEqual(await c.next("invite-result"), { status: "unreachable" });
+
+  // Ten minutes after the no, the first address may ask again.
+  clock.advance(600_000 - 90_000 - 1);
+  a.link.invite({ address: HOST, port: b.port });
+  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  clock.advance(1);
   a.link.invite({ address: HOST, port: b.port });
   assert.match((await b.next("invite")).inviteId, /^[0-9a-f]{16}$/);
+  assert.equal(b.count("invite"), 3);
+});
+
+test("at most 3 invitations reach the screen per 10 minutes, from anyone", async (t) => {
+  const clock = makeClock();
+  const b = await makeLink(t, { name: "Bia", clock });
+  const guests = [];
+  for (let i = 0; i < 4; i++) guests.push(await makeLink(t, { name: `G${i}`, WebSocketImpl: leavingFrom(`127.0.0.${2 + i}`) }));
+  for (const guest of guests.slice(0, 3)) {
+    guest.link.invite({ address: HOST, port: b.port });
+    const asked = await b.next("invite");
+    await guest.next("invite-code");
+    guest.link.cancelInvite(); // withdrawn, not declined: its address does not wait
+    assert.deepEqual(await b.next("invite-closed"), { inviteId: asked.inviteId });
+  }
+  const fourth = guests[3];
+  fourth.link.invite({ address: HOST, port: b.port });
+  assert.deepEqual(await fourth.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual([fourth.count("invite-code"), b.count("invite")], [0, 3], "closed with no answer");
+
+  clock.advance(600_000);
+  fourth.link.invite({ address: HOST, port: b.port });
+  await b.next("invite");
+  assert.equal(b.count("invite"), 4);
+});
+
+test("blocking an invitation says no, blocks the inviter, a friend included, and its address waits", async (t) => {
+  const clock = makeClock();
+  const { a, b } = await twoLinks(t, { b: { clock } });
+  befriend(a, b); // a friend that asks again can be blocked too
+  a.link.invite({ address: HOST, port: b.port });
+  const asked = await b.next("invite");
+  await a.next("invite-code");
+  assert.equal(b.link.blockInvite("0123456789abcdef"), null);
+  assert.equal(b.link.blockInvite(undefined), null);
+  assert.equal(b.link.blockInvite(asked.inviteId), a.id);
+  assert.deepEqual(await a.next("invite-result"), { status: "declined" }, "told like any no");
+  assert.equal(b.store.isBlocked(a.id), true);
+  assert.equal(b.store.get(a.id), null);
+  assert.equal(b.link.blockInvite(asked.inviteId), null, "already answered");
+  assert.equal(b.link.answerInvite(asked.inviteId, true), false);
+
+  // Same address: closed at once, as after any no.
+  a.link.invite({ address: HOST, port: b.port });
+  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  assert.equal(a.count("invite-code"), 1);
+  // Later, the address may ask again, but the blocked Clawd never gets a bubble.
+  clock.advance(600_000);
+  a.link.invite({ address: HOST, port: b.port });
+  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  await sleep(50);
+  assert.deepEqual([b.count("invite"), b.count("invite-closed"), b.count("friend-added")], [1, 0, 0]);
 });
 
 test("a stranger who claims a friend's id cannot talk", async (t) => {
@@ -574,19 +684,26 @@ test("a decline that is never answered is cut after 1 s", async (t) => {
 test("no more than 40 TCP connections, even before any upgrade", async (t) => {
   const a = await makeLink(t);
   const idle = [];
-  for (let i = 0; i < 40; i++) {
-    const socket = net.connect(a.port, HOST);
-    socket.on("error", () => {});
-    t.after(() => socket.destroy());
-    await new Promise((resolve) => socket.once("connect", resolve));
-    idle.push(socket);
-  }
+  for (let i = 0; i < 40; i++) idle.push(await tcpFrom(t, a.port, `127.0.0.${2 + (i % 5)}`)); // 8 per address
   await sleep(50);
-  const extra = net.connect(a.port, HOST);
-  extra.on("error", () => {});
-  t.after(() => extra.destroy());
+  const extra = await tcpFrom(t, a.port, "127.0.0.7");
   await within(new Promise((resolve) => extra.once("close", resolve)), 2000, "the 41st is dropped");
   assert.ok(idle.every((s) => !s.destroyed), "the first 40 stay");
+});
+
+test("one address holds at most 8 TCP connections; a friend elsewhere still gets in", async (t) => {
+  const a = await makeLink(t);
+  const url = `ws://${HOST}:${a.port}${WS_PATH}`;
+  const idle = [];
+  for (let i = 0; i < 8; i++) idle.push(await tcpFrom(t, a.port, "127.0.0.2"));
+  await sleep(50);
+  const ninth = await tcpFrom(t, a.port, "127.0.0.2");
+  await within(new Promise((resolve) => ninth.once("close", resolve)), 2000, "the 9th from one address is cut");
+  assert.ok(idle.every((s) => !s.destroyed), "the first 8 stay");
+  assert.equal(await upgradeStatus(url, { localAddress: "127.0.0.2" }), 0, "not even an answer");
+  assert.equal(await upgradeStatus(url), 101, "another address still gets in");
+  idle[0].destroy();
+  assert.equal(await statusSoon(url, 101, { localAddress: "127.0.0.2" }), 101, "a slot of its own frees once one closes");
 });
 
 test("a socket that says nothing for 10 s is closed", async (t) => {

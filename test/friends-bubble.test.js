@@ -88,6 +88,8 @@ test("the invite has its words in every language, with the name and the code as 
 
     const wave = buildWaveBubble("Bolinha", { t, lang });
     assert.ok(wave.title.includes("Bolinha"), `${lang}: ${wave.title}`);
+    // Our Clawd waved at the friend: the line says so, with the friend's name.
+    assert.ok(wave.message.includes("Bolinha"), `${lang}: ${wave.message}`);
     assert.ok(!/friends[A-Z]|\{\w+\}/.test(wave.title + wave.message + wave.mode), `${lang}: ${wave.title}`);
     assert.deepEqual(wave.actions, [], "no buttons");
   }
@@ -197,6 +199,55 @@ test("only a click answers an invite; a pushed-away one comes back; close() hide
   busy.visible = false;
   clock.advance(10_000);
   assert.equal(busy.shown.length, 0);
+});
+
+test("Do Not Disturb keeps an invite off the screen, takes it down, and lets it back when it ends", async () => {
+  const clock = makeClock();
+  const bubble = fakeUpdateBubble();
+  let quiet = true;
+  const answers = [];
+  const handle = showInviteBubble({ name: "Bia", code: "482913" }, {
+    updateBubble: bubble, t: (k) => k, lang: "en", onAnswer: (a) => answers.push(a),
+    isQuiet: () => quiet, timers: clock.timers, now: clock.now,
+  });
+  assert.ok(handle);
+  clock.advance(20_000);
+  assert.equal(bubble.shown.length, 0, "nothing while it is on");
+  quiet = false;
+  clock.advance(2000);
+  assert.equal(bubble.shown.length, 1, "shown within 2 s of it ending");
+
+  quiet = true;
+  clock.advance(2000);
+  await flush();
+  assert.equal(bubble.visible, false, "taken down when it starts");
+  assert.equal(bubble.hides, 1);
+  assert.deepEqual(answers, [], "and that is no answer");
+  quiet = false;
+  clock.advance(2000);
+  assert.equal(bubble.shown.length, 2, "back once it ends");
+  bubble.click("decline");
+  await flush();
+  assert.deepEqual(answers, [false]);
+  assert.equal(clock.pending(), 0, "nothing left to watch once answered");
+
+  // On for the whole 90 s: never shown, and nothing left running.
+  const never = fakeUpdateBubble();
+  showInviteBubble({ name: "Bia", code: "482913" }, {
+    updateBubble: never, t: (k) => k, lang: "en", isQuiet: () => true, timers: clock.timers, now: clock.now,
+  });
+  clock.advance(120_000);
+  assert.equal(never.shown.length, 0);
+  assert.equal(clock.pending(), 0);
+
+  // A getter that throws counts as off; close() stops the watch.
+  const watched = fakeUpdateBubble();
+  const open = showInviteBubble({ name: "Bia", code: "482913" }, {
+    updateBubble: watched, t: (k) => k, lang: "en", isQuiet: () => { throw new Error("boom"); }, timers: clock.timers, now: clock.now,
+  });
+  assert.equal(watched.shown.length, 1);
+  open.close();
+  assert.equal(clock.pending(), 0);
 });
 
 test("a wave bubble shows only on a free bubble and closes itself", async () => {

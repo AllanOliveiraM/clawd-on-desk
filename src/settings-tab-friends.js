@@ -10,7 +10,10 @@
 
 (function initSettingsTabFriends(root) {
   const DEFAULT_PORT = 23390;
-  const NAME_MAX = 24;
+  const NAME_MAX = 24; // code points, as src/friends-name.js counts them
+  // Visits are phase B: the "Accept visits" row (its preference, string and
+  // code stay) is not shown until this version can host one.
+  const SHOW_VISITS = false;
   // The preferences this page shows. Anything else (his position while he
   // walks, say) must not touch it; only another language rebuilds it.
   const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsName", "companionEnabled"]);
@@ -30,6 +33,7 @@
   const ACTION_ERRORS = {
     offline: "friendsErrorOffline",
     "bad-address": "friendsErrorBadAddress",
+    ipv6: "friendsErrorIpv6",
     "not-nearby": "friendsErrorNotNearby",
     gone: "friendsErrorGone",
     unknown: "friendsErrorUnknown",
@@ -292,7 +296,14 @@
     const answer = (accept, button) => busy(button, () => act({ op: "answer-invite", inviteId: incoming.inviteId, accept }));
     const accept = helpers.buildButton({ labelKey: "friendsAccept", tone: "accent", onClick: () => void answer(true, accept) });
     const decline = helpers.buildButton({ labelKey: "friendsDecline", onClick: () => void answer(false, decline) });
-    actions.append(accept, decline);
+    // Someone who keeps asking: main confirms, then that Clawd cannot ask again.
+    const block = helpers.buildButton({
+      labelKey: "friendsBlock",
+      tone: "danger",
+      onClick: () => void busy(block, () => act({ op: "block-invite", inviteId: incoming.inviteId })),
+    });
+    block.setAttribute("aria-label", fill("friendsBlockName", { name: nameOf(incoming) }));
+    actions.append(accept, decline, block);
     return card;
   }
 
@@ -329,6 +340,14 @@
       if (meta.row && typeof meta.row.scrollIntoView === "function") meta.row.scrollIntoView({ block: "center" });
       meta.element.focus({ preventScroll: true });
     });
+  }
+
+  // Capped in code points like the name itself: maxLength would count an
+  // emoji twice. Left alone while an input method is still composing.
+  function capName(input, event) {
+    if (event && event.isComposing) return;
+    const chars = Array.from(input.value);
+    if (chars.length > NAME_MAX) input.value = chars.slice(0, NAME_MAX).join("");
   }
 
   async function saveName(input) {
@@ -388,29 +407,33 @@
     errorLine.element.classList.add("friends-error");
     body.appendChild(errorLine.element);
 
-    // My Clawd: the name others see, and visits (phase B).
+    // My Clawd: the name others see (and, in phase B, visits).
     const nameRow = helpers.buildSettingRow({ labelKey: "friendsName", descriptionKey: "friendsNameDesc", className: "friends-name-row" });
     const nameInput = helpers.buildTextInput({
       className: "friends-name-input",
       ariaLabelledBy: nameRow.labelElement.id,
       ariaDescribedBy: nameRow.descriptionElement.id,
       placeholder: "Clawd",
-      maxLength: NAME_MAX,
       spellcheck: false,
       autocomplete: "off",
       value: readName(),
+      onInput: (event) => capName(nameInput, event),
       onBlur: () => void saveName(nameInput),
       onEnter: () => void saveName(nameInput),
     });
+    nameInput.addEventListener("compositionend", () => capName(nameInput));
     nameInput.setAttribute("data-settings-focus-key", "friends-name");
     nameRow.controlElement.appendChild(nameInput);
-    const visits = helpers.buildSwitchRow({
-      key: "lanFriendsVisits",
-      labelKey: "friendsVisits",
-      descKey: "friendsVisitsSoon",
-      disabled: true,
-    });
-    body.appendChild(helpers.buildSection(t("friendsMyClawd"), [nameRow.element, visits]));
+    const myClawd = [nameRow.element];
+    if (SHOW_VISITS) {
+      myClawd.push(helpers.buildSwitchRow({
+        key: "lanFriendsVisits",
+        labelKey: "friendsVisits",
+        descKey: "friendsVisitsSoon",
+        disabled: true,
+      }));
+    }
+    body.appendChild(helpers.buildSection(t("friendsMyClawd"), myClawd));
 
     // Invitations: one to us, ours, and how the last one ended.
     const invites = el("div", "friends-invites");
@@ -487,7 +510,7 @@
       const alive = aliveOn();
       const on = alive && wanted();
       syncSwitch("lanFriendsEnabled", !alive);
-      syncSwitch("lanFriendsVisits", true);
+      if (SHOW_VISITS) syncSwitch("lanFriendsVisits", true);
       if (alive && needsAlive.isConnected) needsAlive.remove();
       else if (!alive && !needsAlive.isConnected) masterRows.appendChild(needsAlive);
       body.hidden = !on;

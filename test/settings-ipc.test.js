@@ -657,6 +657,36 @@ test("removing or blocking a friend asks in main, by name, before the service is
   assert.equal(calls.length, 2);
 });
 
+test("blocking an invitation asks in main, by the inviter's name, before the service is told", async () => {
+  const NINA = "d".repeat(16);
+  const asked = [];
+  let answer = false;
+  const calls = [];
+  const service = {
+    snapshot: () => ({ ...FRIENDS_OFF, enabled: true, incoming: { inviteId: NINA, name: "Nina & Cia", code: "482913" } }),
+    action: async (payload) => { calls.push(payload); return { status: "ok" }; },
+  };
+  const harness = createHarness({
+    friends: service,
+    confirmFriendAction: async (op, name) => { asked.push([op, name]); return answer; },
+  });
+  const act = (payload) => harness.ipcMain.invoke("settings:friends-action", payload);
+  assert.deepStrictEqual(await act({ op: "block-invite", inviteId: NINA }), { status: "cancel" });
+  assert.deepStrictEqual(calls, [], "a cancelled box changes nothing");
+  answer = true;
+  assert.deepStrictEqual(await act({ op: "block-invite", inviteId: NINA }), { status: "ok" });
+  assert.deepStrictEqual(await act({ op: "block-invite", inviteId: "e".repeat(16) }), { status: "error", message: "gone" },
+    "an invitation no longer open is not asked about");
+  assert.deepStrictEqual(await act({ op: "block-invite" }), { status: "error", message: "gone" });
+  assert.deepStrictEqual(asked, [["block-invite", "Nina & Cia"], ["block-invite", "Nina & Cia"]]);
+  assert.deepStrictEqual(calls, [{ op: "block-invite", inviteId: NINA }]);
+
+  const unasked = createHarness({ friends: service });
+  assert.deepStrictEqual(await unasked.ipcMain.invoke("settings:friends-action", { op: "block-invite", inviteId: NINA }),
+    { status: "cancel" }, "never blocks without asking");
+  assert.equal(calls.length, 1);
+});
+
 test("companion reset reports runtime errors", async () => {
   const throwing = createHarness({
     companionRuntime: { reset() { throw new Error("disk full"); } },

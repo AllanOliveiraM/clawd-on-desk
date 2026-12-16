@@ -124,6 +124,15 @@ function fakeLink(opts, hooks) {
     },
     cancelInvite() { link.cancels += 1; return true; },
     answerInvite(inviteId, accept) { link.answers.push([inviteId, accept]); return true; },
+    inviters: new Map(), // inviteId -> the inviter's id, as the real link knows it after the reveal
+    blockedInvites: [],
+    blockInvite(inviteId) {
+      link.blockedInvites.push(inviteId);
+      const id = link.inviters.get(inviteId) || null;
+      link.inviters.delete(inviteId);
+      if (id) opts.store.block(id);
+      return id;
+    },
     send(id, message) {
       if (!link.running || !link.onlineIds.has(id)) return false;
       link.sent.push({ id, message });
@@ -184,6 +193,7 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
     plays: [],
     playResult: true,
     bubble: fakeUpdateBubble(),
+    dnd: false,
     changes: 0,
     link: null,
     discovery: null,
@@ -199,7 +209,9 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
       if (h.playResult) h.onEnd = opts && opts.onEnd;
       return h.playResult;
     },
-    bubble: { updateBubble: h.bubble, t: createTranslator(() => lang), getLang: () => lang },
+    bubble: {
+      updateBubble: h.bubble, t: createTranslator(() => lang), getLang: () => lang, getDoNotDisturb: () => h.dnd,
+    },
     onChange: () => { h.changes += 1; },
     deps: {
       timers: clock.timers,
@@ -500,9 +512,6 @@ test("invite-address takes an address, a port or a .local name, and refuses the 
     ["192.168.0.12:23391", { address: "192.168.0.12", port: 23391 }],
     ["nome.local", { address: "nome.local", port: 23390 }],
     [" nome.local ", { address: "nome.local", port: 23390 }],
-    ["[fe80::1]", { address: "fe80::1", port: 23390 }],
-    ["[fe80::1]:23392", { address: "fe80::1", port: 23392 }],
-    ["fe80::1", { address: "fe80::1", port: 23390 }],
   ];
   for (const [address, expected] of cases) {
     h.link.invites.length = 0;
@@ -516,6 +525,10 @@ test("invite-address takes an address, a port or a .local name, and refuses the 
     "x".repeat(254), "a/b", "a_b", 42, null, "192.168.0.12:2339x",
   ]) {
     assert.deepEqual(await invite(bad), { status: "error", message: "bad-address" }, String(bad));
+  }
+  // The line listens on IPv4 only: an IPv6 address could never answer.
+  for (const v6 of ["[fe80::1]", "[fe80::1]:23392", "fe80::1", "::1", "[2001:db8::7]:23390"]) {
+    assert.deepEqual(await invite(v6), { status: "error", message: "ipv6" }, v6);
   }
   assert.equal(h.link.invites.length, 0);
 });
@@ -747,6 +760,80 @@ test("an invite is never lost: bubbles off, pushed away, auto-closed, or answere
   assert.equal(h.service.snapshot().incoming, null);
 });
 
+test("during Do Not Disturb an invite waits in the tab, and its bubble shows once it ends", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  h.dnd = true;
+  h.link.emit("invite", { inviteId: "d1", name: "Bia", code: "111111" });
+  h.clock.advance(10_000);
+  assert.equal(h.bubble.shown.length, 0, "no bubble while Do Not Disturb is on");
+  assert.deepEqual(h.service.snapshot().incoming, { inviteId: "d1", name: "Bia", code: "111111" }, "the tab has it");
+  h.dnd = false;
+  h.clock.advance(2000);
+  assert.equal(h.bubble.shown.length, 1, "shown once Do Not Disturb ends");
+  assert.ok(h.bubble.shown[0].message.includes("111 111"));
+
+  // Turned on while it is up: it goes away unanswered, and comes back after.
+  h.dnd = true;
+  h.clock.advance(2000);
+  await flush();
+  assert.equal(h.bubble.visible, false);
+  assert.deepEqual(h.link.answers, []);
+  assert.equal(h.service.snapshot().incoming.inviteId, "d1");
+  h.dnd = false;
+  h.clock.advance(2000);
+  assert.equal(h.bubble.shown.length, 2);
+  h.bubble.click("accept");
+  await flush();
+  assert.deepEqual(h.link.answers, [["d1", true]]);
+
+  // Answered from the tab during Do Not Disturb; or closed by the link: never shown.
+  h.dnd = true;
+  h.link.emit("invite", { inviteId: "d2", name: "Bia", code: "222222" });
+  assert.deepEqual(await h.service.action({ op: "answer-invite", inviteId: "d2", accept: false }), { status: "ok" });
+  h.link.emit("invite", { inviteId: "d3", name: "Bia", code: "333333" });
+  h.link.emit("invite-closed", { inviteId: "d3" });
+  h.dnd = false;
+  h.clock.advance(10_000);
+  assert.equal(h.bubble.shown.length, 2);
+  assert.deepEqual(h.link.answers, [["d1", true], ["d2", false]]);
+
+  // A wave during Do Not Disturb shows no bubble either.
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  h.dnd = true;
+  h.link.emit("message", { id: bia.id, message: { t: "wave" } });
+  assert.equal(h.bubble.shown.length, 2);
+});
+
+test("an invite can be blocked from the tab: its bubble goes and the inviter is blocked", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const eve = newIdentity(h).id;
+  h.link.inviters.set("b1", eve);
+  h.link.emit("invite", { inviteId: "b1", name: "Eve", code: "482913" });
+  h.clock.advance(250); // the page heard of the invite
+  assert.equal(h.bubble.visible, true);
+  assert.deepEqual(await h.service.action({ op: "block-invite", inviteId: "nope" }), { status: "error", message: "gone" });
+  assert.deepEqual(h.link.blockedInvites, [], "the link is asked only about the invite on screen");
+  const changes = h.changes;
+  assert.deepEqual(await h.service.action({ op: "block-invite", inviteId: "b1" }), { status: "ok" });
+  await flush();
+  assert.deepEqual(h.link.blockedInvites, ["b1"]);
+  assert.deepEqual(h.link.answers, [], "blocking is the link's own no");
+  assert.equal(h.service.snapshot().incoming, null);
+  assert.equal(h.bubble.visible, false);
+  assert.equal(h.store().isBlocked(eve), true);
+  h.clock.advance(250);
+  assert.ok(h.changes > changes, "the page hears of it");
+  assert.deepEqual(await h.service.action({ op: "block-invite", inviteId: "b1" }), { status: "error", message: "gone" });
+
+  // Gone in the link meanwhile (it ran out as the box was open): says so.
+  h.link.emit("invite", { inviteId: "b2", name: "Eve", code: "111111" });
+  assert.deepEqual(await h.service.action({ op: "block-invite", inviteId: "b2" }), { status: "error", message: "gone" });
+  assert.equal(h.service.snapshot().incoming, null);
+});
+
 test("a friend that comes back is dialed again, at most once each time", async (t) => {
   const h = setup(t);
   await h.service.sync();
@@ -793,7 +880,7 @@ test("a friend asleep for an hour, with no stored address, is dialed when it sho
   assert.equal(dials(), 3);
 });
 
-test("the menus hear of a change only when the snapshot changes, at most every 250 ms", async (t) => {
+test("main hears of a change only when the snapshot changes, at most every 250 ms", async (t) => {
   const h = setup(t);
   await h.service.sync();
   const bia = befriend(h, "Bia");

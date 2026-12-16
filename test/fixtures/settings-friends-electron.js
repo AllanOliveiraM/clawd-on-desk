@@ -238,6 +238,11 @@ async function main() {
       broken: pictures.filter((img) => !img.naturalWidth).map((img) => img.src),
       incoming: page.$(".friends-incoming .friends-card-title").textContent,
       code: page.$(".friends-incoming .friends-code").textContent,
+      incomingButtons: page.$$("button", page.$(".friends-incoming")).map((node) => node.textContent),
+      incomingBlockLabel: page.button(page.$(".friends-incoming"), "friendsBlock").getAttribute("aria-label"),
+      visits: !!page.switchOf("lanFriendsVisits")
+        || page.$$("#content .row-label").some((node) => node.textContent === page.t("friendsVisits")),
+      myClawdRows: page.$$(".friends-name-row").length,
       here: page.$(".friends-here").textContent,
     };
   }, FULL);
@@ -253,6 +258,10 @@ async function main() {
   assert.deepEqual(on.broken, []);
   assert.equal(on.incoming, "Nina wants to be friends with your Clawd");
   assert.equal(on.code, "482 913");
+  assert.deepEqual(on.incomingButtons, ["Accept", "Not now", "Block"]);
+  assert.equal(on.incomingBlockLabel, "Block Nina");
+  assert.equal(on.visits, false, "no visits row until this version can host one");
+  assert.equal(on.myClawdRows, 1, "My Clawd keeps the name");
   assert.equal(on.here, "This computer: 192.168.0.12, 100.64.0.3");
 
   // Both sizes: nothing scrolls sideways, nothing is cut.
@@ -292,6 +301,7 @@ async function main() {
     const incoming = page.$(".friends-incoming");
     await page.press(incoming, "friendsAccept");
     await page.press(incoming, "friendsDecline");
+    await page.press(incoming, "friendsBlock");
     await page.press(page.row("nearby", "1111111111111111"), "friendsInvite");
     await page.push({ incoming: null, invite: { name: "Dona Formiga", code: "105377" } });
     const card = page.$(".friends-invite");
@@ -323,6 +333,7 @@ async function main() {
   assert.deepEqual(invites.actions, [
     { op: "answer-invite", inviteId: "dddddddddddddddd", accept: true },
     { op: "answer-invite", inviteId: "dddddddddddddddd", accept: false },
+    { op: "block-invite", inviteId: "dddddddddddddddd" },
     { op: "invite", id: "1111111111111111" },
     { op: "cancel-invite" },
   ]);
@@ -404,18 +415,24 @@ async function main() {
     input.form.requestSubmit();
     await page.settle();
     const bad = { value: input.value, toasts: page.toasts.splice(0) };
+    page.results["invite-address"] = { status: "error", message: "ipv6" };
+    input.form.requestSubmit();
+    await page.settle();
+    const ipv6 = page.toasts.splice(0);
     delete page.results["invite-address"];
     input.form.requestSubmit();
     await page.settle();
-    return { kept, bad, cleared: input.value, actions: page.actions.splice(0) };
+    return { kept, bad, ipv6, cleared: input.value, actions: page.actions.splice(0) };
   });
   assert.deepEqual(address.kept, { same: true, value: "100.64.0.9", focused: true, renders: 0, here: "This computer: 192.168.0.12:23391" });
   assert.equal(address.bad.value, "100.64.0.9");
   assert.equal(address.bad.toasts.length, 1);
   assert.equal(address.bad.toasts[0].error, true);
   assert.match(address.bad.toasts[0].text, /address/);
+  assert.deepEqual(address.ipv6, [{ text: "Use the IPv4 address of the other computer.", error: true }]);
   assert.equal(address.cleared, "");
   assert.deepEqual(address.actions, [
+    { op: "invite-address", address: "100.64.0.9" },
     { op: "invite-address", address: "100.64.0.9" },
     { op: "invite-address", address: "100.64.0.9" },
   ]);
@@ -424,6 +441,10 @@ async function main() {
   const name = await run(async () => {
     const input = page.$(".friends-name-input");
     const before = { placeholder: input.placeholder, max: input.maxLength, value: input.value };
+    page.type(input, "🦀".repeat(30));
+    const crabs = { points: [...input.value].length, units: input.value.length };
+    page.type(input, "a".repeat(30));
+    const letters = input.value.length;
     page.type(input, "  Bo  linha ");
     await page.controller.applyCommand("setLanFriendsName", "Outro");
     await page.settle();
@@ -437,9 +458,11 @@ async function main() {
     const blurred = { pref: page.prefs().lanFriendsName, value: input.value };
     await page.controller.applyCommand("setLanFriendsName", "");
     await page.settle();
-    return { before, typing, entered, blurred, outside: input.value };
+    return { before, crabs, letters, typing, entered, blurred, outside: input.value };
   });
-  assert.deepEqual(name.before, { placeholder: "Clawd", max: 24, value: "" });
+  assert.deepEqual(name.before, { placeholder: "Clawd", max: -1, value: "" }, "no cap in UTF-16 units");
+  assert.deepEqual(name.crabs, { points: 24, units: 48 }, "24 emoji fit, as the name is cleaned");
+  assert.equal(name.letters, 24);
   assert.deepEqual(name.typing, { value: "  Bo  linha ", focused: true, pref: "Outro" }, "a change from outside never overwrites typing");
   assert.deepEqual(name.entered, { pref: "Bo linha", value: "Bo linha" });
   assert.deepEqual(name.blurred, { pref: "Nina", value: "Nina" });
@@ -489,11 +512,13 @@ async function main() {
     return {
       sections: page.$$(".friends-body .section-title").filter((node) => page.shown(node)).map((node) => node.textContent),
       incoming: page.$(".friends-incoming .friends-card-title").textContent,
+      incomingButtons: page.$$("button", page.$(".friends-incoming")).map((node) => node.textContent),
       buttons: page.$$("button", page.row("friend", "aaaaaaaaaaaaaaaa")).map((node) => node.textContent),
     };
   }, FULL);
   assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Conectar por endereço"]);
   assert.equal(portuguese.incoming, "Nina quer ser amigo do seu Clawd");
+  assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
   assert.deepEqual(portuguese.buttons, ["Acenar", "Remover", "Bloquear"]);
   const fits = await run(measure);
   assert.ok(fits.sideways <= 1, `pt-BR scrolls sideways by ${fits.sideways}`);
