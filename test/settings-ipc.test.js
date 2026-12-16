@@ -223,6 +223,9 @@ function createHarness(overrides = {}) {
     recapRuntime: overrides.recapRuntime,
     companionRuntime: overrides.companionRuntime,
     pointerExtension: overrides.pointerExtension,
+    // A getter like main.js: the friends service exists only once turned on.
+    get friends() { return typeof overrides.getFriends === "function" ? overrides.getFriends() : overrides.friends; },
+    confirmFriendAction: overrides.confirmFriendAction,
     themeLoader,
     codexPetMain,
     officialThemeMain: overrides.officialThemeMain,
@@ -396,6 +399,8 @@ test("settings IPC registers owned channels and leaves animation override channe
   assert.ok(ipcMain.handlers.has("settings:clear-roam-fence"));
   assert.ok(ipcMain.handlers.has("settings:companion-reset"));
   assert.ok(ipcMain.handlers.has("settings:get-companion-mood"));
+  assert.ok(ipcMain.handlers.has("settings:friends-snapshot"));
+  assert.ok(ipcMain.handlers.has("settings:friends-action"));
   assert.ok(ipcMain.handlers.has("settings:pick-sound-file"));
   assert.ok(ipcMain.handlers.has("settings:list-themes"));
   assert.ok(ipcMain.handlers.has("settings:detect-agent-installations"));
@@ -559,6 +564,97 @@ test("the wardrobe page gets its pieces as plain data", async () => {
   const wardrobe = await createHarness().ipcMain.invoke("settings:get-wardrobe");
   assert.deepStrictEqual(structuredClone(wardrobe), wardrobe);
   assert.ok(wardrobe.pieces.some((piece) => piece.slot === "neck" && piece.id === "scarf"));
+});
+
+const FRIENDS_OFF = {
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+};
+
+test("the friends page gets an off snapshot without the service, and the service only when it exists", async () => {
+  let service = null;
+  let reads = 0;
+  const harness = createHarness({ getFriends: () => { reads += 1; return service; } });
+  assert.equal(reads, 0, "registering never reads the service: main.js creates it only when turned on");
+  assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-snapshot"), { status: "ok", snapshot: FRIENDS_OFF });
+  assert.deepStrictEqual(
+    await harness.ipcMain.invoke("settings:friends-action", { op: "wave", id: "a".repeat(16) }),
+    { status: "error", message: "off" },
+  );
+
+  const calls = [];
+  const live = { ...FRIENDS_OFF, enabled: true, port: 23390, friends: [{ id: "a".repeat(16), name: "Bia", online: true, personality: null, mood: null, look: {}, visits: false }] };
+  service = {
+    snapshot: () => live,
+    action: async (payload) => { calls.push(payload); return { status: "error", message: "too-soon" }; },
+  };
+  assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-snapshot"), { status: "ok", snapshot: live });
+  for (const payload of [
+    { op: "wave", id: "a".repeat(16) },
+    { op: "invite-address", address: "100.64.0.9" },
+    { op: "answer-invite", inviteId: "d".repeat(16), accept: true },
+    { op: "cancel-invite" },
+  ]) {
+    assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-action", payload), { status: "error", message: "too-soon" });
+  }
+  assert.deepStrictEqual(calls.map((payload) => payload.op), ["wave", "invite-address", "answer-invite", "cancel-invite"]);
+
+  const working = service;
+  service = { snapshot: () => { throw new Error("broken"); }, action: async () => { throw new Error("broken"); } };
+  assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-snapshot"), { status: "error", message: "broken" });
+  assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-action", { op: "cancel-invite" }), { status: "error", message: "broken" });
+
+  harness.ipcMain.invokeEvent = { sender: {}, senderFrame: null };
+  service = working;
+  calls.length = 0;
+  for (const channel of ["settings:friends-snapshot", "settings:friends-action"]) {
+    assert.deepStrictEqual(await harness.ipcMain.invoke(channel, { op: "cancel-invite" }), {
+      status: "error",
+      message: "untrusted settings sender",
+    });
+  }
+  assert.deepStrictEqual(calls, []);
+});
+
+test("removing or blocking a friend asks in main, by name, before the service is told", async () => {
+  const BIA = "a".repeat(16);
+  const JORGE = "2".repeat(16);
+  const asked = [];
+  let answer = false;
+  const calls = [];
+  const service = {
+    snapshot: () => ({
+      ...FRIENDS_OFF,
+      enabled: true,
+      nearby: [{ id: JORGE, name: "Seu Jorge" }],
+      friends: [{ id: BIA, name: "Bia & Cia", online: false, personality: null, mood: null, look: {}, visits: false }],
+    }),
+    action: async (payload) => { calls.push(payload); return { status: "ok" }; },
+  };
+  const harness = createHarness({
+    friends: service,
+    confirmFriendAction: async (op, name) => { asked.push([op, name]); return answer; },
+  });
+  const act = (payload) => harness.ipcMain.invoke("settings:friends-action", payload);
+
+  assert.deepStrictEqual(await act({ op: "remove", id: BIA }), { status: "cancel" });
+  assert.deepStrictEqual(await act({ op: "block", id: BIA }), { status: "cancel" });
+  assert.deepStrictEqual(calls, [], "a cancelled box changes nothing");
+  answer = true;
+  assert.deepStrictEqual(await act({ op: "remove", id: BIA }), { status: "ok" });
+  assert.deepStrictEqual(await act({ op: "block", id: JORGE }), { status: "ok" }, "a stranger nearby can be blocked too");
+  assert.deepStrictEqual(asked, [["remove", "Bia & Cia"], ["block", "Bia & Cia"], ["remove", "Bia & Cia"], ["block", "Seu Jorge"]]);
+  assert.deepStrictEqual(calls, [{ op: "remove", id: BIA }, { op: "block", id: JORGE }]);
+
+  asked.length = 0;
+  assert.deepStrictEqual(await act({ op: "remove", id: JORGE }), { status: "error", message: "unknown" }, "only a friend can be removed");
+  assert.deepStrictEqual(await act({ op: "block", id: "f".repeat(16) }), { status: "error", message: "unknown" });
+  assert.deepStrictEqual(await act({ op: "remove" }), { status: "error", message: "unknown" });
+  assert.deepStrictEqual(asked, [], "nobody to ask about");
+
+  const unasked = createHarness({ friends: service });
+  assert.deepStrictEqual(await unasked.ipcMain.invoke("settings:friends-action", { op: "remove", id: BIA }), { status: "cancel" },
+    "never removes without asking");
+  assert.equal(calls.length, 2);
 });
 
 test("companion reset reports runtime errors", async () => {

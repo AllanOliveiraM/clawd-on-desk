@@ -106,6 +106,7 @@ function createSettingsWindowRuntime(options = {}) {
     "general",
     "pet",
     "wardrobe",
+    "friends",
     "notifications",
     "sessions",
     "permissions",

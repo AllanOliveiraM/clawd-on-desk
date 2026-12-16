@@ -687,6 +687,45 @@ module.exports = function initMenu(ctx) {
     }];
   }
 
+  // Clawd Amigos: only with a friend online to wave at. ctx.friends is null
+  // until the feature was first turned on; reading it never starts anything.
+  function buildFriendsMenuItems() {
+    const service = ctx.friends;
+    if (!service || typeof service.snapshot !== "function") return [];
+    let snapshot;
+    try {
+      snapshot = service.snapshot();
+    } catch (err) {
+      console.warn("Clawd: friends menu failed:", err && err.message);
+      return [];
+    }
+    if (!snapshot || snapshot.enabled !== true || !Array.isArray(snapshot.friends)) return [];
+    const online = snapshot.friends.filter((friend) => friend && friend.online === true && typeof friend.name === "string");
+    if (!online.length) return [];
+    return [{
+      label: t("friendsMenu"),
+      submenu: [
+        ...online.map((friend) => ({
+          // Names come from the network: "&" would mark an access key outside macOS.
+          label: isMac ? friend.name : friend.name.replace(/&/g, "&&"),
+          submenu: [{
+            label: t("friendsMenuWave"),
+            click: () => {
+              const warn = (err) => console.warn("Clawd: friends wave failed:", err && err.message);
+              try {
+                Promise.resolve(service.action({ op: "wave", id: friend.id })).catch(warn);
+              } catch (err) {
+                warn(err);
+              }
+            },
+          }],
+        })),
+        { type: "separator" },
+        { label: t("friendsMenuOpen"), click: () => ctx.openSettingsWindow({ tab: "friends" }) },
+      ],
+    }];
+  }
+
   function buildContextMenu(options = null) {
     // Grouped as state / work / display / app / quit and joined with a single
     // separator between non-empty groups (see joinGroups). This replaced a flat
@@ -750,6 +789,7 @@ module.exports = function initMenu(ctx) {
     }
 
     const appGroup = [
+      ...buildFriendsMenuItems(),
       ...buildWardrobeMenuItems(),
       {
         label: t("settings"),

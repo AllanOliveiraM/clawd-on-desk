@@ -74,12 +74,17 @@ function harness(prefs = {}) {
       },
     },
     console: { warn() {} },
+    settingsLoaded: false,
+    broadcastSettingsWindow: (channel, payload) => calls.push(["settings", channel, payload]),
+    dialog: { showMessageBox: async () => ({ response: 0 }) },
+    getSettingsWindow: () => ({ kind: "settings-window" }),
   };
+  ctx.settingsWindowRuntime = { isRendererLoaded: () => ctx.settingsLoaded === true };
   vm.runInNewContext(`${friendsSource}
 this._syncFriends = syncFriends;
 this._noteFriendsParty = noteFriendsParty;
-this._friendsOut = () => _friends;
-this._setFriendsChanged = (fn) => { friendsChanged = fn; };`, ctx);
+this._confirmFriendAction = confirmFriendAction;
+this._friendsOut = () => _friends;`, ctx);
   const fire = (key) => subscriptions.get(key)(values[key], { ...values });
   return {
     ctx, values, required, subscriptions, calls, service, fire,
@@ -143,10 +148,49 @@ it("turning it on loads the service once, with its file, config, profile, scenes
 
   h.calls.length = 0;
   o.onChange();
-  assert.deepEqual(h.calls, ["menus"]);
-  h.ctx._setFriendsChanged(() => h.calls.push("settings"));
+  assert.deepEqual(h.calls, ["menus"], "no Settings window loaded: only the menus");
+  h.ctx.settingsLoaded = true;
   o.onChange();
-  assert.deepEqual(h.calls, ["menus", "settings", "menus"], "A8 hooks the Settings page in here");
+  assert.deepEqual(h.calls, ["menus", ["settings", "settings:friends-changed", undefined], "menus"],
+    "an open Settings page hears that something changed, and pulls the rest itself");
+});
+
+it("removing and blocking a friend are asked in a native box over Settings", async () => {
+  const h = harness();
+  const boxes = [];
+  const answers = [1, 0, 1];
+  h.ctx.dialog = { showMessageBox: async (win, options) => { boxes.push([win, options]); return { response: answers.shift() }; } };
+  h.ctx.t = (key) => ({
+    cancel: "Cancel",
+    friendsRemove: "Remove",
+    friendsRemoveConfirm: "Remove {name}?",
+    friendsRemoveDetail: "You can invite it again later.",
+    friendsBlock: "Block",
+    friendsBlockConfirm: "Block {name}?",
+    friendsBlockDetail: "It cannot invite your Clawd again.",
+  })[key] || key;
+  assert.equal(await h.ctx._confirmFriendAction("remove", "Bia $& Cia"), true);
+  assert.equal(await h.ctx._confirmFriendAction("block", "Zé"), false);
+  assert.equal(await h.ctx._confirmFriendAction("wave", "Zé"), false, "anything else is never confirmed");
+  assert.deepEqual(JSON.parse(JSON.stringify(boxes.map(([win, options]) => [win, options]))), [
+    [{ kind: "settings-window" }, {
+      type: "question", message: "Remove Bia $& Cia?", detail: "You can invite it again later.",
+      buttons: ["Cancel", "Remove"], defaultId: 0, cancelId: 0,
+    }],
+    [{ kind: "settings-window" }, {
+      type: "warning", message: "Block Zé?", detail: "It cannot invite your Clawd again.",
+      buttons: ["Cancel", "Block"], defaultId: 0, cancelId: 0,
+    }],
+  ]);
+  assert.deepEqual(h.required, [], "asking loads nothing");
+});
+
+it("the menu and the Settings page read the service when asked, never creating it", () => {
+  const menuCtx = slice("const _menuCtx = {", "\n};\n");
+  assert.ok(menuCtx.includes("get friends() { return _friends; },"));
+  const ipc = slice("const settingsIpcRuntime = registerSettingsIpc({", "\n});\n");
+  assert.ok(ipc.includes("get friends() { return _friends; },"));
+  assert.ok(ipc.includes("confirmFriendAction,"));
 });
 
 it("prefs and the look reach the service; a quitting app starts nothing", async () => {

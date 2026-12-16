@@ -23,6 +23,12 @@ const SOUND_OVERRIDE_ASSET_EXTS = new Set([".mp3", ".wav", ".ogg", ".m4a", ".aac
 // #895: cleanup prompts must skip the default integrations, referencing the
 // prefs list rather than a second hardcoded copy of the ids.
 const CLEANUP_EXEMPT_AGENT_IDS = new Set(DEFAULT_INTEGRATION_INSTALLED_IDS);
+// What Settings → Friends gets before the friends service was ever started
+// (the same shape the service reports when off; nothing under src/friends/
+// is loaded for it).
+const friendsOffSnapshot = () => ({
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+});
 // These commands mutate trust material or persist facts learned from an SSH
 // transaction. They are main-process capabilities, not renderer commands.
 // Keeping the check at the IPC boundary means an injected/compromised Settings
@@ -487,6 +493,46 @@ function registerSettingsIpc(options = {}) {
       return { status: "ok", ...options.companions.snapshot() };
     } catch (err) {
       return { status: "error", message: err.message };
+    }
+  });
+  // Clawd Amigos (Settings → Friends). `options.friends` is read on each call:
+  // main.js creates the service only once the feature is first turned on, and
+  // asking about it must never create it.
+  const friendsService = () => {
+    const service = options.friends;
+    return service && typeof service.snapshot === "function" && typeof service.action === "function" ? service : null;
+  };
+  handle("settings:friends-snapshot", (event) => {
+    const rejected = rejectUntrustedSettingsEvent(event);
+    if (rejected) return rejected;
+    try {
+      const service = friendsService();
+      return { status: "ok", snapshot: service ? service.snapshot() : friendsOffSnapshot() };
+    } catch (err) {
+      return { status: "error", message: (err && err.message) || "unavailable" };
+    }
+  });
+  // Removing and blocking are asked here, in a native box, before the
+  // service hears of them; the page never decides that on its own.
+  handle("settings:friends-action", async (event, payload) => {
+    const rejected = rejectUntrustedSettingsEvent(event);
+    if (rejected) return rejected;
+    const service = friendsService();
+    if (!service) return { status: "error", message: "off" };
+    try {
+      const op = payload && typeof payload === "object" ? payload.op : null;
+      if (op === "remove" || op === "block") {
+        const snapshot = service.snapshot();
+        // A friend can be removed or blocked; a stranger nearby only blocked.
+        const people = op === "block" ? [...snapshot.friends, ...snapshot.nearby] : snapshot.friends;
+        const person = people.find((entry) => entry.id === payload.id);
+        if (!person) return { status: "error", message: "unknown" };
+        const confirm = options.confirmFriendAction;
+        if (typeof confirm !== "function" || await confirm(op, person.name) !== true) return { status: "cancel" };
+      }
+      return await service.action(payload);
+    } catch (err) {
+      return { status: "error", message: (err && err.message) || "failed" };
     }
   });
   handle("settings:get-snapshot", () => settingsController.getSnapshot());

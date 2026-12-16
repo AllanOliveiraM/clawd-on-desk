@@ -9,6 +9,7 @@ const SIDEBAR_TABS = [
   { id: "general", labelKey: "sidebarGeneral", available: true },
   { id: "pet", labelKey: "sidebarPet", available: true },
   { id: "wardrobe", labelKey: "sidebarWardrobe", available: true },
+  { id: "friends", labelKey: "sidebarFriends", available: true },
   { id: "notifications", labelKey: "sidebarNotifications", available: true },
   { id: "sessions", labelKey: "sidebarSessions", available: true },
   { id: "permissions", labelKey: "sidebarPermissions", available: true },
@@ -103,6 +104,7 @@ core.ops.installRenderHooks({
 globalThis.ClawdSettingsTabGeneral.init(core);
 globalThis.ClawdSettingsTabPet.init(core);
 globalThis.ClawdSettingsTabWardrobe.init(core);
+globalThis.ClawdSettingsTabFriends.init(core);
 globalThis.ClawdSettingsTabNotifications.init(core);
 globalThis.ClawdSettingsTabSessions.init(core);
 globalThis.ClawdSettingsTabPermissions.init(core);
@@ -135,7 +137,7 @@ function selectRequestedTab(tab) {
     });
     return;
   }
-  if (tab === "recap" || tab === "sessions" || tab === "wardrobe") {
+  if (tab === "recap" || tab === "sessions" || tab === "wardrobe" || tab === "friends") {
     core.ops.selectTab(tab, { persist: false });
   }
 }
@@ -189,6 +191,14 @@ if (window.settingsAPI && typeof window.settingsAPI.onCompanionMoodChanged === "
     for (const tab of [core.tabs.pet, core.tabs.wardrobe]) {
       if (tab && typeof tab.applyCompanionMood === "function") tab.applyCompanionMood(snapshot);
     }
+  });
+}
+
+// Clawd Amigos: main only says the network changed; the Friends tab pulls.
+if (window.settingsAPI && typeof window.settingsAPI.onFriendsChanged === "function") {
+  window.settingsAPI.onFriendsChanged(() => {
+    const tab = core.tabs.friends;
+    if (tab && typeof tab.applyFriendsChanged === "function") tab.applyFriendsChanged();
   });
 }
 

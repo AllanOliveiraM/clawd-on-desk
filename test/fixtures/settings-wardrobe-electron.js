@@ -20,7 +20,7 @@ async function setup(SRC_DIR, prefsPath) {
   const need = (file) => require(`${SRC_DIR}/${file}`);
   const { listWardrobe } = need("pet-wardrobe");
   const controller = need("settings-controller").createSettingsController({ prefsPath });
-  for (const file of ["settings-size-slider", "settings-i18n", "settings-ui-core", "settings-tab-wardrobe"]) need(file);
+  for (const file of ["settings-size-slider", "settings-i18n", "settings-ui-core", "settings-doll", "settings-tab-wardrobe"]) need(file);
   const page = { toasts: [], renders: 0, controller, memories: { days: 43, tasks: 64, pets: 9, throws: 0, gifts: 0 } };
   window.page = page;
   window.settingsAPI = {

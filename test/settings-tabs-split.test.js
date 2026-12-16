@@ -1614,6 +1614,7 @@ describe("settings tab split", () => {
       "general",
       "pet",
       "wardrobe",
+      "friends",
       "notifications",
       "sessions",
       "permissions",
@@ -1717,6 +1718,27 @@ describe("settings tab split", () => {
     assert.strictEqual(permissions.runtime.permissionsSubtab, "local");
   });
 
+  // Clawd Amigos: main only says "changed"; the Friends tab pulls the rest.
+  it("routes the friends change notice to the Friends tab", () => {
+    const source = fs.readFileSync(RENDERER, "utf8");
+    const start = source.indexOf("if (window.settingsAPI && typeof window.settingsAPI.onFriendsChanged");
+    assert.ok(start >= 0, "renderer subscribes to onFriendsChanged");
+    const end = source.indexOf("\n}\n", start) + 3;
+    const block = source.slice(start, end);
+    let pushed = null;
+    let heard = 0;
+    const core = { tabs: {} };
+    vm.runInNewContext(block, {
+      core,
+      window: { settingsAPI: { onFriendsChanged(cb) { pushed = cb; } } },
+    });
+    assert.strictEqual(typeof pushed, "function");
+    assert.doesNotThrow(() => pushed(), "no Friends tab yet");
+    core.tabs.friends = { applyFriendsChanged: () => { heard += 1; } };
+    pushed();
+    assert.strictEqual(heard, 1);
+  });
+
   // Spec 2026-11-04 §3: the mood push is routed to the Pet tab, which owns
   // the card; the renderer registers it once and never polls.
   it("routes the companion mood push to the Pet tab", () => {
@@ -1740,7 +1762,7 @@ describe("settings tab split", () => {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(applied)), [{ label: "content" }]);
   });
 
-  it("wires the deep-link receiver for sessions, recap and the wardrobe only", () => {
+  it("wires the deep-link receiver for sessions, recap, the wardrobe and friends only", () => {
     const source = fs.readFileSync(RENDERER, "utf8");
     const initStart = source.indexOf("globalThis.ClawdSettingsTabGeneral.init(core);");
     const wiringStart = source.indexOf("core.ops.restoreNavigationState();");
@@ -1828,6 +1850,9 @@ describe("settings tab split", () => {
 
     const wardrobe = run("wardrobe");
     assert.deepEqual(wardrobe.selected, [["wardrobe", { persist: false }]]);
+
+    const friends = run("friends");
+    assert.deepEqual(friends.selected, [["friends", { persist: false }]]);
 
     const agents = run("agents");
     assert.deepEqual(agents.selected, []);

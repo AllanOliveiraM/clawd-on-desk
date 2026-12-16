@@ -1,0 +1,550 @@
+"use strict";
+
+// Settings → Friends (Clawd Amigos): turn the network on, name your Clawd,
+// answer and send invitations, wave at friends. What the network knows comes
+// from main as one snapshot (settings:friends-snapshot), pulled again each
+// time main says it changed (settings:friends-changed). Every action goes
+// through settings:friends-action; removing and blocking are confirmed there,
+// in a native box. Names come from other computers: they only ever go in as
+// text.
+
+(function initSettingsTabFriends(root) {
+  const DEFAULT_PORT = 23390;
+  const NAME_MAX = 24;
+  // The preferences this page shows. Anything else (his position while he
+  // walks, say) must not touch it; only another language rebuilds it.
+  const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsName", "companionEnabled"]);
+  const OFF = Object.freeze({
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+  });
+  const NETWORK_ERRORS = { "read-only": "friendsErrorReadOnly", "no-port": "friendsErrorNoPort" };
+  const RESULTS = {
+    accepted: { key: "friendsResultAccepted", tone: "ok" },
+    declined: { key: "friendsResultDeclined", tone: "warn" },
+    expired: { key: "friendsResultExpired", tone: "warn" },
+    unreachable: { key: "friendsResultUnreachable", tone: "warn" },
+    full: { key: "friendsResultFull", tone: "warn" },
+    // Both invited at once: one invitation goes on, nothing went wrong.
+    crossed: { key: "friendsResultCrossed", tone: "off" },
+  };
+  const ACTION_ERRORS = {
+    offline: "friendsErrorOffline",
+    "bad-address": "friendsErrorBadAddress",
+    "not-nearby": "friendsErrorNotNearby",
+    gone: "friendsErrorGone",
+    unknown: "friendsErrorUnknown",
+    off: "friendsErrorOff",
+  };
+
+  let state = null;
+  let helpers = null;
+  let ops = null;
+  let readers = null;
+  let catalog = null; // the wardrobe catalog, for the dolls: fetched once per page load
+  let catalogRequest = null;
+  let network = null; // the last snapshot from main
+  let pulling = null;
+  let pullAgain = false;
+  let mounted = null;
+
+  const t = (key) => helpers.t(key);
+  // Fills {name}-style slots; a function replacement keeps "$&" in a name as typed.
+  const fill = (key, values) => Object.entries(values)
+    .reduce((text, [slot, value]) => text.replace(`{${slot}}`, () => String(value)), t(key));
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const nameOf = (entry) => (entry && typeof entry.name === "string" && entry.name ? entry.name : "Clawd");
+  const aliveOn = () => !!state.snapshot && state.snapshot.companionEnabled === true;
+  const wanted = () => !!state.snapshot && state.snapshot.lanFriendsEnabled === true;
+  const readName = () => (state.snapshot && typeof state.snapshot.lanFriendsName === "string" ? state.snapshot.lanFriendsName : "");
+  const formatCode = (code) => String(code || "").replace(/^(\d{3})(\d{3})$/, "$1 $2");
+
+  // ---- talking to main ----
+
+  function showFailure(message) {
+    if (message === "too-soon") {
+      ops.showToast(t("friendsWaveTooSoon"));
+      return;
+    }
+    const key = ACTION_ERRORS[message];
+    ops.showToast(key ? t(key) : t("toastSaveFailed") + (message || "unknown error"), { error: true });
+  }
+
+  async function act(payload) {
+    let result;
+    try {
+      result = await window.settingsAPI.friendsAction(payload);
+    } catch (err) {
+      result = { status: "error", message: err && err.message };
+    }
+    if (!result || typeof result !== "object") result = { status: "error" };
+    if (result.status === "ok") void pull();
+    else if (result.status !== "cancel") showFailure(result.message);
+    return result;
+  }
+
+  // While a button's action runs, a second click does nothing.
+  async function busy(button, work) {
+    if (button.disabled) return;
+    helpers.setButtonState(button, { pending: true });
+    try {
+      await work();
+    } finally {
+      if (button.isConnected) helpers.setButtonState(button, { pending: false });
+    }
+  }
+
+  // One request at a time; notices that arrive meanwhile ask for one more.
+  function pull() {
+    const api = window.settingsAPI || {};
+    if (typeof api.getFriends !== "function") return Promise.resolve();
+    if (pulling) {
+      pullAgain = true;
+      return pulling;
+    }
+    pulling = (async () => {
+      try {
+        do {
+          pullAgain = false;
+          try {
+            const result = await api.getFriends();
+            if (result && result.status === "ok" && result.snapshot && typeof result.snapshot === "object") network = result.snapshot;
+          } catch {
+            // Keep the last snapshot; the next change notice pulls again.
+          }
+        } while (pullAgain);
+      } finally {
+        pulling = null;
+      }
+      if (mounted && mounted.element.isConnected) mounted.sync();
+    })();
+    return pulling;
+  }
+
+  function loadCatalog() {
+    const api = window.settingsAPI || {};
+    if (catalog || catalogRequest || typeof api.getWardrobe !== "function") return catalogRequest;
+    catalogRequest = Promise.resolve()
+      .then(() => api.getWardrobe())
+      .then((value) => {
+        catalog = value && Array.isArray(value.pieces) && Array.isArray(value.tints) ? value : null;
+      }, () => {
+        catalogRequest = null; // try again on the next visit
+      });
+    return catalogRequest;
+  }
+
+  async function load() {
+    await Promise.all([loadCatalog(), pull()]);
+    if (mounted && mounted.element.isConnected) mounted.sync();
+  }
+
+  // ---- lists that update in place ----
+
+  // Rows are kept by id and only touched where they changed, so the button
+  // under the cursor or the keyboard stays where it is while the network talks.
+  function reconcile(rows, wrap, items, build, empty) {
+    const seen = new Set();
+    const nodes = [];
+    for (const item of items) {
+      if (!item || typeof item.id !== "string" || seen.has(item.id)) continue;
+      seen.add(item.id);
+      let row = rows.get(item.id);
+      if (!row) {
+        row = build(item);
+        rows.set(item.id, row);
+      }
+      row.update(item);
+      nodes.push(row.element);
+    }
+    for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
+    const next = nodes.length ? nodes : [empty];
+    const current = Array.from(wrap.children);
+    if (next.length === current.length && next.every((node, index) => node === current[index])) return;
+    const focused = document.activeElement;
+    wrap.replaceChildren(...next);
+    if (focused && focused !== document.body && focused.isConnected && document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
+  }
+
+  function buildRow(kind, id) {
+    const row = el("div", `row friends-row friends-${kind}-row`);
+    row.dataset.id = id;
+    const text = el("div", "row-text friends-row-text");
+    const name = el("span", "row-label friends-row-name");
+    text.appendChild(name);
+    const control = el("div", "row-control friends-row-actions");
+    row.appendChild(text);
+    row.appendChild(control);
+    return { row, text, name, control };
+  }
+
+  function buildNearbyRow(person) {
+    let current = person;
+    const { row, name, control } = buildRow("nearby", person.id);
+    const invite = helpers.buildButton({
+      labelKey: "friendsInvite",
+      size: "compact",
+      tone: "accent",
+      onClick: () => void busy(invite, () => act({ op: "invite", id: current.id })),
+    });
+    control.appendChild(invite);
+    return {
+      element: row,
+      update(next) {
+        current = next;
+        name.textContent = nameOf(next);
+        invite.setAttribute("aria-label", fill("friendsInviteName", { name: nameOf(next) }));
+      },
+    };
+  }
+
+  function buildFriendRow(friend) {
+    let current = friend;
+    let doll = null;
+    let shownLook = null;
+    const { row, text, name, control } = buildRow("friend", friend.id);
+    const presence = helpers.buildStatusLine({ tone: "off", text: "" });
+    presence.element.classList.add("friends-presence");
+    text.appendChild(presence.element);
+    const wave = helpers.buildButton({
+      labelKey: "friendsWave",
+      size: "compact",
+      tone: "accent",
+      onClick: () => void busy(wave, async () => {
+        const waved = nameOf(current);
+        const result = await act({ op: "wave", id: current.id });
+        if (result.status === "ok") ops.showToast(fill("friendsWaved", { name: waved }));
+      }),
+    });
+    const remove = helpers.buildButton({
+      labelKey: "friendsRemove",
+      size: "compact",
+      onClick: () => void busy(remove, () => act({ op: "remove", id: current.id })),
+    });
+    const block = helpers.buildButton({
+      labelKey: "friendsBlock",
+      size: "compact",
+      tone: "danger",
+      onClick: () => void busy(block, () => act({ op: "block", id: current.id })),
+    });
+    control.append(wave, remove, block);
+
+    // The catalog may come after the row: the doll joins it then.
+    function drawDoll(look) {
+      if (!doll && catalog && root.ClawdSettingsDoll) {
+        doll = root.ClawdSettingsDoll.buildDoll(catalog, "friends-doll");
+        row.insertBefore(doll.element, text);
+        shownLook = null;
+      }
+      if (!doll) return;
+      const key = JSON.stringify(look);
+      if (key === shownLook) return;
+      shownLook = key;
+      doll.show(look);
+    }
+
+    return {
+      element: row,
+      update(next) {
+        current = next;
+        const online = next.online === true;
+        const label = nameOf(next);
+        name.textContent = label;
+        row.classList.toggle("offline", !online);
+        presence.setStatus({ tone: online ? "ok" : "off", text: t(online ? "friendsOnline" : "friendsOffline") });
+        helpers.setButtonState(wave, { disabled: !online });
+        wave.setAttribute("aria-label", fill("friendsWaveName", { name: label }));
+        remove.setAttribute("aria-label", fill("friendsRemoveName", { name: label }));
+        block.setAttribute("aria-label", fill("friendsBlockName", { name: label }));
+        drawDoll(next.look && typeof next.look === "object" && !Array.isArray(next.look) ? next.look : {});
+      },
+    };
+  }
+
+  // ---- invitation cards ----
+
+  function buildCard(className, title, code, hint) {
+    const card = el("div", `friends-card ${className}`);
+    card.appendChild(el("p", "friends-card-title", title));
+    card.appendChild(el("p", "friends-code", formatCode(code)));
+    card.appendChild(el("p", "friends-card-hint", hint));
+    const actions = el("div", "friends-card-actions");
+    card.appendChild(actions);
+    return { card, actions };
+  }
+
+  function buildIncomingCard(incoming) {
+    const { card, actions } = buildCard(
+      "friends-incoming",
+      fill("friendsIncomingTitle", { name: nameOf(incoming) }),
+      incoming.code,
+      t("friendsIncomingHint"),
+    );
+    const answer = (accept, button) => busy(button, () => act({ op: "answer-invite", inviteId: incoming.inviteId, accept }));
+    const accept = helpers.buildButton({ labelKey: "friendsAccept", tone: "accent", onClick: () => void answer(true, accept) });
+    const decline = helpers.buildButton({ labelKey: "friendsDecline", onClick: () => void answer(false, decline) });
+    actions.append(accept, decline);
+    return card;
+  }
+
+  function buildInviteCard(invite) {
+    const { card, actions } = buildCard(
+      "friends-invite",
+      fill("friendsInviting", { name: nameOf(invite) }),
+      invite.code,
+      t("friendsInvitingHint"),
+    );
+    const cancel = helpers.buildButton({
+      labelKey: "friendsCancel",
+      onClick: () => void busy(cancel, () => act({ op: "cancel-invite" })),
+    });
+    actions.appendChild(cancel);
+    return card;
+  }
+
+  function buildResultLine(result) {
+    const kind = RESULTS[result.status];
+    if (!kind) return null;
+    const line = helpers.buildStatusLine({ tone: kind.tone, text: fill(kind.key, { name: nameOf(result) }) });
+    line.element.classList.add("friends-result");
+    return line.element;
+  }
+
+  // ---- the page ----
+
+  function openPet() {
+    ops.selectTab("pet");
+    requestAnimationFrame(() => {
+      const meta = state.mountedControls.generalSwitches.get("companionEnabled");
+      if (!meta || !meta.element.isConnected) return;
+      if (meta.row && typeof meta.row.scrollIntoView === "function") meta.row.scrollIntoView({ block: "center" });
+      meta.element.focus({ preventScroll: true });
+    });
+  }
+
+  async function saveName(input) {
+    const value = input.value;
+    if (value === readName()) return;
+    let result;
+    try {
+      result = await window.settingsAPI.command("setLanFriendsName", value);
+    } catch (err) {
+      result = { status: "error", message: err && err.message };
+    }
+    if (!result || result.status !== "ok") {
+      ops.showToast(t("toastSaveFailed") + ((result && result.message) || "unknown error"), { error: true });
+      return;
+    }
+    // Saved cleaned: show what other Clawds will see, unless typing went on.
+    if (input.isConnected && input.value === value) input.value = readName();
+  }
+
+  function syncSwitch(key, disabled) {
+    const meta = state.mountedControls.generalSwitches.get(key);
+    if (!meta || !meta.element.isConnected) return;
+    const pending = state.transientUiState.generalSwitches.get(key);
+    meta.control.setState({
+      checked: pending ? pending.visualOn : readers.readGeneralSwitchVisual(key, meta.invert),
+      pending: pending ? pending.pending : false,
+      disabled,
+    });
+  }
+
+  function buildPage() {
+    const page = { element: el("div", "friends"), sync: () => {} };
+
+    // On and off, and what travels.
+    const master = helpers.buildSwitchRow({
+      key: "lanFriendsEnabled",
+      labelKey: "friendsEnable",
+      descKey: "friendsEnableDesc",
+      disabled: !aliveOn(),
+    });
+    const privacy = el("div", "row friends-privacy");
+    privacy.appendChild(el("p", "", t("friendsTravels")));
+    privacy.appendChild(el("p", "", t("friendsNeverTravels")));
+    const needsAlive = el("div", "row friends-needs-alive");
+    needsAlive.appendChild(el("p", "row-desc", t("friendsNeedsAlive")));
+    const petButton = helpers.buildButton({ labelKey: "friendsOpenPet", size: "compact", tone: "accent", onClick: openPet });
+    const petControl = el("div", "row-control");
+    petControl.appendChild(petButton);
+    needsAlive.appendChild(petControl);
+    const masterSection = helpers.buildSection("", [master, privacy]);
+    const masterRows = masterSection.querySelector(".section-rows");
+    page.element.appendChild(masterSection);
+
+    const body = el("div", "friends-body");
+    page.element.appendChild(body);
+    const errorLine = helpers.buildStatusLine({ tone: "bad", text: "" });
+    errorLine.element.classList.add("friends-error");
+    body.appendChild(errorLine.element);
+
+    // My Clawd: the name others see, and visits (phase B).
+    const nameRow = helpers.buildSettingRow({ labelKey: "friendsName", descriptionKey: "friendsNameDesc", className: "friends-name-row" });
+    const nameInput = helpers.buildTextInput({
+      className: "friends-name-input",
+      ariaLabelledBy: nameRow.labelElement.id,
+      ariaDescribedBy: nameRow.descriptionElement.id,
+      placeholder: "Clawd",
+      maxLength: NAME_MAX,
+      spellcheck: false,
+      autocomplete: "off",
+      value: readName(),
+      onBlur: () => void saveName(nameInput),
+      onEnter: () => void saveName(nameInput),
+    });
+    nameInput.setAttribute("data-settings-focus-key", "friends-name");
+    nameRow.controlElement.appendChild(nameInput);
+    const visits = helpers.buildSwitchRow({
+      key: "lanFriendsVisits",
+      labelKey: "friendsVisits",
+      descKey: "friendsVisitsSoon",
+      disabled: true,
+    });
+    body.appendChild(helpers.buildSection(t("friendsMyClawd"), [nameRow.element, visits]));
+
+    // Invitations: one to us, ours, and how the last one ended.
+    const invites = el("div", "friends-invites");
+    invites.setAttribute("aria-live", "polite");
+    body.appendChild(invites);
+
+    const nearbyEmpty = el("p", "row friends-empty", t("friendsNearbyEmpty"));
+    const nearby = helpers.buildSection(t("friendsNearby"), [nearbyEmpty]);
+    nearby.classList.add("friends-nearby");
+    body.appendChild(nearby);
+    const nearbyRows = new Map();
+
+    const friendsEmpty = el("p", "row friends-empty", t("friendsListEmpty"));
+    const friends = helpers.buildSection(t("friendsList"), [friendsEmpty]);
+    friends.classList.add("friends-list");
+    body.appendChild(friends);
+    const friendRows = new Map();
+
+    // A Clawd on another network (Tailscale, say): by address.
+    const addressRow = el("div", "row friends-address-row");
+    addressRow.appendChild(el("p", "row-desc", t("friendsByAddressDesc")));
+    const form = el("form", "friends-address");
+    const address = helpers.buildTextInput({
+      className: "friends-address-input",
+      ariaLabel: t("friendsAddressLabel"),
+      placeholder: t("friendsAddressPlaceholder"),
+      spellcheck: false,
+      autocomplete: "off",
+      maxLength: 260,
+    });
+    address.setAttribute("data-settings-focus-key", "friends-address");
+    const send = helpers.buildButton({ labelKey: "friendsInvite", tone: "accent", type: "submit" });
+    form.append(address, send);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const value = address.value.trim();
+      if (!value) {
+        address.focus();
+        return;
+      }
+      void busy(send, async () => {
+        const result = await act({ op: "invite-address", address: value });
+        if (result.status === "ok" && address.value.trim() === value) address.value = "";
+      });
+    });
+    addressRow.appendChild(form);
+    const here = el("p", "friends-here");
+    addressRow.appendChild(here);
+    const addressSection = helpers.buildSection(t("friendsByAddress"), [addressRow]);
+    addressSection.classList.add("friends-address-section");
+    body.appendChild(addressSection);
+
+    let shownInvites = null;
+    function syncInvites(snapshot) {
+      const key = JSON.stringify([snapshot.incoming, snapshot.invite, snapshot.inviteResult]);
+      if (key === shownInvites) return;
+      shownInvites = key;
+      const cards = [];
+      if (snapshot.incoming && typeof snapshot.incoming === "object") cards.push(buildIncomingCard(snapshot.incoming));
+      if (snapshot.invite && typeof snapshot.invite === "object") cards.push(buildInviteCard(snapshot.invite));
+      if (snapshot.inviteResult && typeof snapshot.inviteResult === "object") cards.push(buildResultLine(snapshot.inviteResult));
+      invites.replaceChildren(...cards.filter(Boolean));
+    }
+
+    function syncHere(snapshot) {
+      const port = Number.isInteger(snapshot.port) && snapshot.port !== DEFAULT_PORT ? snapshot.port : null;
+      const addresses = list(snapshot.addresses).filter((entry) => typeof entry === "string" && entry)
+        .map((entry) => (port ? `${entry}:${port}` : entry));
+      here.hidden = !addresses.length;
+      here.textContent = addresses.length ? fill("friendsThisComputer", { addresses: addresses.join(", ") }) : "";
+    }
+
+    page.sync = () => {
+      const alive = aliveOn();
+      const on = alive && wanted();
+      syncSwitch("lanFriendsEnabled", !alive);
+      syncSwitch("lanFriendsVisits", true);
+      if (alive && needsAlive.isConnected) needsAlive.remove();
+      else if (!alive && !needsAlive.isConnected) masterRows.appendChild(needsAlive);
+      body.hidden = !on;
+      // A change from elsewhere never overwrites what is being typed.
+      if (document.activeElement !== nameInput) nameInput.value = readName();
+
+      const snapshot = network || OFF;
+      const error = on && NETWORK_ERRORS[snapshot.error] ? snapshot.error : null;
+      errorLine.element.hidden = !error;
+      errorLine.setStatus({ tone: "bad", text: error ? t(NETWORK_ERRORS[error]) : "" });
+      for (const part of [invites, nearby, friends, addressSection]) part.hidden = !!error;
+      syncInvites(snapshot);
+      reconcile(nearbyRows, nearby.querySelector(".section-rows"), list(snapshot.nearby), buildNearbyRow, nearbyEmpty);
+      reconcile(friendRows, friends.querySelector(".section-rows"), list(snapshot.friends), buildFriendRow, friendsEmpty);
+      syncHere(snapshot);
+    };
+    return page;
+  }
+
+  // ---- the tab ----
+
+  function unmount() {
+    mounted = null;
+  }
+
+  function render(parent) {
+    unmount();
+    parent.appendChild(el("h1", "", t("sidebarFriends")));
+    parent.appendChild(el("p", "subtitle", t("friendsSubtitle")));
+    mounted = buildPage();
+    parent.appendChild(mounted.element);
+    mounted.sync();
+    void load();
+  }
+
+  function patchInPlace(changes) {
+    const keys = Object.keys(changes || {});
+    if (!mounted || !mounted.element.isConnected) return false;
+    if (!keys.length || keys.includes("lang")) return false;
+    if (keys.some((key) => PAGE_KEYS.has(key))) mounted.sync();
+    return true;
+  }
+
+  // settings-renderer routes settings:friends-changed here.
+  function applyFriendsChanged() {
+    if (!mounted || !mounted.element.isConnected) return false;
+    void pull();
+    return true;
+  }
+
+  function init(core) {
+    state = core.state;
+    helpers = core.helpers;
+    ops = core.ops;
+    readers = core.readers;
+    core.tabs.friends = { render, patchInPlace, applyFriendsChanged, onExit: unmount };
+  }
+
+  root.ClawdSettingsTabFriends = { init };
+})(globalThis);

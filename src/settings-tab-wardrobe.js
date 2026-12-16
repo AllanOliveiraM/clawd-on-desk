@@ -6,11 +6,6 @@
 
 (function initSettingsTabWardrobe(root) {
   const THEME_ID = "clawd";
-  const PET_IMAGE = "../assets/svg/clawd-static-base.svg";
-  const PET_BOX = { x: 0, y: 0, width: 15, height: 16 };
-  const PIECE_DIR = "../assets/accessories/";
-  // Painted back to front, like the pet window.
-  const PAINT_ORDER = ["back", "pet", "neck", "eyes", "head", "mouth"];
   const WARDROBE_KEYS = new Set([
     "petAccessory", "petMouthAccessory", "petTint", "petWearables", "petOutfits", "petWardrobeEarned",
   ]);
@@ -68,89 +63,16 @@
 
   const readOutfits = () => entryOf(state.snapshot && state.snapshot.petOutfits) || [];
 
-  function findPiece(slot, id) {
-    if (!catalog) return null;
-    return slot === "tint"
-      ? catalog.tints.find((entry) => entry.id === id) || null
-      : catalog.pieces.find((entry) => entry.slot === slot && entry.id === id) || null;
-  }
+  // The doll and its catalog lookups live in settings-doll.js (Friends draws it too).
+  const findPiece = (slot, id) => root.ClawdSettingsDoll.findPiece(catalog, slot, id);
+  const frameFor = (looks) => root.ClawdSettingsDoll.frameFor(catalog, looks);
+  const buildDoll = (className) => root.ClawdSettingsDoll.buildDoll(catalog, className);
 
   const piecesOf = (slot) => (slot === "tint" ? catalog.tints : catalog.pieces.filter((entry) => entry.slot === slot));
 
   function isLocked(piece) {
     const earned = (state.snapshot && state.snapshot.petWardrobeEarned) || [];
     return !!piece.unlock && !earned.includes(piece.id);
-  }
-
-  // ---- the doll: Clawd in a resting pose, drawn in body units ----
-
-  // A square that holds his body and everything the look adds to it.
-  function frameFor(looks) {
-    let left = -0.5;
-    let right = 15.5;
-    let top = 3;
-    let bottom = 16;
-    for (const look of looks) {
-      for (const [slot, id] of Object.entries(look)) {
-        const piece = slot === "tint" ? null : findPiece(slot, id);
-        if (!piece) continue;
-        left = Math.min(left, piece.box.x);
-        right = Math.max(right, piece.box.x + piece.box.width);
-        top = Math.min(top, piece.box.y);
-        bottom = Math.max(bottom, piece.box.y + piece.box.height);
-      }
-    }
-    const size = Math.max(right - left, bottom - top) + 1;
-    return { x: (left + right - size) / 2, y: bottom + 0.5 - size, size };
-  }
-
-  function buildDoll(className) {
-    const doll = el("div", `wardrobe-doll ${className || ""}`.trim());
-    doll.setAttribute("aria-hidden", "true");
-    const body = el("div", "wardrobe-doll-body");
-    doll.appendChild(body);
-    const images = new Map(PAINT_ORDER.map((layer) => {
-      const img = el("img", `wardrobe-doll-${layer}`);
-      img.alt = "";
-      img.draggable = false;
-      body.appendChild(img);
-      return [layer, img];
-    }));
-    images.get("pet").src = PET_IMAGE;
-
-    function place(img, box, frame) {
-      const pct = (value) => `${(value / frame.size) * 100}%`;
-      img.style.left = pct(box.x - frame.x);
-      img.style.top = pct(box.y - frame.y);
-      img.style.width = pct(box.width);
-      img.style.height = pct(box.height);
-    }
-
-    return {
-      element: doll,
-      show(look, frame = frameFor([look])) {
-        for (const layer of PAINT_ORDER) {
-          const img = images.get(layer);
-          if (layer === "pet") {
-            const tint = look.tint && findPiece("tint", look.tint);
-            img.style.filter = tint ? tint.filter : "";
-            place(img, PET_BOX, frame);
-            continue;
-          }
-          const piece = look[layer] && findPiece(layer, look[layer]);
-          img.hidden = !piece;
-          if (!piece) continue;
-          const src = PIECE_DIR + piece.file;
-          if (img.getAttribute("src") !== src) img.src = src;
-          place(img, piece.box, frame);
-        }
-      },
-      hop() {
-        doll.classList.remove("hop");
-        void doll.offsetWidth; // restart the animation
-        doll.classList.add("hop");
-      },
-    };
   }
 
   // ---- commands ----

@@ -124,6 +124,63 @@ describe("context menu wardrobe entry", () => {
   });
 });
 
+describe("context menu friends submenu", () => {
+  const friend = (id, name, online) => ({ id, name, online, personality: null, mood: null, look: {}, visits: false });
+  const snapshotWith = (friends, enabled = true) => ({
+    enabled, port: 23390, addresses: [], nearby: [], friends, invite: null, inviteResult: null, incoming: null, error: null,
+  });
+  const build = (service, platform = "linux") => {
+    const opened = [];
+    const ctx = buildBaseCtx({
+      friends: service,
+      getActiveThemeCapabilities: () => ({ miniMode: true, petTint: true, wearables: true }),
+      openSettingsWindow: (options) => opened.push(options),
+    });
+    loadMenuWithElectron(fakeElectron(), null, platform)(ctx).buildContextMenu();
+    return { opened, template: ctx.contextMenu.template };
+  };
+  const service = (snapshot) => {
+    const actions = [];
+    return { actions, snapshot: () => snapshot, action: async (payload) => { actions.push(payload); return { status: "ok" }; } };
+  };
+
+  it("is there only while the feature is on and a friend is online", () => {
+    const off = (template) => !template.some((item) => item.label === "Friends");
+    assert.ok(off(build(null).template), "never started: no service at all");
+    assert.ok(off(build(service(snapshotWith([friend("a".repeat(16), "Bia", true)], false))).template), "turned off");
+    assert.ok(off(build(service(snapshotWith([friend("a".repeat(16), "Bia", false)]))).template), "nobody online");
+    assert.ok(off(build(service(snapshotWith([]))).template), "no friends");
+    assert.ok(off(build({ snapshot: () => { throw new Error("boom"); }, action: () => {} }).template), "a failing service keeps the menu");
+  });
+
+  it("waves at each online friend and opens the page, just above the wardrobe", () => {
+    const friends = service(snapshotWith([
+      friend("a".repeat(16), "Bia", true),
+      friend("b".repeat(16), "Caio & Cia", true),
+      friend("c".repeat(16), "Zé", false),
+    ]));
+    const { opened, template } = build(friends);
+    const index = template.findIndex((item) => item.label === "Friends");
+    assert.ok(index >= 0);
+    assert.equal(template[index + 1].label, "Wardrobe…");
+    const { submenu } = template[index];
+    assert.deepStrictEqual(submenu.map((item) => item.label || item.type), ["Bia", "Caio && Cia", "separator", "Open Friends…"]);
+    for (const item of submenu.slice(0, 2)) {
+      assert.deepStrictEqual(item.submenu.map((entry) => entry.label), ["Wave"]);
+    }
+    submenu[1].submenu[0].click();
+    assert.deepStrictEqual(friends.actions, [{ op: "wave", id: "b".repeat(16) }]);
+    submenu[3].click();
+    assert.deepStrictEqual(opened, [{ tab: "friends" }]);
+  });
+
+  it("keeps & as it is on macOS", () => {
+    const { template } = build(service(snapshotWith([friend("b".repeat(16), "Caio & Cia", true)])), "darwin");
+    const item = template.find((entry) => entry.label === "Friends");
+    assert.equal(item.submenu[0].label, "Caio & Cia");
+  });
+});
+
 describe("context menu hide pet action (#460)", () => {
   it("exposes a Hide Pet item right before Quit that changes visibility", () => {
     const initMenu = loadMenuWithElectron(fakeElectron());

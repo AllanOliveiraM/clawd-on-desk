@@ -5324,6 +5324,8 @@ function startCompanionPets() {
 
 const _menuCtx = {
   companions: companionSettings,
+  // Clawd Amigos: null until first turned on (read when a menu is built).
+  get friends() { return _friends; },
   get win() { return win; },
   get petAlwaysOnTop() { return getPetAlwaysOnTopEffective(); },
   get sessions() { return sessions; },
@@ -5946,6 +5948,9 @@ const settingsIpcRuntime = registerSettingsIpc({
   get companionRuntime() { return _companion; },
   get pointerExtension() { return _pointerExtension; },
   companions: companionSettings,
+  // Clawd Amigos: read per call, so asking never creates the service.
+  get friends() { return _friends; },
+  confirmFriendAction,
   confirmCompanionDelete: async name => {
     const { response } = await dialog.showMessageBox(getSettingsWindow(), {
       type: "question", message: t("companionDeleteConfirm").replace("{name}", () => name),
@@ -7006,8 +7011,27 @@ const FRIENDS_SYNC_KEYS = ["lanFriendsEnabled", "companionEnabled", "lanFriendsN
 // What another Clawd sees of ours: the wardrobe, the theme and the personality.
 const FRIENDS_PROFILE_KEYS = ["petAccessory", "petMouthAccessory", "petTint", "petWearables", "theme", "companionPersonality"];
 let _friends = null;
-// The Settings page hooks in here; the menus are rebuilt on every change.
-let friendsChanged = () => {};
+// An open Settings page hears that something changed and pulls the snapshot
+// itself (the service tells at most once per 250 ms); the menus are rebuilt
+// on every change.
+function friendsChanged() {
+  if (settingsWindowRuntime.isRendererLoaded()) broadcastSettingsWindow("settings:friends-changed");
+}
+// Removing and blocking are asked in a native box before the service hears
+// of them (settings-ipc calls this; the page never decides it alone).
+async function confirmFriendAction(op, name) {
+  const kind = op === "remove" ? "Remove" : op === "block" ? "Block" : null;
+  if (!kind) return false;
+  const { response } = await dialog.showMessageBox(getSettingsWindow(), {
+    type: op === "block" ? "warning" : "question",
+    message: t(`friends${kind}Confirm`).replace("{name}", () => name),
+    detail: t(`friends${kind}Detail`),
+    buttons: [t("cancel"), t(`friends${kind}`)],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return response === 1;
+}
 function readFriendsConfig(snapshot) {
   const read = snapshot && typeof snapshot === "object"
     ? (key) => snapshot[key]

@@ -64,6 +64,15 @@ const ICONS = {
     '<path d="M8 4 3 7l2 4 2-1v10h10V10l2 1 2-4-5-3a4 4 0 0 1-8 0Z"/>' +
     '</svg>',
 
+  // two small figures, side by side
+  friends:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="100%" height="100%">' +
+    '<circle cx="8.5" cy="8" r="3"/>' +
+    '<path d="M3 19v-1a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4v1"/>' +
+    '<circle cx="16.5" cy="9" r="2.5"/>' +
+    '<path d="M16 14h1.5a3.5 3.5 0 0 1 3.5 3.5V19"/>' +
+    '</svg>',
+
   // palette
   theme:
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="100%" height="100%">' +

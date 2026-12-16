@@ -99,6 +99,37 @@ test("settings preload exposes the wardrobe listing", async () => {
   assert.deepStrictEqual(invokes, [["settings:get-wardrobe"]]);
 });
 
+test("settings preload exposes the friends page channels and their change notice", async () => {
+  const { exposed, invokes, ipcHandlers } = loadPreload();
+  const settingsAPI = exposed.get("settingsAPI");
+  await settingsAPI.getFriends();
+  await settingsAPI.friendsAction({ op: "wave", id: "a".repeat(16) });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(invokes)), [
+    ["settings:friends-snapshot"],
+    ["settings:friends-action", { op: "wave", id: "a".repeat(16) }],
+  ]);
+
+  const forward = ipcHandlers.get("settings:friends-changed");
+  assert.equal(typeof forward, "function");
+  let heard = 0;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const offThrowing = settingsAPI.onFriendsChanged(() => { throw new Error("listener boom"); });
+    const off = settingsAPI.onFriendsChanged((...args) => { heard += 1; assert.deepStrictEqual(args, []); });
+    assert.doesNotThrow(() => forward({}, { secret: "never passed on" }));
+    assert.equal(heard, 1);
+    off();
+    off();
+    offThrowing();
+    forward({});
+    assert.equal(heard, 1);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(typeof settingsAPI.onFriendsChanged(null), "function");
+});
+
 test("settings preload exposes the companion mood pull and push channels", async () => {
   const { exposed, invokes, ipcHandlers } = loadPreload();
   const settingsAPI = exposed.get("settingsAPI");

@@ -1,0 +1,510 @@
+"use strict";
+
+// Settings → Friends in a real page: the real Settings shell (sidebar and
+// content), tab script, styles, strings, shared controls, commands and
+// preference file. Only the friends service in main is a stand-in: it
+// reports a snapshot and records every action the page asks for.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { app, BrowserWindow, nativeTheme } = require("electron");
+
+const SRC = path.resolve(__dirname, "../../src");
+const profile = process.env.CLAWD_FRIENDS_PROFILE;
+const shots = process.env.CLAWD_FRIENDS_SHOTS || "";
+const html = `<!doctype html><html><head><meta charset="utf-8"><base href="${pathToFileURL(SRC)}/">
+<link rel="stylesheet" href="settings.css"></head>
+<body><div class="app"><nav class="sidebar" id="sidebar"></nav><main id="content" class="content"></main></div>
+<div class="toast-stack" id="toastStack"></div><div id="modalRoot"></div></body></html>`;
+
+const BIA = "aaaaaaaaaaaaaaaa";
+const CAIO = "bbbbbbbbbbbbbbbb";
+const ZE = "cccccccccccccccc";
+const FORMIGA = "1111111111111111";
+const JORGE = "2222222222222222";
+const XSS = '<img src=x onerror="window.__pwned = true">';
+
+// What the network reports in the screenshots: an invitation waiting, two
+// Clawds nearby, three friends, one of them online in a hat and glasses.
+const FULL = {
+  enabled: true,
+  port: 23390,
+  addresses: ["192.168.0.12", "100.64.0.3"],
+  nearby: [{ id: FORMIGA, name: "Dona Formiga" }, { id: JORGE, name: "Seu Jorge" }],
+  friends: [
+    { id: BIA, name: "Bia", online: true, personality: "playful", mood: "happy", look: { head: "cowboy-hat", eyes: "sunglasses" }, visits: true },
+    { id: CAIO, name: "Caio & Cia", online: false, personality: "calm", mood: null, look: { neck: "scarf", tint: "midnight" }, visits: false },
+    { id: ZE, name: "Zé", online: false, personality: null, mood: null, look: {}, visits: false },
+  ],
+  invite: null,
+  inviteResult: null,
+  incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" },
+  error: null,
+};
+const OFF = {
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
+};
+
+// Runs inside the page.
+async function setup(SRC_DIR, prefsPath, shell, off) {
+  const need = (file) => require(`${SRC_DIR}/${file}`);
+  const { listWardrobe } = need("pet-wardrobe");
+  const controller = need("settings-controller").createSettingsController({ prefsPath });
+  for (const file of ["settings-size-slider", "settings-i18n", "settings-ui-core", "settings-icons", "settings-doll", "settings-tab-friends"]) need(file);
+  const core = globalThis.ClawdSettingsCore;
+  const page = { toasts: [], actions: [], results: {}, renders: 0, wardrobeCalls: 0, controller, core, snapshot: off };
+  window.page = page;
+  window.settingsAPI = {
+    getWardrobe: async () => {
+      page.wardrobeCalls += 1;
+      return listWardrobe();
+    },
+    getFriends: async () => ({ status: "ok", snapshot: JSON.parse(JSON.stringify(page.snapshot)) }),
+    friendsAction: async (payload) => {
+      page.actions.push(JSON.parse(JSON.stringify(payload)));
+      return page.results[payload.op] || { status: "ok" };
+    },
+    command: (name, payload) => controller.applyCommand(name, payload),
+    update: (key, value) => controller.applyUpdate(key, value),
+  };
+  core.state.snapshot = controller.getSnapshot();
+  core.ops.showToast = (text, options) => page.toasts.push({ text, error: !!(options && options.error) });
+  // The production shell: sidebar and content panels.
+  (0, eval)(shell);
+  globalThis.ClawdSettingsTabFriends.init(core);
+  const tab = core.tabs.friends;
+  const render = tab.render;
+  tab.render = (...args) => {
+    page.renders += 1;
+    return render(...args);
+  };
+  core.tabs.pet = { render(panel) { panel.appendChild(document.createElement("h1")).textContent = "pet"; } };
+  core.state.activeTab = "friends";
+  controller.subscribe(({ changes, snapshot }) => core.ops.applyChanges({ changes, snapshot }));
+
+  const t = (key) => core.helpers.t(key);
+  page.t = t;
+  page.settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 15));
+  };
+  page.$ = (selector, rootNode = document) => rootNode.querySelector(selector);
+  page.$$ = (selector, rootNode = document) => [...rootNode.querySelectorAll(selector)];
+  page.shown = (node) => !!node && node.isConnected && node.getClientRects().length > 0;
+  page.switchOf = (key) => core.state.mountedControls.generalSwitches.get(key);
+  // The service changed and main said so.
+  page.push = async (patch) => {
+    page.snapshot = { ...page.snapshot, ...patch };
+    tab.applyFriendsChanged();
+    await page.settle();
+  };
+  page.button = (rootNode, key) => {
+    const label = t(key);
+    const button = page.$$("button", rootNode).find((node) => node.textContent === label);
+    if (!button) throw new Error(`no button "${label}"`);
+    return button;
+  };
+  page.press = async (rootNode, key) => {
+    page.button(rootNode, key).click();
+    await page.settle();
+  };
+  page.row = (kind, id) => page.$(`.friends-${kind}-row[data-id="${id}"]`);
+  page.names = (kind) => page.$$(`.friends-${kind}-row .friends-row-name`).map((node) => node.textContent);
+  page.type = (input, text) => {
+    input.focus();
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  page.enter = (input) => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  page.blur = (input) => {
+    input.blur();
+    // An unfocused offscreen window may not send blur by itself.
+    input.dispatchEvent(new FocusEvent("blur"));
+  };
+  page.prefs = () => controller.getSnapshot();
+  core.ops.requestRender({ sidebar: true, content: true });
+  await page.settle();
+}
+
+// What sticks out: sideways scroll, and any text cut at its box.
+function measure() {
+  const content = page.$("#content");
+  const clipped = page.$$("#content .friends button, #content .friends .row-label, #content .friends .row-desc, #content .friends p, #content .friends .settings-status-text")
+    .filter((node) => page.shown(node) && node.scrollWidth > node.clientWidth + 1)
+    .map((node) => `${node.className}: ${node.textContent}`);
+  const outside = page.$$("#content .friends *")
+    .filter((node) => page.shown(node))
+    .filter((node) => node.getBoundingClientRect().right > content.getBoundingClientRect().right + 1)
+    .map((node) => node.className || node.tagName);
+  return { sideways: content.scrollWidth - content.clientWidth, clipped, outside };
+}
+
+async function main() {
+  assert.ok(profile && path.isAbsolute(profile), "the test runner must supply an isolated profile");
+  app.setPath("userData", profile);
+  await app.whenReady();
+  const file = path.join(profile, "friends.html");
+  const prefsPath = path.join(profile, "prefs.json");
+  fs.writeFileSync(file, html);
+  fs.writeFileSync(prefsPath, JSON.stringify({ version: require("../../src/prefs").CURRENT_VERSION, companionEnabled: true }));
+  const win = new BrowserWindow({
+    show: false, width: 1040, height: 860, useContentSize: true,
+    webPreferences: { nodeIntegration: true, contextIsolation: false, offscreen: true, backgroundThrottling: false },
+  });
+  await win.loadFile(file);
+  const run = (fn, ...args) => win.webContents.executeJavaScript(`(${fn})(${args.map((arg) => JSON.stringify(arg)).join(",")})`);
+  const rendererSource = fs.readFileSync(path.join(SRC, "settings-renderer.js"), "utf8");
+  const shell = rendererSource.slice(0, rendererSource.indexOf("globalThis.ClawdSettingsTabGeneral.init(core);"));
+  await run(setup, SRC, prefsPath, shell, OFF);
+
+  // Off: the switch and what travels, nothing else.
+  const off = await run(async () => {
+    const control = page.switchOf("lanFriendsEnabled");
+    return {
+      title: page.$("#content h1").textContent,
+      sidebar: page.$$(".sidebar-item-label").map((node) => node.textContent),
+      selected: page.$('.sidebar-item[aria-selected="true"] .sidebar-item-label').textContent,
+      checked: control.element.getAttribute("aria-checked"),
+      disabled: control.element.getAttribute("aria-disabled"),
+      travels: page.shown(page.$(".friends-privacy")),
+      travelsText: page.$(".friends-privacy").textContent,
+      body: page.shown(page.$(".friends-body")),
+      alive: page.shown(page.$(".friends-needs-alive")),
+      rows: page.$$("#content .friends .row").filter((row) => page.shown(row)).length,
+    };
+  });
+  assert.equal(off.title, "Friends");
+  assert.equal(off.sidebar.indexOf("Friends"), off.sidebar.indexOf("Wardrobe") + 1, "right after the wardrobe");
+  assert.equal(off.selected, "Friends");
+  assert.deepEqual([off.checked, off.disabled, off.travels, off.body, off.alive, off.rows], ["false", "false", true, false, false, 2]);
+  assert.match(off.travelsText, /name/);
+  assert.match(off.travelsText, /window titles/);
+
+  // Without Clawd Alive: says so, cannot be turned on, and leads to Pet.
+  await run(async () => {
+    await page.controller.applyUpdate("companionEnabled", false);
+    await page.settle();
+  });
+  if (shots) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(shots, "friends-page-no-alive.png"), (await win.webContents.capturePage()).toPNG());
+  }
+  const alive = await run(async () => {
+    const control = page.switchOf("lanFriendsEnabled");
+    control.element.click();
+    await page.settle();
+    const seen = {
+      disabled: control.element.getAttribute("aria-disabled"),
+      pref: page.prefs().lanFriendsEnabled,
+      line: page.shown(page.$(".friends-needs-alive")),
+      text: page.$(".friends-needs-alive").textContent,
+      renders: page.renders,
+    };
+    await page.press(page.$(".friends-needs-alive"), "friendsOpenPet");
+    seen.tab = page.core.state.activeTab;
+    page.core.ops.selectTab("friends");
+    await page.settle();
+    await page.controller.applyUpdate("companionEnabled", true);
+    await page.settle();
+    seen.back = { disabled: page.switchOf("lanFriendsEnabled").element.getAttribute("aria-disabled"), line: page.shown(page.$(".friends-needs-alive")) };
+    return seen;
+  });
+  assert.deepEqual([alive.disabled, alive.pref, alive.line, alive.renders], ["true", false, true, 1], "patched in place, never rebuilt");
+  assert.match(alive.text, /Clawd Alive/);
+  assert.equal(alive.tab, "pet");
+  assert.deepEqual(alive.back, { disabled: "false", line: false });
+
+  // On: the switch writes the preference, the page asks main for the rest.
+  const on = await run(async (full) => {
+    const renders = page.renders;
+    page.switchOf("lanFriendsEnabled").element.click();
+    await page.settle();
+    await page.push(full);
+    const bia = page.row("friend", "aaaaaaaaaaaaaaaa");
+    const caio = page.row("friend", "bbbbbbbbbbbbbbbb");
+    const pictures = page.$$(".friends-doll img", bia).filter((img) => !img.hidden);
+    await Promise.all(pictures.map((img) => img.decode().catch(() => {})));
+    return {
+      pref: page.prefs().lanFriendsEnabled,
+      body: page.shown(page.$(".friends-body")),
+      renders: page.renders - renders,
+      sections: page.$$(".friends-body .section-title").filter((node) => page.shown(node)).map((node) => node.textContent),
+      nearby: page.names("nearby"),
+      friends: page.names("friend"),
+      presence: [bia, caio].map((row) => page.$(".settings-status-text", row).textContent),
+      wave: [bia, caio].map((row) => page.button(row, "friendsWave").disabled),
+      painted: pictures.map((img) => img.getAttribute("src").split("/").pop().replace(".svg", "")),
+      broken: pictures.filter((img) => !img.naturalWidth).map((img) => img.src),
+      incoming: page.$(".friends-incoming .friends-card-title").textContent,
+      code: page.$(".friends-incoming .friends-code").textContent,
+      here: page.$(".friends-here").textContent,
+    };
+  }, FULL);
+  assert.equal(on.pref, true);
+  assert.equal(on.body, true);
+  assert.equal(on.renders, 0, "turning it on is patched in place");
+  assert.deepEqual(on.sections, ["My Clawd", "Nearby", "Friends", "Connect by address"]);
+  assert.deepEqual(on.nearby, ["Dona Formiga", "Seu Jorge"]);
+  assert.deepEqual(on.friends, ["Bia", "Caio & Cia", "Zé"]);
+  assert.deepEqual(on.presence, ["Online", "Offline"]);
+  assert.deepEqual(on.wave, [false, true], "no waving at someone offline");
+  assert.deepEqual(on.painted, ["clawd-static-base", "sunglasses", "cowboy-hat"], "the friend's own look, from the shared doll");
+  assert.deepEqual(on.broken, []);
+  assert.equal(on.incoming, "Nina wants to be friends with your Clawd");
+  assert.equal(on.code, "482 913");
+  assert.equal(on.here, "This computer: 192.168.0.12, 100.64.0.3");
+
+  // Both sizes: nothing scrolls sideways, nothing is cut.
+  for (const [width, height] of [[1040, 860], [800, 640]]) {
+    win.setContentSize(width, height);
+    await run(async () => {
+      await page.settle();
+      await Promise.all(page.$$("img").map((img) => img.decode().catch(() => {})));
+    });
+    const seen = await run(measure);
+    assert.ok(seen.sideways <= 1, `${width}x${height} scrolls sideways by ${seen.sideways}`);
+    assert.deepEqual([seen.clipped, seen.outside], [[], []], `${width}x${height}`);
+    if (shots) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      fs.writeFileSync(path.join(shots, `friends-page-${width}x${height}.png`), (await win.webContents.capturePage()).toPNG());
+      if (height === 640) {
+        await run(async () => {
+          page.$("#content").scrollTop = page.$("#content").scrollHeight;
+          await page.settle();
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        fs.writeFileSync(path.join(shots, `friends-page-${width}x${height}-bottom.png`), (await win.webContents.capturePage()).toPNG());
+        await run(async () => { page.$("#content").scrollTop = 0; });
+      } else {
+        nativeTheme.themeSource = "light";
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        fs.writeFileSync(path.join(shots, `friends-page-${width}x${height}-light.png`), (await win.webContents.capturePage()).toPNG());
+        nativeTheme.themeSource = "system";
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+  win.setContentSize(1040, 860);
+
+  // Invitations: answered here, sent from Nearby, shown with their code.
+  const invites = await run(async () => {
+    const incoming = page.$(".friends-incoming");
+    await page.press(incoming, "friendsAccept");
+    await page.press(incoming, "friendsDecline");
+    await page.press(page.row("nearby", "1111111111111111"), "friendsInvite");
+    await page.push({ incoming: null, invite: { name: "Dona Formiga", code: "105377" } });
+    const card = page.$(".friends-invite");
+    const seen = {
+      incoming: !!page.$(".friends-incoming"),
+      title: page.$(".friends-card-title", card).textContent,
+      code: page.$(".friends-code", card).textContent,
+      hint: page.$(".friends-card-hint", card).textContent,
+    };
+    await page.press(card, "friendsCancel");
+    await page.push({ invite: null, inviteResult: { status: "crossed" } });
+    seen.result = page.$(".friends-result").textContent;
+    seen.tone = page.$(".friends-result").classList.contains("off");
+    await page.push({ inviteResult: { status: "accepted", name: "Dona Formiga" } });
+    seen.accepted = page.$(".friends-result").textContent;
+    await page.push({ inviteResult: null });
+    seen.gone = !!page.$(".friends-result");
+    seen.actions = page.actions.splice(0);
+    return seen;
+  });
+  assert.equal(invites.incoming, false);
+  assert.equal(invites.title, "Inviting Dona Formiga");
+  assert.equal(invites.code, "105 377");
+  assert.match(invites.hint, /code/);
+  assert.match(invites.result, /same time/);
+  assert.equal(invites.tone, true, "crossing is neutral, not an error");
+  assert.match(invites.accepted, /Dona Formiga/);
+  assert.equal(invites.gone, false);
+  assert.deepEqual(invites.actions, [
+    { op: "answer-invite", inviteId: "dddddddddddddddd", accept: true },
+    { op: "answer-invite", inviteId: "dddddddddddddddd", accept: false },
+    { op: "invite", id: "1111111111111111" },
+    { op: "cancel-invite" },
+  ]);
+
+  // Waving, removing, blocking: the page asks; main confirms in a native box.
+  const people = await run(async () => {
+    const bia = page.row("friend", "aaaaaaaaaaaaaaaa");
+    await page.press(bia, "friendsWave");
+    const waved = page.toasts.splice(0);
+    page.results.wave = { status: "error", message: "too-soon" };
+    await page.press(bia, "friendsWave");
+    const soon = page.toasts.splice(0);
+    page.results.remove = { status: "cancel" };
+    await page.press(page.row("friend", "bbbbbbbbbbbbbbbb"), "friendsRemove");
+    const cancelled = page.toasts.splice(0);
+    page.results.block = { status: "error", message: "unknown" };
+    await page.press(page.row("friend", "cccccccccccccccc"), "friendsBlock");
+    const failed = page.toasts.splice(0);
+    return {
+      waved, soon, cancelled, failed,
+      modal: page.$("#modalRoot").childElementCount,
+      waveLabel: page.button(bia, "friendsWave").getAttribute("aria-label"),
+      actions: page.actions.splice(0),
+    };
+  });
+  assert.deepEqual(people.waved, [{ text: "You waved at Bia.", error: false }]);
+  assert.deepEqual(people.soon, [{ text: "Wait a little.", error: false }]);
+  assert.deepEqual(people.cancelled, [], "a cancelled confirmation says nothing");
+  assert.equal(people.failed.length, 1);
+  assert.equal(people.failed[0].error, true);
+  assert.equal(people.modal, 0, "no confirmation in the page: main asks");
+  assert.equal(people.waveLabel, "Wave at Bia");
+  assert.deepEqual(people.actions, [
+    { op: "wave", id: "aaaaaaaaaaaaaaaa" },
+    { op: "wave", id: "aaaaaaaaaaaaaaaa" },
+    { op: "remove", id: "bbbbbbbbbbbbbbbb" },
+    { op: "block", id: "cccccccccccccccc" },
+  ]);
+
+  // Names from the network are text, never markup.
+  const xss = await run(async (name) => {
+    const snapshot = page.snapshot;
+    await page.push({
+      nearby: [...snapshot.nearby, { id: "3333333333333333", name }],
+      friends: [...snapshot.friends, { id: "eeeeeeeeeeeeeeee", name, online: true, look: {} }],
+      incoming: { inviteId: "ffffffffffffffff", name, code: "123456" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return {
+      nearby: page.$(".friends-nearby-row[data-id='3333333333333333'] .friends-row-name").textContent,
+      friend: page.$(".friends-friend-row[data-id='eeeeeeeeeeeeeeee'] .friends-row-name").textContent,
+      incoming: page.$(".friends-incoming .friends-card-title").textContent,
+      planted: page.$$('img[src="x"]').length + page.$$("#content img").filter((img) => !img.closest(".wardrobe-doll")).length,
+      pwned: window.__pwned === true,
+    };
+  }, XSS);
+  assert.equal(xss.nearby, XSS);
+  assert.equal(xss.friend, XSS);
+  assert.ok(xss.incoming.startsWith(XSS));
+  assert.deepEqual([xss.planted, xss.pwned], [0, false]);
+
+  // Typing an address while the network and the pet keep changing.
+  const address = await run(async () => {
+    await page.push({ incoming: null });
+    const input = page.$(".friends-address-input");
+    page.type(input, "100.64.0.9");
+    const renders = page.renders;
+    await page.push({ friends: page.snapshot.friends.map((friend) => ({ ...friend, online: true })), addresses: ["192.168.0.12"], port: 23391 });
+    page.controller.applyBulk({ x: 120, y: 340, positionSaved: true });
+    await page.settle();
+    const kept = {
+      same: page.$(".friends-address-input") === input,
+      value: input.value,
+      focused: document.activeElement === input,
+      renders: page.renders - renders,
+      here: page.$(".friends-here").textContent,
+    };
+    page.results["invite-address"] = { status: "error", message: "bad-address" };
+    input.form.requestSubmit();
+    await page.settle();
+    const bad = { value: input.value, toasts: page.toasts.splice(0) };
+    delete page.results["invite-address"];
+    input.form.requestSubmit();
+    await page.settle();
+    return { kept, bad, cleared: input.value, actions: page.actions.splice(0) };
+  });
+  assert.deepEqual(address.kept, { same: true, value: "100.64.0.9", focused: true, renders: 0, here: "This computer: 192.168.0.12:23391" });
+  assert.equal(address.bad.value, "100.64.0.9");
+  assert.equal(address.bad.toasts.length, 1);
+  assert.equal(address.bad.toasts[0].error, true);
+  assert.match(address.bad.toasts[0].text, /address/);
+  assert.equal(address.cleared, "");
+  assert.deepEqual(address.actions, [
+    { op: "invite-address", address: "100.64.0.9" },
+    { op: "invite-address", address: "100.64.0.9" },
+  ]);
+
+  // The name other Clawds see: saved on Enter and on blur, through the command.
+  const name = await run(async () => {
+    const input = page.$(".friends-name-input");
+    const before = { placeholder: input.placeholder, max: input.maxLength, value: input.value };
+    page.type(input, "  Bo  linha ");
+    await page.controller.applyCommand("setLanFriendsName", "Outro");
+    await page.settle();
+    const typing = { value: input.value, focused: document.activeElement === input, pref: page.prefs().lanFriendsName };
+    page.enter(input);
+    await page.settle();
+    const entered = { pref: page.prefs().lanFriendsName, value: input.value };
+    page.type(input, "Nina");
+    page.blur(input);
+    await page.settle();
+    const blurred = { pref: page.prefs().lanFriendsName, value: input.value };
+    await page.controller.applyCommand("setLanFriendsName", "");
+    await page.settle();
+    return { before, typing, entered, blurred, outside: input.value };
+  });
+  assert.deepEqual(name.before, { placeholder: "Clawd", max: 24, value: "" });
+  assert.deepEqual(name.typing, { value: "  Bo  linha ", focused: true, pref: "Outro" }, "a change from outside never overwrites typing");
+  assert.deepEqual(name.entered, { pref: "Bo linha", value: "Bo linha" });
+  assert.deepEqual(name.blurred, { pref: "Nina", value: "Nina" });
+  assert.equal(name.outside, "", "unfocused, it follows the preference");
+
+  // A network that could not start says why instead of showing lists.
+  const failing = await run(async () => {
+    await page.push({ error: "no-port", enabled: false });
+    const seen = {
+      error: page.$(".friends-error").textContent,
+      shown: page.shown(page.$(".friends-error")),
+      lists: page.$$(".friends-nearby, .friends-list, .friends-address-section, .friends-invites").filter((node) => page.shown(node)).length,
+      name: page.shown(page.$(".friends-name-input")),
+    };
+    await page.push({ error: null, enabled: true });
+    seen.after = [page.shown(page.$(".friends-error")), page.shown(page.$(".friends-list"))];
+    return seen;
+  });
+  assert.equal(failing.shown, true);
+  assert.match(failing.error, /port/);
+  assert.equal(failing.lists, 0);
+  assert.equal(failing.name, true);
+  assert.deepEqual(failing.after, [false, true]);
+
+  // Turning it off hides everything but the switch; another language rebuilds.
+  const last = await run(async () => {
+    const renders = page.renders;
+    page.switchOf("lanFriendsEnabled").element.click();
+    await page.settle();
+    const seen = { pref: page.prefs().lanFriendsEnabled, body: page.shown(page.$(".friends-body")), renders: page.renders - renders };
+    await page.controller.applyUpdate("lang", "pt-BR");
+    await page.settle();
+    seen.title = page.$("#content h1").textContent;
+    seen.rebuilt = page.renders - renders;
+    seen.wardrobeCalls = page.wardrobeCalls;
+    return seen;
+  });
+  assert.deepEqual(last, { pref: false, body: false, renders: 0, title: "Amigos", rebuilt: 1, wardrobeCalls: 1 });
+
+  // The owner's language runs longer: still nothing cut at the small size.
+  win.setContentSize(800, 640);
+  const portuguese = await run(async (full) => {
+    page.switchOf("lanFriendsEnabled").element.click();
+    await page.settle();
+    await page.push({ ...full, incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" } });
+    await Promise.all(page.$$("img").map((img) => img.decode().catch(() => {})));
+    return {
+      sections: page.$$(".friends-body .section-title").filter((node) => page.shown(node)).map((node) => node.textContent),
+      incoming: page.$(".friends-incoming .friends-card-title").textContent,
+      buttons: page.$$("button", page.row("friend", "aaaaaaaaaaaaaaaa")).map((node) => node.textContent),
+    };
+  }, FULL);
+  assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Conectar por endereço"]);
+  assert.equal(portuguese.incoming, "Nina quer ser amigo do seu Clawd");
+  assert.deepEqual(portuguese.buttons, ["Acenar", "Remover", "Bloquear"]);
+  const fits = await run(measure);
+  assert.ok(fits.sideways <= 1, `pt-BR scrolls sideways by ${fits.sideways}`);
+  assert.deepEqual([fits.clipped, fits.outside], [[], []], "pt-BR at 800x640");
+  if (shots) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(shots, "friends-page-800x640-pt-BR.png"), (await win.webContents.capturePage()).toPNG());
+  }
+}
+
+main().then(() => app.exit(0), (error) => {
+  console.error(error && error.stack || error);
+  app.exit(1);
+});

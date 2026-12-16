@@ -23,6 +23,12 @@
 //                                       Alive mood card initial pull
 //   onCompanionMoodChanged(cb)          cb(snapshot) — mood card push, at most
 //                                       once per 2 s while Settings is open
+//   getFriends()                        Promise<{ status, snapshot? }> — Clawd
+//                                       Amigos network snapshot
+//   friendsAction(payload)              Promise<{ status, message? }> — invite,
+//                                       answer, wave, remove, block…
+//   onFriendsChanged(cb)                cb() — the snapshot changed; carries no
+//                                       data, the page pulls getFriends() again
 //   onAnimationPreviewPosterReady(cb)   cb({ themeId, filename, previewImageUrl,
 //                                       previewPosterCacheKey }) — incremental
 //                                       animation override preview poster
@@ -57,6 +63,7 @@ const quotaRingProvidersListeners = new Set();
 const deepseekBalanceStatusListeners = new Set();
 const recapChangedListeners = new Set();
 const companionMoodListeners = new Set();
+const friendsChangedListeners = new Set();
 const updateCheckStatusListeners = new Set();
 const requestedTabListeners = new Set();
 const officialThemeProgressListeners = new Set();
@@ -129,6 +136,11 @@ ipcRenderer.on("settings:companion-mood-changed", (_event, payload) => {
     try { cb(payload); } catch (err) { console.warn("companion mood listener threw:", err); }
   }
 });
+ipcRenderer.on("settings:friends-changed", () => {
+  for (const cb of friendsChangedListeners) {
+    try { cb(); } catch (err) { console.warn("friends changed listener threw:", err); }
+  }
+});
 ipcRenderer.on("settings:update-check-status", (_event, payload) => {
   for (const cb of updateCheckStatusListeners) {
     try { cb(payload); } catch (err) { console.warn("update check status listener threw:", err); }
@@ -198,6 +210,15 @@ contextBridge.exposeInMainWorld("settingsAPI", {
     if (typeof cb !== "function") return () => {};
     companionMoodListeners.add(cb);
     return () => companionMoodListeners.delete(cb);
+  },
+  getFriends: () => ipcRenderer.invoke("settings:friends-snapshot"),
+  friendsAction: (payload) => ipcRenderer.invoke("settings:friends-action", payload),
+  onFriendsChanged: (cb) => {
+    if (typeof cb !== "function") return () => {};
+    // A fresh wrapper: the same callback twice is two subscriptions.
+    const listener = () => cb();
+    friendsChangedListeners.add(listener);
+    return () => friendsChangedListeners.delete(listener);
   },
   getShortcutFailures: () => ipcRenderer.invoke("settings:getShortcutFailures"),
   getAnimationOverridesData: () => ipcRenderer.invoke("settings:get-animation-overrides-data"),
