@@ -82,6 +82,11 @@ const SERVES_PER_WINDOW = 6;
 const CLOCK_BACK_MS = 2_000;
 const WATCH_MS = 500;
 const FRAME_MS = 16;
+// A frame moves a flight on by the time since the last frame, never back
+// (a clock set back) and by this much at most (a clock set forward, a PC
+// that slept): the wall clock's jumps neither freeze the ball, and the pet
+// held for the game, nor throw it to its end.
+const FRAME_MAX_MS = 250;
 // Edge to pet (or pet to edge) at speed 0 and at speed 1.
 const FLY_SLOW_MS = 1300;
 const FLY_FAST_MS = 650;
@@ -357,17 +362,22 @@ function createRally({
 
   // The ball along a path, one frame at a time; `done` once it is there.
   // A new flight, or the end of the rally, drops the old one. The screen is
-  // read once a flight, never once a frame.
+  // read once a flight, never once a frame. Its time only goes forward
+  // (FRAME_MAX_MS).
   function fly(g, from, to, ms, done) {
     const token = ++g.flight;
     g.frame = cancelTimer(g.frame);
     const path = pathTo({ from, to, ms });
     const top = topOfScreen();
-    const start = now();
+    let last = Number(valueOf(now));
+    let t = 0;
     const step = () => {
       g.frame = null;
       if (game !== g || g.flight !== token) return;
-      const t = now() - start;
+      const at = Number(valueOf(now));
+      const since = at - last;
+      last = at;
+      t += Number.isFinite(since) ? clamp(since, 0, FRAME_MAX_MS) : FRAME_MS;
       ballDoes("move", place(path(Math.min(t, ms)), top));
       if (t >= ms) {
         done();

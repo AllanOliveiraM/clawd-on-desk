@@ -96,7 +96,7 @@ function makeSide(world, name, id, { outer, random, personality = "balanced", la
     name, id, outer, peers: new Map(), played: [], social: [], sent: [], ends: [], refusals: [],
     stops: 0, refused: 0, busy: false, canPlay: true, canStart: true, offline: false,
     area: { ...AREA }, body: { ...BODY }, windows: 0, opened: 0, shown: false, at: null, trail: [], errors: [],
-    onEnded: null,
+    onEnded: null, clockOffset: 0, // the wall clock of this PC, set back or forward
   };
   let scene = null;
   side.pet = {
@@ -170,7 +170,7 @@ function makeSide(world, name, id, { outer, random, personality = "balanced", la
     outerSide: () => side.outer,
     random: () => random(),
     timers: world.timers,
-    now: world.now,
+    now: () => world.now() + side.clockOffset,
     onEnd: (result) => {
       side.ends.push(result);
       if (side.onEnded) side.onEnded(result);
@@ -575,6 +575,41 @@ test("a friend's serves have a budget: 20 s of rest after each of his rallies, a
   b2.rally.cancel();
   b2.rally.receive(A_ID, { t: "ball", rally: "a9", n: 1, y: 0.5, speed: 0.5 });
   assert.deepEqual(b2.rally.state(), { friendId: A_ID, n: 1 }, "A's first heard serve");
+});
+
+test("the wall clock set back (or forward) while the ball flies neither freezes it nor holds the pet", () => {
+  // Coming in: the clock goes back an hour mid-flight. The ball flies on at
+  // its own pace, he catches it and sends it back.
+  const world = makeWorld();
+  const b = makeSide(world, "b", B_ID, { outer: "left", random: () => 0.99 });
+  b.rally.receive(A_ID, { t: "ball", rally: "r1", n: 1, y: 0.5, speed: 0.5 });
+  world.advance(200);
+  const at = { ...b.at };
+  b.clockOffset = -3_600_000;
+  world.advance(100);
+  assert.ok(b.at.x > at.x, `the ball still moves on towards him: ${JSON.stringify([at, b.at])}`);
+  world.until(() => b.balls().length === 1, 2000);
+  assert.deepEqual(b.played, [["catchBody", "pokeLeft"]]);
+  assert.equal(b.balls()[0].n, 2, "and goes back out");
+  // Set forward a day while it flies out: it does not jump to the edge.
+  const out = makeWorld();
+  const a = makeSide(out, "a", A_ID, { outer: "right", random: () => 0.5 });
+  assert.deepEqual(a.serve(B_ID), { ok: true });
+  out.until(() => a.trail.length >= 3);
+  a.clockOffset = 86_400_000;
+  out.advance(16);
+  assert.equal(a.balls().length, 0, "still on its way");
+  out.until(() => a.balls().length === 1, 2000);
+  // Missed, and set back while it falls off the screen: the rally still
+  // ends, the friend's win counted, and the pet is let go.
+  const drop = makeWorld();
+  const c = makeSide(drop, "c", B_ID, { outer: "left", random: () => 0 });
+  c.rally.receive(A_ID, { t: "ball", rally: "r2", n: 1, y: 0.5, speed: 0.5 });
+  drop.until(() => c.endsSent().length === 1, 2000); // the miss is said as the ball bounces off him
+  c.clockOffset = -3_600_000;
+  drop.until(() => !c.rally.active(), 2000);
+  assert.deepEqual(c.ends.map((e) => [e.n, e.winner]), [[1, "friend"]]);
+  assert.deepEqual([c.ballWindows(), c.social], [0, [true, false]]);
 });
 
 test("a pet in mini mode or hidden does not play", () => {
