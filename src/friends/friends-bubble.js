@@ -123,8 +123,9 @@ function buildRallyBubble(name, { n, winner, record, newRecord } = {}, { t, lang
     mode: t("friendsBubbleMode"),
     title: t("friendsBallTitle").replace("{name}", () => clean),
     // Two lines, as the milestone bubble writes them: the score, the record.
+    // The count goes in before the name: a name is only ever text.
     message: [
-      t(winner === "me" ? "friendsBallWon" : "friendsBallLost").replace("{name}", () => clean).replace("{n}", () => touches),
+      t(winner === "me" ? "friendsBallWon" : "friendsBallLost").replace("{n}", () => touches).replace("{name}", () => clean),
       t(newRecord === true ? "friendsBallNewRecord" : "friendsBallRecord").replace("{record}", () => best),
     ].join("\n"),
     detail: "",

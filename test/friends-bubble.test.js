@@ -437,6 +437,20 @@ test("the end of a ball game shows the score and the pair's record, in every lan
   assert.deepEqual(en({ n: 3, winner: "friend", record: 9, newRecord: false }), [
     "Ball game with \u2068Bia\u2069", "Your Clawd missed the ball. Touches: 3.", "Your record together: 9.",
   ]);
+  // A friend named like a placeholder is only a name: the count goes in first.
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    for (const winner of ["me", "friend"]) {
+      const odd = buildRallyBubble("{n}", { n: 7, winner, record: 9, newRecord: false }, { t, lang });
+      const [score] = odd.message.split("\n");
+      assert.ok(score.includes("7"), `${lang} ${winner}: ${score}`);
+      if (winner === "me") assert.ok(score.includes("\u2068{n}\u2069"), `${lang}: the name stays as it is: ${score}`);
+      assert.equal(score.replace("\u2068{n}\u2069", "").includes("{n}"), false, `${lang} ${winner}: ${score}`);
+    }
+  }
+  assert.equal(en({ n: 7, winner: "me", record: 9, newRecord: false })[1], "\u2068Bia\u2069 missed the ball. Touches: 7.");
+  const named = buildRallyBubble("{n}", { n: 7, winner: "me", record: 9 }, { t: createTranslator(() => "en"), lang: "en" });
+  assert.equal(named.message.split("\n")[0], "\u2068{n}\u2069 missed the ball. Touches: 7.");
   const pt = buildRallyBubble("Bia", { n: 2, winner: "me", record: 5, newRecord: false }, { t: createTranslator(() => "pt-BR"), lang: "pt-BR" });
   assert.deepEqual([pt.title, pt.message], [
     "Bola com \u2068Bia\u2069", "\u2068Bia\u2069 deixou a bola cair. Toques: 2.\nRecorde de vocês: 5.",
