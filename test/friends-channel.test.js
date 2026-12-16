@@ -145,3 +145,12 @@ test("bad inputs throw TypeError", () => {
   assert.throws(() => createSession({ ...key, nonceClient: 3, role: "client" }), TypeError);
   assert.throws(() => createSession(null), TypeError);
 });
+
+test("a seal that fails does not use up a frame number", () => {
+  const key = sessionKey();
+  const client = createSession({ ...key, role: "client" }), server = createSession({ ...key, role: "server" });
+  const loop = { t: "wave" }; loop.self = loop;
+  assert.throws(() => client.seal(loop));
+  assert.throws(() => client.seal({ t: "wave", n: 1n }));
+  assert.deepEqual(server.open(client.seal({ t: "wave" })), { t: "wave" });
+});

@@ -126,8 +126,10 @@ function createSession(args) {
 
   function seal(message) {
     if (!message || typeof message !== "object" || Array.isArray(message)) throw new TypeError("message must be an object");
+    // Stringify first: a throw here must not use up a frame number.
+    const text = JSON.stringify(message);
     const cipher = crypto.createCipheriv("aes-256-gcm", sealKey, ivFor(sent++));
-    const body = Buffer.concat([cipher.update(JSON.stringify(message), "utf8"), cipher.final()]);
+    const body = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
     return Buffer.concat([body, cipher.getAuthTag()]).toString("base64");
   }
 
