@@ -37,10 +37,10 @@
 //   the edge the ball leaves and comes in by (outerSideFor below).
 //   random() in [0, 1): the rally id, the heights, the speeds and the misses.
 //   timers { setTimeout, clearTimeout }, now() (ms).
-//   onEnd({ friendId, n, winner, record, newRecord }): a rally that ended
-//     with a score, once, after its ball window is gone. winner "me" (the
-//     friend missed) or "friend"; record is the best rally with that friend
-//     so far, kept here, and newRecord says this one raised it.
+//   onEnd({ friendId, n, winner }): a rally that ended with a score, once,
+//     after its ball window is gone: n touches, winner "me" (the friend
+//     missed) or "friend". The pair's record is not kept here: the service
+//     saves it with the friend (recordBall) and shows it.
 //   canPlay() -> boolean: the pet may play (no work, not mini, not hidden).
 //     Asked every WATCH_MS during a rally: false calls it off.
 //   canStart() -> boolean: and nothing else is on (a visit, an invitation);
@@ -52,7 +52,7 @@
 //
 // -> { serve(friendId): { ok, reason? }, receive(friendId, message),
 //      cancel(): boolean, active(), state(): { friendId, n } | null,
-//      record(friendId), friendOffline(friendId), dispose() }
+//      friendOffline(friendId), dispose() }
 //
 //   serve() reasons: "playing" (a rally is on), "unknown", "cannot", "off".
 
@@ -235,7 +235,6 @@ function createRally({
   let disposed = false;
   let watchTimer = null;
   const serveLog = new Map(); // friend id -> { heard: [when], restSince: when | null }
-  const records = new Map(); // friend id -> the best rally so far
 
   // ── small helpers ──
 
@@ -479,7 +478,7 @@ function createRally({
     watchSoon();
   }
 
-  // Every way out: the ball window gone, the pet let go, the friend's record.
+  // Every way out: the ball window gone, the pet let go, the score told.
   function finish(g, result) {
     if (game !== g) return;
     game = null;
@@ -492,11 +491,8 @@ function createRally({
     watchTimer = cancelTimer(watchTimer);
     if (g.served) restServes(g.friendId);
     if (result) {
-      const before = records.get(g.friendId) || 0;
-      const best = Math.max(before, result.n);
-      records.set(g.friendId, best);
       try {
-        onEnd({ friendId: g.friendId, n: result.n, winner: result.winner, record: best, newRecord: result.n > before });
+        onEnd({ friendId: g.friendId, n: result.n, winner: result.winner });
       } catch (err) {
         warn("could not report its end", err);
       }
@@ -766,10 +762,6 @@ function createRally({
     return game ? { friendId: game.friendId, n: Math.max(game.sent, game.got) } : null;
   }
 
-  function record(friendId) {
-    return records.get(friendId) || 0;
-  }
-
   function dispose() {
     if (disposed) return;
     const g = game;
@@ -785,7 +777,6 @@ function createRally({
     cancel,
     active: () => game !== null,
     state,
-    record,
     friendOffline,
     dispose,
   };

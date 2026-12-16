@@ -916,11 +916,11 @@ function createFriendsService({
   // saved with the friend (recordBall), which this rally may raise. Then the
   // rally is a moment of the friendship (its level-up news waits for the
   // score to go), and whoever else counts it hears of it.
-  function rallyEnded({ friendId, n, winner, record, newRecord }) {
+  function rallyEnded({ friendId, n, winner }) {
     const friend = up() && isId(friendId) ? store.get(friendId) : null;
-    const before = friend ? friend.recordBall || 0 : null;
-    const best = before === null ? { record, newRecord }
-      : { record: Math.max(before, Number.isInteger(n) ? n : 0), newRecord: Number.isInteger(n) && n > before };
+    const touches = Number.isInteger(n) ? n : 0;
+    const before = friend ? friend.recordBall || 0 : touches;
+    const best = { record: Math.max(before, touches), newRecord: !!friend && touches > before };
     if (up() && !closing && bubble && bubble.updateBubble && !quiet()) {
       const handle = showRallyBubble(friendName(friendId), { n, winner, ...best }, {
         updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,

@@ -483,7 +483,7 @@ test("the ball window is closed whatever ends the rally, and the pet's part is s
   assert.equal(pair.a.stops, 0);
 });
 
-test("the record with each friend only goes up", () => {
+test("a rally's end says with whom, how many touches and who won; the record is the service's", () => {
   const pair = rallyPair({ missAt: 5, auto: false });
   const { a, b, world } = pair;
   const play = (missAt) => {
@@ -496,11 +496,9 @@ test("the record with each friend only goes up", () => {
   };
   play(5);
   play(3);
-  play(9);
-  assert.deepEqual(a.ends.map((e) => [e.n, e.record, e.newRecord]), [[5, 5, true], [3, 5, false], [9, 9, true]]);
-  assert.deepEqual(b.ends.map((e) => [e.n, e.record]), [[5, 5], [3, 5], [9, 9]]);
-  assert.equal(a.rally.record(B_ID), 9);
-  assert.equal(a.rally.record("c".repeat(16)), 0, "each friend has his own");
+  assert.deepEqual(a.ends, [{ friendId: B_ID, n: 5, winner: "me" }, { friendId: B_ID, n: 3, winner: "me" }]);
+  assert.deepEqual(b.ends, [{ friendId: A_ID, n: 5, winner: "friend" }, { friendId: A_ID, n: 3, winner: "friend" }]);
+  assert.equal("record" in a.rally, false, "no record kept here: the friends file has it (recordBall)");
 });
 
 test("a friend's serves have a budget: 20 s of rest after each of his rallies, and 6 heard in 10 minutes", () => {

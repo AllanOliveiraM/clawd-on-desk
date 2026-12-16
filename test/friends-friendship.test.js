@@ -277,7 +277,6 @@ function fakeRally(h) {
       cancel() { h.rallyOn = false; },
       active: () => h.rallyOn,
       state: () => (h.rallyOn ? { friendId: h.rallyWith, n: 3 } : null),
-      record: () => 0,
       friendOffline() {},
       dispose() {},
     };
@@ -638,9 +637,8 @@ test("a stolen hat and a ball rally make a friendship grow, and the rally's reco
   assert.equal(h.store().get(bia).points, 7);
   assert.deepEqual(h.mine(bia).counts, { hat: 1 });
 
-  // A rally of 4 with her: +2, and the record stays 9, the saved one,
-  // whatever the rally module kept in memory this session.
-  h.rallyOptions.onEnd({ friendId: bia, n: 4, winner: "me", record: 4, newRecord: true });
+  // A rally of 4 with her: +2, and the record stays 9, the saved one.
+  h.rallyOptions.onEnd({ friendId: bia, n: 4, winner: "me" });
   assert.equal(h.store().get(bia).points, 9);
   assert.deepEqual(h.mine(bia).counts, { hat: 1, ball: 1 });
   assert.equal(h.store().get(bia).recordBall, 9);
@@ -652,7 +650,7 @@ test("a stolen hat and a ball rally make a friendship grow, and the rally's reco
   // A longer one beats it, and is saved.
   h.clock.advance(10_000);
   h.bubble.hideForPolicy();
-  h.rallyOptions.onEnd({ friendId: bia, n: 12, winner: "friend", record: 12, newRecord: true });
+  h.rallyOptions.onEnd({ friendId: bia, n: 12, winner: "friend" });
   assert.equal(h.store().get(bia).recordBall, 12);
   assert.equal(h.store().get(bia).points, 11);
   assert.match(h.bubble.shown.at(-1).message, /New record together: 12!/);
