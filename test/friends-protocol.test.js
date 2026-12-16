@@ -49,7 +49,7 @@ test("names are short, visible and harmless", () => {
   assert.equal(cleanName("<img src=x>"), "<img src=x>"); // text, the page never parses it
   assert.equal(cleanName(" \t "), "Clawd");
   assert.equal([...cleanName("🦀".repeat(40))].length, 24); // never half an emoji
-  assert.equal(cleanName("a\u200bb\u0007c\u0085d\ufeffe"), "abc de"); // marks vanish, whitespace stays one space
+  assert.equal(cleanName("a\u200bb\u0007c\u0085d\ufeffe"), "abc de"); // marks vanish, NEL is a space
   assert.equal(cleanName("\u200b\u202e"), "Clawd");
   assert.equal(cleanName(42), "Clawd");
   assert.equal(cleanName(null), "Clawd");

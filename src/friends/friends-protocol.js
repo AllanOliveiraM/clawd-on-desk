@@ -30,7 +30,7 @@ const FORMAT_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 function cleanName(value) {
   if (typeof value !== "string") return DEFAULT_NAME;
   // Whitespace (tab, newline, NEL...) is a space; other controls and marks vanish.
-  const text = value.replace(/[\s\u0085]+/g, " ").replace(CONTROLS_RE, "").replace(FORMAT_RE, "")
+  const text = value.replace(FORMAT_RE, "").replace(/[\s\u0085]+/g, " ").replace(CONTROLS_RE, "")
     .replace(/ +/g, " ").trim();
   const name = Array.from(text).slice(0, MAX_NAME_CODE_POINTS).join("").trim();
   return name || DEFAULT_NAME;
