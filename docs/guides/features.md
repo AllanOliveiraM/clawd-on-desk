@@ -21,6 +21,18 @@
 - **Earned pieces** — six of them start locked and say what they take, with the count so far: balloon (30 days together), crown (100 days), gold medal (100 finished tasks), hero cape (500), angel wings (100 petting sessions) and aviators (100 flights). Clawd Alive and its memory do the counting; the party bubble of that milestone offers to put the piece on. Once earned, a piece stays his, even after the memories are reset
 - **Only Clawd** — the other themes keep their hats and colors under `Settings…` → `Theme`
 
+## Friends on the network
+
+- **Off by default** — turn it on in `Settings…` → `Friends` → `Make friends on this network`. It needs Clawd Alive. With it off, no port is open and nothing is sent
+- **Who is nearby** — other Clawds on the same network with Friends on show up under `Nearby`, by the name their owner gave them. Name yours under `My Clawd` → `Name`; left empty, it is "Clawd". The computer's name and your user name are never used
+- **Invite** — click `Invite` next to a Clawd nearby. A bubble on the other screen says "Ana wants to be friends with your Clawd" and shows a 6-digit code; your Friends page shows a code too. If both codes are the same, the other person clicks `Accept`. If they differ, someone else is in the middle: click `Not now`. An invitation waits 90 seconds
+- **Friends** — the `Friends` list shows who is online, each one drawn in its own outfit. `Wave` makes your friend's Clawd wave back on their screen, with a small bubble. The pet's right-click menu gets a `Friends` submenu to wave while someone is online. When your Clawd throws a milestone party, friends who are online party along
+- **Connect by address** — for a Clawd on another network, such as Tailscale: type the address of its computer under `Connect by address` (the same section shows this computer's addresses, to give the other person). A friend added this way is called at that address again later
+- **Remove or block** — both ask first. A removed friend can be invited again; a blocked one stops showing up nearby and cannot invite you
+- **What travels** — your Clawd's name, personality, mood and outfit, and when it waves or parties. Never your work, sessions, files, window titles, computer name or user name. After the invitation everything goes encrypted, with a key only the two Clawds have. The friends list stays in `lan-friends.json` under the app's data folder, readable only by you
+- **Only Clawd travels dressed** — with another theme your Clawd is still a friend, without the outfit
+- **Visits come later** — `Accept visits` is already on the page; a Clawd going to a friend's screen comes in the next version
+
 ## Clawd Alive (opt-in)
 
 - **Off by default** — turn it on in `Settings…` → `Pet` → `Personality & behavior`. With it off, nothing is computed, read, or written

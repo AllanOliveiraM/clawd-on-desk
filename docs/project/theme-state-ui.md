@@ -349,6 +349,23 @@ Mini 状态映射：
 - 状态存放在 userData 的 `companion-state.json`（tmp + rename 原子写入，30 s debounce，`before-quit` 时 flush）；只保存心情、熟悉度和休息点，不保存鼠标历史、代码、提示词、窗口标题或项目名
 - 淘气（`companionMischief`，默认开，仅在 Clawd Alive 开启时生效）：`src/companion-mischief.js` 是纯函数「大脑」（光标潜伏/停放/boo 检测、冷却、早晚时段、性格权重；时钟/随机数/小时均注入，无 timer），`src/companion-scenes.js` 是多段场景播放器（如 catch→catchMiss、fakeNap 循环→boo），`companion-runtime` 负责接线。11 种行为：catch / pounce / fakeNap(+boo) / poke / reachClose / wall / sitEdge / dayRhythm / welcome / stretchBack / toy。`companionAnimations` 新增 22 个可选键（pounce、poke、wallPush、wallPeek 各有 Left/Right），缺键则该场景直接跳过。走路型（poke / reachClose / wall / sitEdge）仅在 roam 模式下搭乘下一次 roam，`Stay put` 下不会走动；activities 模式只选单段变体（dayRhythm / toy）。边缘目标（reachClose / wall / sitEdge）是 roam 15% 边距带的例外：可到达屏幕边缘，但仍遵守 Roam Fence 与整窗落在工作区内；普通行走不变。光标样本由现有 tick 提供，原生 Wayland 无全局光标，故光标类淘气不触发
 
+### Clawd Amigos（局域网好友，默认关闭）
+
+- 偏好：`lanFriendsEnabled`（默认 false）、`lanFriendsName`（只接受清洗过的名字，设置页经 `setLanFriendsName` 写入；空串即默认名 "Clawd"，清洗规则在 `src/friends-name.js`，最多 24 个码点）、`lanFriendsVisits`（默认 true，留给下一版的访问）。只有 `lanFriendsEnabled` 和 `companionEnabled` 同时为 true 时网络才开
+- 懒启动：`src/main.js` 的 `syncFriends()` 在网络第一次要开时才 `require("./friends/friends-service")`；从未开过时 `src/friends/` 下一个模块都不加载。服务自己串行化开 / 关请求（`sync()`），退出时 `dispose()` 向每个好友说 bye，500 ms 内结束
+- 端口：TCP 23390–23394 中第一个空闲端口（`0.0.0.0`，WebSocket 路径 `/clawd-friends`），UDP 组播 `239.255.71.77:23395`（TTL 1，`reuseAddr`）。都在 23333–23338 之外；五个 TCP 端口全被占用时网络保持关闭，设置页提示 `no-port`
+- `src/friends/` 各模块：
+  - `friends-protocol.js`：线上的词汇。端口、组播地址、公告与消息的解析器（只返回已知字段的新副本，或 null）、`sanitizeProfile`
+  - `friends-discovery.js`：组播公告，启动时 0 / 1 / 3 s 各一次，之后每 30 s ± 5 s；95 s 没听到即移除；在每个外部 IPv4 接口上发送，按 id 认人而不是按地址。`CLAWD_FRIENDS_NO_MULTICAST=1` 时不开 socket（双实例测试用）
+  - `friends-channel.js`：纯加密，无 I/O。X25519 身份、6 位验证码、HKDF 派生的配对密钥与会话密钥、AES-256-GCM 封帧（计数器 IV，打不开、乱序或重放即断开）
+  - `friends-link.js`：WebSocket 服务与客户端。拒绝带 `Origin` 头的连接（网页碰不到 Clawd）；邀请握手 commit → keys → reveal → 验证码 → accept，邀请 90 s 过期；每个好友一条加密会话，id 小的一方拨号，ping 20 s、静默 60 s 断开，重拨退避 5 / 15 / 60 / 300 s；连接数、每 IP 配对次数、每秒消息数都有上限
+  - `friends-store.js`：userData 下的 `lan-friends.json`（0600，tmp + rename 原子写入），存本机身份、好友和屏蔽列表。文件读不了或由更新的版本写入时只读，网络保持关闭，绝不覆盖
+  - `friends-bubble.js`：更新气泡里的邀请（接受 / 以后再说）和挥手气泡；等气泡空闲再显示，从不挤掉更新提示
+  - `friends-service.js`：把上面几个组合成 main 开关的一个服务。决定谁拨号（看不见的好友按添加时的地址）、发送 profile、挥手、派对，并向设置页和右键菜单提供 `snapshot()` / `action()`
+- 界面：`src/settings-tab-friends.js`（Settings → Friends，经 `settings:friends-snapshot` / `settings:friends-changed` / `settings:friends-action`，移除和屏蔽由 main 弹原生确认框）；右键菜单的「好友」子菜单只在有好友在线时出现；`src/settings-doll.js` 按每个好友自己的装扮画小人（衣橱页也用它）
+- 收到挥手时由 `companion-runtime` 的 `playSocial` 播放 `greet`（与测试模式同一个 gate，不花心情、不占冷却）；本机里程碑派对时向在线好友发 `party`，收到的 `party` 每个好友每分钟最多播一次。agent 工作、DND、mini 等照常优先
+- 信任规则：网络来的东西只会变成解析过的 id 和文本。名字经 `cleanName` 清洗，只以文本放进页面；装扮只接受本地目录里存在的 id（`normalizeLook`），未知的忽略；从不变成文件、路径、HTML 或代码。好友只有在对方用新的配对密钥证明持有私钥（第一个封帧打开）之后才写入文件。日志只记消息类型、数量和错误码，不记名字、地址、密钥、验证码或消息内容
+
 ### Click Reactions
 
 - 双击 → 左/右戳反应

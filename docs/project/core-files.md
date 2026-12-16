@@ -48,6 +48,20 @@ This document holds the per-file responsibility table that was previously embedd
 | `src/remote-ssh-profile.js` | Remote SSH profile schema、校验、默认值和持久化规范化 |
 | `src/remote-ssh-ipc.js` | Remote SSH runtime / deploy / monitor orchestration、intent policy、IPC 状态与进度广播 |
 | `src/remote-ssh-quote.js` | Remote SSH 终端命令与跨平台 shell quoting helper |
+| `src/pet-wearables.js` | 衣橱的衣物目录与几何：眼镜、颈部、背部和新帽子都画在「身体坐标」里，附着点由 head 槽的 `followTarget` 推导，以及每件衣物适配的主题文件 |
+| `src/pet-wardrobe.js` | 衣橱纯逻辑：look（每槽一件加身体颜色）、保存的搭配、需要先解锁的衣物 |
+| `src/pet-accessory-gaze.js` | 眼镜跟随视线：在每个 SVG 里找到那对眼睛，按两眼中点相对身体的位移平移 `eyes` 槽 |
+| `src/settings-tab-wardrobe.js` | Settings → Wardrobe：换装、预览、保存搭配、尚未解锁的衣物；所有选择经 `setPetLook`，一次换装一次 commit |
+| `src/settings-doll.js` | 设置页里穿着某套 look 的静止小人，衣橱页和好友页共用 |
+| `src/friends-name.js` | Clawd 在网络上的名字清洗（控制字符、不可见标记、最多 24 码点）；纯函数，prefs 用它而不必加载 `src/friends/` |
+| `src/friends/friends-service.js` | Clawd Amigos 服务：main 懒加载并开关它（串行化 `sync()`、退出时 `dispose()`），决定谁拨号，发送 profile / 挥手 / 派对，向设置页和菜单提供 `snapshot()` / `action()` |
+| `src/friends/friends-discovery.js` | UDP 组播 `239.255.71.77:23395` 寻找附近的 Clawd：公告、回应、95 s 过期，逐个外部接口发送 |
+| `src/friends/friends-link.js` | 23390–23394 上的 WebSocket 服务与客户端：邀请握手与验证码、每个好友一条加密会话、心跳、重拨与各种上限 |
+| `src/friends/friends-channel.js` | 纯加密，无 I/O：X25519 身份、配对码、HKDF 密钥、AES-256-GCM 封帧 |
+| `src/friends/friends-protocol.js` | 端口与组播地址常量、线上公告和消息的解析器（只返回已知字段）、`sanitizeProfile` |
+| `src/friends/friends-store.js` | userData 下的 `lan-friends.json`：本机身份、好友与屏蔽列表；0600 原子写入，读不了或由更新版本写入时只读 |
+| `src/friends/friends-bubble.js` | 更新气泡里的好友邀请（接受 / 以后再说）与挥手气泡，从不挤掉更新提示 |
+| `src/settings-tab-friends.js` | Settings → Friends：开关、名字、附近、邀请与验证码、好友列表、挥手 / 移除 / 屏蔽、按地址连接 |
 | `agents/registry.js` | agent 注册表 |
 | `agents/codex-log-monitor.js` | Codex JSONL fallback 轮询 |
 | `agents/gemini-log-monitor.js` | legacy Gemini session JSON 轮询器；当前 Gemini hook-only 路径不启动 |
