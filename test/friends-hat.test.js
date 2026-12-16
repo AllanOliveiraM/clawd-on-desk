@@ -703,6 +703,26 @@ test("a hat on a visit-home we are not waiting for goes straight back", async ()
   assert.equal(w.sent(A, "hat-back").length, 1);
 });
 
+test("a visit-home before the trip started (still asking, or climbing in) puts no hat on him and counts nothing", async () => {
+  // A friend that answers our ask with visit-home and a hat, with no yes and
+  // no visit: the hat goes straight back, and no snatch, loan or bubble.
+  for (const when of ["asking", "leaving"]) {
+    const w = world({ manual: [B] });
+    const a = w.nodes[A];
+    assert.deepEqual(a.visits.go(B), { ok: true });
+    const visitId = w.sent(A, "visit-ask")[0].visitId;
+    if (when === "leaving") {
+      w.say(B, A, { t: "visit-yes", visitId }); // he climbs into the box: no visit-start yet
+      assert.equal(a.visits.state().away.phase, "leaving");
+    }
+    w.say(B, A, { t: "visit-home", visitId, skits: ["hello", "hatHeist"], hat: "crown" });
+    await w.clock.advance(100);
+    assert.deepEqual(heads(a), [], `${when}: his own hat`);
+    assert.deepEqual([a.taken, a.loans], [[], []], `${when}: no hat moment, no bubble`);
+    assert.equal(w.sent(A, "hat-back").length, 1, `${when}: the hat goes straight back`);
+  }
+});
+
 test("no hats without setHead: the skit plays, nothing changes heads, and a hat sent along goes back", async () => {
   const w = world({ hats: false, hostRandom: KEEPS_IT });
   const home = await wholeVisit(w);

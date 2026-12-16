@@ -1250,7 +1250,9 @@ function createVisits({
     const ours = !!t && t.friendId === friendId && t.visitId === visitId;
     const hat = isHat(message.hat) ? message.hat : null;
     const heist = Array.isArray(message.skits) && message.skits.includes("hatHeist");
-    if (ours && !t.homeHeard) {
+    // Only a visit that started (the box closed over him) can have played a
+    // heist: before that, a hat goes straight back and nothing is counted.
+    if (ours && t.started && !t.homeHeard) {
       t.homeHeard = true;
       if (heist) say(onHatTaken, friendId);
       // Only a hat he snatched in hatHeist comes home on his head; any other
