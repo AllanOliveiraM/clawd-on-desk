@@ -1910,13 +1910,23 @@ function keepHeldDragForRefresh(state, file) {
   return isThemeDragReactionVisual(active, getActiveTheme());
 }
 
+// Clawd Amigos: every registered visual request asks the companion to check a
+// friend's scene, so work or a reaction ends it in the same turn, not at the
+// next tick. A hook assigned right after _companion is created far below
+// (reading _companion from here before that would throw). It is read only
+// once a request was registered, and the projection that registers requests
+// is created below this line, so the hook is never read before it exists.
+let checkCompanionSocial = null;
+
 function sendToRenderer(channel, ...args) {
   if (channel === "pet-hidden-change") companionPets?.sync();
   if (channel === "state-change") {
     companionPets?.scheduleSync();
     const isRoutineRefresh = args.length === 2;
     if (isRoutineRefresh && keepHeldDragForRefresh(args[0], args[1])) return;
-    return requestDisplayedVisual(args[0], args[1], args[2] || {});
+    const request = requestDisplayedVisual(args[0], args[1], args[2] || {});
+    if (request && checkCompanionSocial) checkCompanionSocial();
+    return request;
   }
   return sendRawToRenderer(channel, ...args);
 }
@@ -6957,6 +6967,17 @@ const _companion = require("./companion-runtime").createCompanionRuntime({
     // He moved in when the app first created its folder.
     getFirstSeenAt: () => fs.statSync(app.getPath("userData")).birthtimeMs,
   }),
+});
+// sendToRenderer asks after every visual request. From a microtask: the
+// sender's own call has returned by then, so the companion's own request is
+// already its playing attempt (sent, not committed yet) and its scene plays
+// on, while anyone else's request ends it before the event loop moves on.
+checkCompanionSocial = () => queueMicrotask(() => {
+  try {
+    _companion.checkSocial();
+  } catch (err) {
+    console.warn("Clawd: companion social check failed:", err && err.message);
+  }
 });
 // Alive off mid-sleep / mid-work: drop the dreamy sleep file and the work
 // ladder pick now, not at the next sleep or work episode. The state is

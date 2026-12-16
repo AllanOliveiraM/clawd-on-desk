@@ -1619,20 +1619,40 @@ function createCompanionRuntime(options = {}) {
   }
 
   // ---- friends (Clawd Amigos) ----
-  // A scene asked for from outside: the test-mode gate, no autonomy,
-  // interactions, mischief or idle mode needed, and no mood, memories or
-  // cooldowns spent. onEnd(finished) comes once for every accepted scene:
-  // true only when the last part ended on its own and idle came back.
+  // A scene asked for from outside (a friend's wave, a visit): the test-mode
+  // gate, no autonomy, interactions, mischief or idle mode needed, and no
+  // mood, memories or cooldowns spent. The contract every caller relies on:
+  // - true means accepted, and then onEnd(finished) comes exactly once: true
+  //   only when the last part ended on its own and idle came back. A refused
+  //   scene (false) never gets an onEnd.
+  // - A send refused while the scene starts (the renderer is gone) ends it at
+  //   once: onEnd(false) runs before playSocial returns true.
+  // - A friend's scene is never cut for another one, nor the milestone party
+  //   (the pet's own, rare celebration): playSocial returns false while either
+  //   plays. To replace a friend's scene, call stopSocial() first. Every other
+  //   scene of the companion's own (mischief, beats, petting) is cut.
+  // - While a cut scene's onEnd(false) runs, playSocial returns false: whoever
+  //   cut it is about to take the screen. A caller that wants to retry defers
+  //   it (a timer); the deferred retry is asked like any other.
+  // - Work, a closed test gate or another visual ends it with onEnd(false) at
+  //   the next checkSocial(): main asks right after every visual request, the
+  //   tick in every state as the fallback.
+
+  // The milestone party is the only scene with id "party" (the test menu's
+  // party is a single-key scene), the whole of it, also after it counted.
+  function keepsSocialOut() {
+    const running = scenes.current();
+    return !!running && (running.social === true || running.id === "party");
+  }
 
   function playSocial(parts, options = {}) {
-    if (disposed || !config.enabled || socialEnding) return false;
+    if (disposed || !config.enabled || socialEnding || keepsSocialOut()) return false;
     const scene = buildScene("social", { parts }, (key) => animationFor(key, getTheme()), random);
     if (!scene || debugBlockReason() || !canStartSocial()) return false;
     if (isRoamAnimating()) interruptRoam();
     if (getCurrentState() !== "idle") return false;
+    // Only the companion's own visuals are cut here: none of them has an onEnd.
     debugTakeOver(false);
-    // The cut scene's onEnd just ran and may have turned everything off.
-    if (disposed || !config.enabled) return false;
     scene.social = true;
     scene.onEnd = options && typeof options.onEnd === "function" ? options.onEnd : null;
     scenes.start(scene);
@@ -1644,9 +1664,11 @@ function createCompanionRuntime(options = {}) {
     if (scene && scene.social) stopPlayback(true);
   }
 
-  // Called by the main tick in every state (the companion tick runs only in
-  // idle): work, a closed gate or another visual ends a social scene now,
-  // not when its part runs out.
+  // Work, a closed gate or another visual ends a social scene now, not when
+  // its part runs out. Main calls it from a microtask after every visual
+  // request (the companion's own request is its playing attempt by then, so
+  // it plays on) and from the tick in every state (the companion tick runs
+  // only in idle) for gate changes that send no visual.
   function checkSocial() {
     const scene = disposed ? null : scenes.current();
     if (!scene || !scene.social) return;

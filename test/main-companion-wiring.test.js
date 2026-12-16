@@ -96,10 +96,13 @@ function companionHarness(prefs = {}) {
   const trackingPushes = [];
   let runtimeOptions = null;
   let storeOptions = null;
+  const warnings = [];
   const runtime = {
     // JSON round-trip: objects built inside the vm context have a foreign prototype.
     configure: (config) => configureCalls.push(JSON.parse(JSON.stringify(config))),
     isAnimating: () => false,
+    socialChecks: 0,
+    checkSocial: () => { runtime.socialChecks += 1; },
   };
   const ctx = {
     require: (id) => {
@@ -143,15 +146,18 @@ function companionHarness(prefs = {}) {
     // Mood card push (spec 2026-11-04 §3), defined outside this slice.
     nudgeCompanionMood: (result) => { nudges.push(["nudge"]); return result; },
     sendToHitWin: (...args) => hitSends.push(JSON.parse(JSON.stringify(args))),
-    console: { warn() {} },
+    console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
     process: { platform: process.platform },
     _cursorTrust: { enabled: "xwayland-flag", notePetHover() {} },
     pushCompanionPointerTracking: () => { trackingPushes.push(1); },
+    // Declared next to sendToRenderer, outside this slice.
+    checkCompanionSocial: null,
+    queueMicrotask,
   };
   vm.runInNewContext(`${companionSource}\nthis._companionOut = _companion;\nthis._isPetGesturesEnabled = isPetGesturesEnabled;`, ctx);
   return {
     bridgeSyncs, earnedChecks, ctx, values, subscriptions, configureCalls, hitSends, nudges, runtime, runtimeOptions, storeOptions, trackingPushes,
-    out: ctx._companionOut, isPetGesturesEnabled: ctx._isPetGesturesEnabled,
+    warnings, out: ctx._companionOut, isPetGesturesEnabled: ctx._isPetGesturesEnabled,
   };
 }
 
@@ -630,6 +636,66 @@ it("the companion's sendToRenderer hands the visual request back to the arbiter"
   });
   assert.equal(wrapper("state-change", "idle", "x.svg"), request);
   assert.deepEqual(calls, [["state-change", "idle", "x.svg"], "nudge"]);
+});
+
+// Runs the real sendToRenderer: every visual request it registers asks the
+// companion to check a friend's scene, so work or a reaction ends it in the
+// same turn instead of at the next tick (the tick stays as the fallback).
+it("every registered visual request asks the companion to check a friend's scene", () => {
+  const sendSource = slice("let checkCompanionSocial = null;", "\nfunction sendToHitWin(");
+  const log = [];
+  const ctx = {
+    companionPets: null,
+    // A routine refresh under a held drag pose is dropped before any request.
+    keepHeldDragForRefresh: (state) => state === "held",
+    requestDisplayedVisual: (state, file) => {
+      log.push(`request ${file}`);
+      return file === "invalid.svg" ? null : { visualGeneration: 9 };
+    },
+    sendRawToRenderer: (channel) => log.push(`raw ${channel}`),
+  };
+  const api = vm.runInNewContext(
+    `${sendSource}\n({ sendToRenderer, setCheck: (fn) => { checkCompanionSocial = fn; } })`, ctx,
+  );
+  // Before the companion exists: no check, nothing thrown.
+  assert.equal(api.sendToRenderer("state-change", "idle", "early.svg").visualGeneration, 9);
+  assert.deepEqual(log, ["request early.svg"]);
+
+  api.setCheck(() => log.push("check"));
+  log.length = 0;
+  const request = api.sendToRenderer("state-change", "idle", "beat.svg", { onLogicalSettlement() {} });
+  assert.equal(request.visualGeneration, 9, "the request still goes back to the sender");
+  api.sendToRenderer("state-change", "working", "work.svg");
+  assert.deepEqual(log, ["request beat.svg", "check", "request work.svg", "check"], "after the request is registered");
+
+  log.length = 0;
+  api.sendToRenderer("state-change", "held", "held.svg");
+  api.sendToRenderer("state-change", "idle", "invalid.svg");
+  api.sendToRenderer("pet-hidden-change", true);
+  assert.deepEqual(log, ["request invalid.svg", "raw pet-hidden-change"], "no request registered, no check");
+});
+
+it("the companion's check runs a microtask after the request, and a failure only warns", async () => {
+  const h = companionHarness();
+  assert.equal(typeof h.ctx.checkCompanionSocial, "function", "assigned once the companion exists");
+  h.ctx.checkCompanionSocial();
+  assert.equal(h.runtime.socialChecks, 0, "not inside the sender's own call: its request is its playing attempt by then");
+  await null;
+  assert.equal(h.runtime.socialChecks, 1);
+
+  h.runtime.checkSocial = () => { throw new Error("boom"); };
+  h.ctx.checkCompanionSocial();
+  await null;
+  assert.equal(h.warnings.length, 1);
+  assert.ok(h.warnings[0].includes("boom"), h.warnings[0]);
+
+  // Declared before sendToRenderer (no temporal dead zone there), assigned
+  // only after _companion is created.
+  const declared = source.indexOf("let checkCompanionSocial = null;");
+  assert.ok(declared >= 0 && declared < source.indexOf("function sendToRenderer("));
+  const created = source.indexOf('const _companion = require("./companion-runtime").createCompanionRuntime({');
+  const assigned = source.indexOf("checkCompanionSocial = () =>");
+  assert.ok(created >= 0 && assigned > created, "assigned after _companion exists");
 });
 
 it("roam and the idle-activity gate read the companion's sleep clock", () => {

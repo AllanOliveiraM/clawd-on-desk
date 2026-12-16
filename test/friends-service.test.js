@@ -191,8 +191,11 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
     filePath: path.join(dir, "lan-friends.json"),
     config: { enabled, name, visits: true },
     profile: { name, personality: "playful", mood: "content", look: {}, visits: true },
-    plays: [],
+    plays: [], // scenes the runtime was free to answer (accepted, or refused with playResult false)
     playResult: true,
+    asked: 0, // every playSocial call
+    refused: 0, // refused because a friend's scene still plays
+    scenePlaying: false,
     bubble: fakeUpdateBubble(),
     dnd: false,
     changes: 0,
@@ -205,9 +208,18 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
     getConfig: () => ({ ...h.config }),
     getProfile: () => ({ ...h.profile }),
     playSocial: (parts, opts) => {
-      h.plays.push(parts);
+      h.asked += 1;
       if (h.playError) throw h.playError;
-      if (h.playResult) h.onEnd = opts && opts.onEnd;
+      // Like the runtime: a friend's scene that still plays is never cut.
+      if (h.scenePlaying) {
+        h.refused += 1;
+        return false;
+      }
+      h.plays.push(parts);
+      if (h.playResult) {
+        h.scenePlaying = true;
+        h.onEnd = opts && opts.onEnd;
+      }
       return h.playResult;
     },
     bubble: {
@@ -240,7 +252,8 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
   h.endScene = () => {
     const onEnd = h.onEnd;
     h.onEnd = null;
-    if (onEnd) onEnd(true);
+    h.scenePlaying = false;
+    if (typeof onEnd === "function") onEnd(true);
   };
   h.store = () => h.link.opts.store;
   h.selfId = () => h.store().identity().id;
@@ -431,8 +444,10 @@ test("waves stay calm: one greet per friend per 10 s, never over a scene already
   send(bia.id, "wave");
   assert.equal(h.plays.length, 1);
   for (let i = 0; i < 20; i += 1) send(bia.id, "wave"); // a burst while greet plays
+  assert.equal(h.asked, 1, "Bia's burst never reaches the runtime: one greet per 10 s");
   send(cid.id, "wave");
   send(cid.id, "party");
+  assert.equal(h.refused, 2, "the service asks the runtime, which keeps the playing scene");
   assert.equal(h.plays.length, 1, "the scene playing is never cut");
   h.endScene();
 
@@ -450,9 +465,13 @@ test("waves stay calm: one greet per friend per 10 s, never over a scene already
   assert.equal(h.plays.length, 4, "a party that was skipped is not used up either");
   assert.deepEqual(h.plays[3], [{ key: "party" }]);
 
-  // A scene whose end never comes does not silence friends forever.
-  h.onEnd = null;
+  // No clock of its own: however long the scene plays, the runtime says when
+  // it is over, and the next wave plays then.
   h.clock.advance(60_000);
+  send(bia.id, "wave");
+  assert.equal(h.refused, 3);
+  assert.equal(h.plays.length, 4);
+  h.endScene();
   send(bia.id, "wave");
   assert.equal(h.plays.length, 5);
 });
@@ -1024,7 +1043,7 @@ test("dispose stops everything, says bye, clears every timer and ends in under 5
   await h.service.sync();
   assert.equal(h.link.starts, 1, "a disposed service never starts again");
   h.link.emit("message", { id: bia.id, message: { t: "wave" } });
-  assert.equal(h.plays.length, 1, "late events are ignored");
+  assert.equal(h.asked, 1, "late events are ignored");
 });
 
 test("no name, address or code is ever logged", async (t) => {

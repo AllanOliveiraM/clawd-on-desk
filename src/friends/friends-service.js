@@ -17,7 +17,6 @@ const GREET_GAP_MS = 10_000; // a received wave greets at most this often per fr
 const WAVE_SEND_GAP_MS = 3000; // we wave at a friend at most this often
 const WAVE_BUBBLE_GAP_MS = 30_000;
 const PARTY_GAP_MS = 60_000;
-const SCENE_MAX_MS = 30_000; // a scene whose end never came is over by then
 const RESULT_MS = 10_000;
 const NOTIFY_MS = 250; // at most one change told per 250 ms
 const DISPOSE_MS = 400; // the quit drain gives us 500 ms
@@ -147,7 +146,6 @@ function createFriendsService({
   let portTry = null; // an address without a port: { host, index } into PORTS
   let incoming = null; // an invitation to us, until answered or closed: { inviteId, name, code, handle }
   let waveBubble = null;
-  let scene = null; // the friend scene we started, until its onEnd: { at }
   const profiles = new Map(); // friend id -> { personality, mood, look, visits }
   const asked = new Map(); // friend id -> the "host port" last handed to dial()
   const unseenSince = new Map(); // friend id -> since when the search misses it
@@ -262,25 +260,14 @@ function createFriendsService({
     }
   }
 
-  // A friend's scene never takes over another one that is still playing.
+  // The runtime keeps a friend's scene whole: it refuses while one plays.
   function play(parts) {
-    if (scene && now() - scene.at < SCENE_MAX_MS) return false;
-    const mine = { at: now() };
-    let ended = false;
-    let started = false;
     try {
-      started = playSocial(parts, {
-        onEnd: () => {
-          ended = true;
-          if (scene === mine) scene = null;
-        },
-      }) === true;
+      return playSocial(parts) === true;
     } catch {
       console.warn("Clawd friends: a scene failed to start");
       return false;
     }
-    if (started && !ended) scene = mine;
-    return started;
   }
 
   function profileMessage() {
@@ -563,7 +550,6 @@ function createFriendsService({
     waveBubble = null;
     invite = null;
     portTry = null;
-    scene = null;
     profiles.clear();
     asked.clear();
     unseenSince.clear();

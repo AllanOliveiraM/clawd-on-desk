@@ -18,13 +18,29 @@ mischief.createMischiefBrain = (options) => {
 const { createCompanionRuntime } = require("../src/companion-runtime");
 
 const START = new Date(2026, 11, 16, 15).getTime();
+const DAY = 24 * 60 * 60 * 1000;
 // None of these is a beat (intent) key, so the files list only shows the scene.
 const KEYS = ["wave", "hug", "dance", "bow", "petting", "catch"];
 
-function harness({ personality = "playful", config = {}, keys = KEYS, duration = 2000, mode = "roam", options = {} } = {}) {
+// checkAfterSend: like main, every visual request asks checkSocial from a
+// microtask. settleLater: the renderer commits at the next tick, not in a
+// microtask, so main's check sees the request still in flight.
+function harness({
+  personality = "playful", config = {}, keys = KEYS, duration = 2000, mode = "roam", memories = null,
+  checkAfterSend = false, settleLater = false, options = {},
+} = {}) {
   let t = START;
   let timers = [];
-  const env = { state: "idle", gate: true, block: null, mode, gen: 0, files: [], sends: [], saved: [] };
+  const env = { state: "idle", gate: true, block: null, mode, gen: 0, files: [], sends: [], saved: [], milestones: [] };
+  // A caller's own timer (not the runtime's), run by env.run like the rest.
+  env.later = (fn, ms = 0) => { timers.push({ fn, at: t + ms }); };
+  const checkSoon = () => { if (checkAfterSend) queueMicrotask(() => env.runtime.checkSocial()); };
+  // Another module's visual through main's request path (a click reaction, work).
+  env.request = (file) => {
+    env.gen += 1;
+    env.files.push(file);
+    checkSoon();
+  };
   const companionAnimations = Object.fromEntries(keys.map((key) => [key, { files: [`${key}.svg`], duration }]));
   env.runtime = createCompanionRuntime({
     getTheme: () => ({ states: { idle: ["idle.svg"] }, companionAnimations }),
@@ -41,16 +57,20 @@ function harness({ personality = "playful", config = {}, keys = KEYS, duration =
       env.files.push(file);
       env.sends.push({ file, at: t });
       const generation = env.gen;
-      queueMicrotask(() => options.onLogicalSettlement({ status: "committed", visualGeneration: generation }));
+      const settle = () => options.onLogicalSettlement({ status: "committed", visualGeneration: generation });
+      if (settleLater) env.later(settle);
+      else queueMicrotask(settle);
+      checkSoon();
       return { visualGeneration: generation };
     },
     getIdleMode: () => env.mode,
+    onMilestone: (milestone) => env.milestones.push(milestone),
     random: () => 0.99,
     now: () => t,
     setTimeout: (fn, ms) => { const timer = { fn, at: t + ms }; timers.push(timer); return timer; },
     clearTimeout: (timer) => { timers = timers.filter((other) => other !== timer); },
     store: {
-      load: () => ({ state: null, restSpot: null, memories: null }),
+      load: () => ({ state: null, restSpot: null, memories }),
       schedule: (payload) => env.saved.push(JSON.parse(JSON.stringify(payload))),
       flush() {},
       remove() {},
@@ -72,6 +92,13 @@ function harness({ personality = "playful", config = {}, keys = KEYS, duration =
       if (env.state === "idle") env.runtime.tick(null);
       await null;
       await null;
+    }
+  };
+  // Runs 100 ms at a time until the check holds, a minute at most.
+  env.until = async (check, label) => {
+    for (let waited = 0; !check(); waited += 100) {
+      assert.ok(waited < 60000, `never: ${label}`);
+      await env.run(100);
     }
   };
   // Asks for a scene and records every onEnd call.
@@ -224,6 +251,40 @@ describe("a scene on request", () => {
     assert.deepEqual(env.files, ["wave.svg"]);
   });
 
+  it("an outside visual ends it within the one checkSocial call that sees it", async () => {
+    const env = harness();
+    const scene = env.play(WAVE_HUG);
+    await env.run(500);
+    env.gen += 1;
+    env.runtime.checkSocial();
+    assert.deepEqual(scene.ends, [false]);
+    assert.deepEqual(env.files, ["wave.svg"]);
+  });
+
+  it("checked after every visual request, as main does: its own parts play on, anything else ends it in the same turn", async () => {
+    for (const settleLater of [false, true]) {
+      const env = harness({ checkAfterSend: true, settleLater });
+      const own = env.play([{ key: "wave" }, { key: "hug" }, { key: "bow", once: true }]);
+      await null;
+      await null;
+      assert.deepEqual(own.ends, [], `its first part, settleLater ${settleLater}`);
+      await env.run(10000);
+      assert.deepEqual(env.files, ["wave.svg", "hug.svg", "bow.svg", "idle"], `settleLater ${settleLater}`);
+      assert.deepEqual(own.ends, [true], `settleLater ${settleLater}`);
+
+      for (const label of ["first part", "second part"]) {
+        const cut = env.play(WAVE_HUG);
+        await env.run(label === "first part" ? 500 : 2500);
+        env.request("click.svg");
+        assert.deepEqual(cut.ends, [], `not before the check, ${label}`);
+        await null;
+        assert.deepEqual(cut.ends, [false], `in the same turn, ${label}, settleLater ${settleLater}`);
+        assert.equal(env.files.at(-1), "click.svg", "no idle over it");
+        env.files.length = 0;
+      }
+    }
+  });
+
   it("ends within one background tick once work starts, though only the idle tick reaches the companion", async () => {
     for (const config of [{}, { mischief: true }]) {
       // Long parts: waiting for the part to run out would take 8 s.
@@ -249,18 +310,61 @@ describe("a scene on request", () => {
     assert.deepEqual(scene.ends, [true]);
   });
 
-  it("a second request takes over without idle in between, and the first ends once", async () => {
+  it("a second request while one plays is refused, and the refusal never ends the first", async () => {
+    for (const wait of [0, 500, 2500]) { // in flight, on screen, in its second part
+      const env = harness();
+      const first = env.play(WAVE_HUG);
+      await env.run(wait);
+      const second = env.play([{ key: "dance" }]);
+      assert.equal(second.ok, false, `after ${wait} ms`);
+      assert.deepEqual(first.ends, [], `after ${wait} ms`);
+      await env.run(5000);
+      assert.deepEqual(env.files, ["wave.svg", "hug.svg", "idle"], `after ${wait} ms`);
+      assert.deepEqual(first.ends, [true], `after ${wait} ms`);
+      assert.deepEqual(second.ends, [], `after ${wait} ms`);
+    }
+  });
+
+  it("to replace one, a caller stops it first", async () => {
     const env = harness();
     const first = env.play(WAVE_HUG);
     await env.run(500);
+    env.runtime.stopSocial();
     const second = env.play([{ key: "dance" }]);
     assert.equal(second.ok, true);
     assert.deepEqual(first.ends, [false]);
-    assert.deepEqual(env.files, ["wave.svg", "dance.svg"]);
     await env.run(5000);
-    assert.deepEqual(env.files, ["wave.svg", "dance.svg", "idle"]);
+    assert.deepEqual(env.files, ["wave.svg", "idle", "dance.svg", "idle"]);
     assert.deepEqual(first.ends, [false]);
     assert.deepEqual(second.ends, [true]);
+  });
+
+  it("never cuts the milestone party, before or after it counted; the test menu's party is cut", async () => {
+    const env = harness({
+      keys: [...KEYS, "party"],
+      memories: { metAt: START - 43 * DAY, tasks: 0, pets: 0, throws: 0, gifts: 0, celebrated: {}, last: null },
+    });
+    await env.until(() => env.files.includes("party.svg"), "the party");
+    await env.run(300);
+    assert.deepEqual(env.milestones, []);
+    const early = env.play(WAVE_HUG);
+    assert.equal(early.ok, false, "before it counted");
+    await env.until(() => env.milestones.length > 0, "the party counts");
+    const late = env.play(WAVE_HUG);
+    assert.equal(late.ok, false, "after it counted, while it still plays");
+    assert.deepEqual(env.files, ["party.svg"]);
+    await env.until(() => env.files.at(-1) === "idle", "the party ends");
+    const after = env.play(WAVE_HUG);
+    assert.equal(after.ok, true, "once it is over");
+    assert.deepEqual(env.files, ["party.svg", "idle", "wave.svg"]);
+    assert.deepEqual([...early.ends, ...late.ends], []);
+
+    const menu = harness({ keys: [...KEYS, "party"] });
+    assert.deepEqual(menu.runtime.debugPlay("party"), { ok: true });
+    await menu.run(300);
+    const scene = menu.play(WAVE_HUG);
+    assert.equal(scene.ok, true);
+    assert.deepEqual(menu.files, ["party.svg", "wave.svg"]);
   });
 
   it("takes over petting, and petting takes it over", async () => {
@@ -322,15 +426,18 @@ describe("a scene on request", () => {
     assert.equal(env.runtime.playSocial([{ key: "wave" }]), true, "onEnd is optional");
   });
 
-  it("a cut scene's onEnd that turns Alive off or disposes keeps the new scene from starting", async () => {
+  it("a cut scene's onEnd that turns Alive off or disposes leaves nothing playing", async () => {
     for (const end of [(env) => env.runtime.configure({ enabled: false }), (env) => env.runtime.dispose()]) {
       const env = harness();
-      env.runtime.playSocial([{ key: "wave" }], { onEnd: () => end(env) });
+      const ends = [];
+      env.runtime.playSocial([{ key: "wave" }], { onEnd: (finished) => { ends.push(finished); end(env); } });
       await env.run(500);
+      env.runtime.stopSocial();
       const second = env.play([{ key: "hug" }]);
       assert.equal(second.ok, false);
       await env.run(3000);
-      assert.deepEqual(env.files, ["wave.svg"]);
+      assert.deepEqual(env.files, ["wave.svg", "idle"]);
+      assert.deepEqual(ends, [false]);
       assert.deepEqual(second.ends, []);
     }
   });
@@ -346,11 +453,60 @@ describe("a scene on request", () => {
     let retried = null;
     env.runtime.playSocial([{ key: "wave" }], { onEnd: () => { retried = env.runtime.playSocial([{ key: "dance" }]); } });
     await env.run(500);
-    const second = env.play([{ key: "bow" }]);
+    env.runtime.handleGesture("pet-start");
     assert.equal(retried, false, "the one that cut it takes the screen");
     await env.run(3000);
-    assert.deepEqual(env.files, ["wave.svg", "bow.svg", "idle"]);
-    assert.deepEqual(second.ends, [true]);
+    assert.deepEqual(env.files.slice(0, 2), ["wave.svg", "petting.svg"]);
+    assert.equal(env.files.includes("dance.svg"), false);
+  });
+
+  it("a cut scene's retry deferred to a timer is accepted", async () => {
+    const env = harness();
+    const retry = { now: null, later: null, ends: [] };
+    env.runtime.playSocial([{ key: "wave" }], {
+      onEnd: (finished) => {
+        if (finished) return;
+        retry.now = env.runtime.playSocial([{ key: "dance" }]);
+        env.later(() => {
+          retry.later = env.runtime.playSocial([{ key: "dance" }], { onEnd: (done) => retry.ends.push(done) });
+        });
+      },
+    });
+    await env.run(500);
+    env.runtime.stopSocial();
+    assert.equal(retry.now, false, "not from inside onEnd(false)");
+    await env.run(100);
+    assert.equal(retry.later, true);
+    await env.run(3000);
+    assert.deepEqual(env.files, ["wave.svg", "idle", "dance.svg", "idle"]);
+    assert.deepEqual(retry.ends, [true]);
+  });
+
+  it("a send refused while it starts ends it with onEnd(false) before playSocial returns true", () => {
+    for (const [label, refuse] of [
+      // The projection fails a delivery at once (renderer gone): settled as
+      // failed during the send, which still returns the request.
+      ["failed at once", (options, generation) => {
+        options.onLogicalSettlement({ status: "failed", visualGeneration: generation });
+        return { visualGeneration: generation };
+      }],
+      ["no request", () => null],
+    ]) {
+      const log = [];
+      let generation = 0;
+      const env = harness({
+        options: {
+          sendToRenderer: (_channel, _state, file, options) => {
+            generation += 1;
+            log.push(`send ${file}`);
+            return refuse(options, generation);
+          },
+        },
+      });
+      const ok = env.runtime.playSocial(WAVE_HUG, { onEnd: (finished) => log.push(`onEnd ${finished}`) });
+      log.push(`returned ${ok}`);
+      assert.deepEqual(log, ["send wave.svg", "onEnd false", "returned true"], label);
+    }
   });
 
   it("stops a walk in progress first", async () => {
