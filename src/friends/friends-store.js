@@ -291,9 +291,14 @@ function createFriendsStore(options = {}) {
     return true;
   }
 
+  // True when the file must never be written: unreadable, or from a newer build.
+  function isReadOnly() {
+    return readOnly;
+  }
+
   load();
 
-  return { identity: getIdentity, list, get, add, update, rekey, remove, block, isBlocked, flush };
+  return { identity: getIdentity, list, get, add, update, rekey, remove, block, isBlocked, flush, isReadOnly };
 }
 
 module.exports = { createFriendsStore };

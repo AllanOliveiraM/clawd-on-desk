@@ -297,3 +297,28 @@ test("a failed write is retried on the next flush", (t) => {
   store.flush();
   assert.equal(fs.existsSync(file), true);
 });
+
+test("isReadOnly is true only for a newer or unreadable file", (t) => {
+  assert.equal(createFriendsStore({ filePath: tmpFile(t) }).isReadOnly(), false, "no file yet");
+
+  const junk = tmpFile(t);
+  fs.mkdirSync(path.dirname(junk), { recursive: true });
+  fs.writeFileSync(junk, "{nope");
+  assert.equal(createFriendsStore({ filePath: junk }).isReadOnly(), false, "junk is quarantined, then written anew");
+
+  const newer = tmpFile(t);
+  fs.mkdirSync(path.dirname(newer), { recursive: true });
+  fs.writeFileSync(newer, JSON.stringify({ version: 2 }));
+  assert.equal(createFriendsStore({ filePath: newer }).isReadOnly(), true, "written by a newer build");
+
+  const locked = tmpFile(t);
+  fs.mkdirSync(path.dirname(locked), { recursive: true });
+  fs.writeFileSync(locked, JSON.stringify({ version: 1, identity: createIdentity(), friends: [], blocked: [] }));
+  t.mock.method(console, "warn", () => {});
+  const orig = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (...args) => {
+    if (args[0] === locked) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return orig(...args);
+  });
+  assert.equal(createFriendsStore({ filePath: locked }).isReadOnly(), true, "unreadable");
+});
