@@ -55,7 +55,8 @@ This document holds the per-file responsibility table that was previously embedd
 | `src/settings-doll.js` | 设置页里穿着某套 look 的静止小人，衣橱页和好友页共用 |
 | `src/friends-name.js` | Clawd 在网络上的名字清洗（控制字符、不可见标记、最多 24 码点）；纯函数，prefs 用它而不必加载 `src/friends/` |
 | `src/friends/friends-service.js` | Clawd Amigos 服务：main 懒加载并开关它（串行化 `sync()`、退出时 `dispose()`），决定谁拨号，发送 profile / 挥手 / 派对，向设置页和菜单提供 `snapshot()` / `action()` |
-| `src/friends/friends-discovery.js` | UDP 组播 `239.255.71.77:23395` 寻找附近的 Clawd：公告、回应、95 s 过期，逐个外部接口发送 |
+| `src/friends/friends-discovery.js` | UDP 组播 `239.255.71.77:23395` 寻找附近的 Clawd：公告、回应、95 s 过期，逐个外部接口发送；只接受来自本机非虚拟接口子网、端口在 23390–23394 的公告 |
+| `src/friends/friends-interfaces.js` | 哪些 IPv4 接口算本机的网络（排除内部、Docker / 虚拟网桥）：服务列出可输入的地址，搜索据此判断公告来源子网；纯函数 |
 | `src/friends/friends-link.js` | 23390–23394 上的 WebSocket 服务与客户端：邀请握手与验证码、每个好友一条加密会话、心跳、重拨与各种上限 |
 | `src/friends/friends-channel.js` | 纯加密，无 I/O：X25519 身份、配对码、HKDF 密钥、AES-256-GCM 封帧 |
 | `src/friends/friends-protocol.js` | 端口与组播地址常量、线上公告和消息的解析器（只返回已知字段）、`sanitizeProfile` |

@@ -11,8 +11,10 @@ const ME = { id: "aaaaaaaaaaaaaaaa", name: "Me", port: 23390 };
 const P1 = "1111111111111111";
 const P2 = "2222222222222222";
 
-const ETH = { address: "192.168.1.5", family: "IPv4", internal: false };
-const TAIL = { address: "100.64.0.9", family: "IPv4", internal: false };
+// Netmasks as os.networkInterfaces() gives them; Tailscale hands out a /32.
+const ETH = { address: "192.168.1.5", netmask: "255.255.255.0", family: "IPv4", internal: false };
+const TAIL = { address: "100.64.0.9", netmask: "255.255.255.255", family: "IPv4", internal: false };
+const WLAN = { address: "10.0.0.5", netmask: "255.255.255.0", family: "IPv4", internal: false };
 
 function makeClock() {
   let t = 0;
@@ -76,7 +78,7 @@ class FakeSocket extends EventEmitter {
 
 function makeEnv({ ifaces = { eth0: [ETH] }, random = () => 0.5, self = ME } = {}) {
   const clock = makeClock();
-  const env = { bindError: null, badMembership: new Set(), sockets: [], ifaces, changes: 0, self };
+  const env = { bindError: null, badMembership: new Set(), sockets: [], ifaces, changes: 0, self, reads: 0 };
   const dgram = {
     createSocket(opts) {
       env.lastOpts = opts;
@@ -90,7 +92,10 @@ function makeEnv({ ifaces = { eth0: [ETH] }, random = () => 0.5, self = ME } = {
     getSelf: () => env.self,
     onChange: () => { env.changes++; },
     dgram,
-    networkInterfaces: () => env.ifaces,
+    networkInterfaces: () => {
+      env.reads += 1;
+      return env.ifaces;
+    },
     timers: clock.timers,
     now: clock.now,
     random,
@@ -245,10 +250,10 @@ test("a peer expires 95 s after its last announcement; a bye removes it at once"
 });
 
 test("same id from two addresses is one peer, first address kept while it keeps arriving", async () => {
-  const env = await started();
+  const env = await started({ ifaces: { eth0: [ETH], wlan0: [WLAN] } });
   env.hear({ id: P1, name: "Pip", port: 23391 }, "192.168.1.20");
   env.clock.advance(1000);
-  env.hear({ id: P1, name: "Pip", port: 23391 }, "100.64.0.20");
+  env.hear({ id: P1, name: "Pip", port: 23391 }, "10.0.0.20");
   assert.equal(env.discovery.peers().length, 1);
   assert.equal(env.discovery.peers()[0].address, "192.168.1.20");
   assert.equal(env.changes, 1);
@@ -256,15 +261,78 @@ test("same id from two addresses is one peer, first address kept while it keeps 
   env.clock.advance(60000);
   env.hear({ id: P1, name: "Pip", port: 23391 }, "192.168.1.20");
   env.clock.advance(60000);
-  env.hear({ id: P1, name: "Pip", port: 23391 }, "100.64.0.20");
+  env.hear({ id: P1, name: "Pip", port: 23391 }, "10.0.0.20");
   assert.equal(env.discovery.peers()[0].address, "192.168.1.20");
   // first address silent for 95 s: switch to the newest
   env.clock.advance(30000);
-  env.hear({ id: P1, name: "Pip", port: 23391 }, "100.64.0.20");
+  env.hear({ id: P1, name: "Pip", port: 23391 }, "10.0.0.20");
   env.clock.advance(66000);
-  env.hear({ id: P1, name: "Pip", port: 23391 }, "100.64.0.20");
+  env.hear({ id: P1, name: "Pip", port: 23391 }, "10.0.0.20");
   assert.equal(env.discovery.peers().length, 1);
-  assert.equal(env.discovery.peers()[0].address, "100.64.0.20");
+  assert.equal(env.discovery.peers()[0].address, "10.0.0.20");
+});
+
+test("an announcement counts only from one of this machine's own networks, on a Clawd port", async () => {
+  const env = await started({
+    ifaces: {
+      lo: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", internal: true }],
+      eth0: [ETH],
+      tailscale0: [TAIL],
+      docker0: [{ address: "172.17.0.1", netmask: "255.255.0.0", family: "IPv4", internal: false }],
+      "br-1a2b": [{ address: "172.18.0.1", netmask: "255.255.0.0", family: "IPv4", internal: false }],
+      weird: [{ address: "172.17.5.5", netmask: "255.255.0.0", family: "IPv4", internal: false }],
+    },
+  });
+  env.clock.advance(3000); // let the start-up announcements pass
+  const sends = env.sends().length;
+  const id = (n) => n.toString(16).padStart(16, "0");
+  const ignored = [
+    ["192.168.2.20", 23390], // another network
+    ["10.1.2.3", 23390],
+    ["100.64.0.20", 23390], // beyond Tailscale's /32
+    ["127.0.0.1", 23390], // loopback is not a network
+    ["172.17.0.2", 23390], // Docker's bridge
+    ["172.18.0.2", 23390], // another virtual bridge
+    ["192.168.1.21", 8080], // a port no Clawd listens on
+    ["192.168.1.21", 23395],
+    ["192.168.1.21", 23389],
+    ["not an address", 23390],
+  ];
+  ignored.forEach(([address, port], i) => env.hear({ id: id(i + 1), name: "Spoof", port }, address));
+  assert.deepEqual(env.discovery.peers(), [], "never listed, so never dialed");
+  assert.equal(env.changes, 0);
+  assert.equal(env.sends().length, sends, "and never answered");
+
+  for (const [i, port] of [23390, 23391, 23392, 23393, 23394].entries()) {
+    env.hear({ id: id(100 + i), name: "Pip", port }, `192.168.1.${30 + i}`);
+  }
+  env.hear({ id: id(200), name: "Tai", port: 23390 }, TAIL.address); // this machine, over Tailscale
+  assert.equal(env.discovery.peers().length, 6);
+
+  // A bye from elsewhere does not take a neighbor away; one from its network does.
+  env.hear({ id: id(100), bye: true }, "192.168.9.9");
+  assert.equal(env.discovery.peers().length, 6);
+  env.hear({ id: id(100), bye: true }, "192.168.1.30");
+  assert.equal(env.discovery.peers().length, 5);
+});
+
+test("the networks are read at most once every 30 s, not on every packet", async () => {
+  const env = await started();
+  env.clock.advance(3000);
+  env.hear({ id: P1, name: "Pip", port: 23391 });
+  const reads = env.reads;
+  for (let i = 0; i < 50; i += 1) env.hear({ id: P1, name: "Pip", port: 23391 });
+  assert.equal(env.reads, reads, "50 packets, no read");
+  // A network that just came up counts from the next read.
+  env.ifaces = { eth0: [ETH], wlan0: [WLAN] };
+  env.hear({ id: P2, name: "Zed", port: 23392 }, "10.0.0.20");
+  assert.equal(env.discovery.peers().some((p) => p.id === P2), false);
+  env.clock.advance(29_999);
+  env.hear({ id: P2, name: "Zed", port: 23392 }, "10.0.0.20");
+  assert.equal(env.discovery.peers().some((p) => p.id === P2), false);
+  env.clock.advance(1);
+  env.hear({ id: P2, name: "Zed", port: 23392 }, "10.0.0.20");
+  assert.equal(env.discovery.peers().some((p) => p.id === P2), true);
 });
 
 test("sends on every external IPv4 interface, setting it before each send", async () => {

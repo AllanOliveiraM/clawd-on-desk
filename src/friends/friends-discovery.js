@@ -3,7 +3,8 @@
 // Finding the other Clawds on the local network: UDP multicast announcements.
 // All I/O is injected so the module can be tested with fakes.
 
-const { MULTICAST, buildAnnouncement, parseAnnouncement } = require("./friends-protocol");
+const { MULTICAST, PORTS, buildAnnouncement, parseAnnouncement } = require("./friends-protocol");
+const { localSubnets, inSubnets } = require("./friends-interfaces");
 
 const START_DELAYS = [0, 1000, 2000]; // announcements at 0, 1 s and 3 s
 const PERIOD_MS = 30000;
@@ -12,6 +13,7 @@ const PEER_TTL_MS = 95000;
 const SWEEP_MS = 5000;
 const REPLY_GAP_MS = 2000;
 const MAX_PEERS = 64;
+const NETWORKS_MS = 30000; // incoming packets read this machine's networks at most this often
 
 function createDiscovery({
   getSelf,
@@ -31,6 +33,8 @@ function createDiscovery({
   let queue = [];
   let pumping = false;
   const joined = new Set();
+  let networks = null; // the subnets announcements may come from, read at networksAt
+  let networksAt = -Infinity;
   const peers = new Map(); // id -> { id, name, address, port, lastSeen, addrSeen }
 
   function notify() {
@@ -47,6 +51,17 @@ function createDiscovery({
       }
     }
     return out;
+  }
+
+  function ourNetworks() {
+    const t = now();
+    if (networks === null || t - networksAt >= NETWORKS_MS || t < networksAt) {
+      let all = {};
+      try { all = networkInterfaces() || {}; } catch {}
+      networks = localSubnets(all);
+      networksAt = t;
+    }
+    return networks;
   }
 
   function joinNew(addresses) {
@@ -132,6 +147,10 @@ function createDiscovery({
     try { self = getSelf(); } catch { return; }
     if (info.id === self.id) return;
     const address = rinfo && rinfo.address;
+    // Only a Clawd on one of this machine's own networks, at a port a Clawd
+    // listens on: anything else could make us dial any host and port.
+    if (!info.bye && !PORTS.includes(info.port)) return;
+    if (!inSubnets(address, ourNetworks())) return;
     const t = now();
     const peer = peers.get(info.id);
 
@@ -220,6 +239,7 @@ function createDiscovery({
     teardownTimers();
     peers.clear();
     joined.clear();
+    networks = null;
     if (!socket) return Promise.resolve();
     return new Promise((resolve) => {
       if (wasRunning) {

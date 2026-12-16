@@ -9,6 +9,7 @@
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
 const { showInviteBubble, showWaveBubble } = require("./friends-bubble");
+const { reachableIPv4 } = require("./friends-interfaces");
 
 const PROFILE_QUIET_MS = 2000;
 const CHECK_MS = 15_000;
@@ -25,9 +26,6 @@ const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block"]);
-// Interfaces nobody else can reach us on. Loopback only by its exact Unix
-// names: a "lo" prefix would also drop Windows "Local Area Connection".
-const VIRTUAL_IF_RE = /^(docker|br-|veth|virbr)|^lo\d*$/i;
 const LAN_IF_RE = /^(en|eth|wl|wi-?fi|ethernet)/i;
 const TAILSCALE_IF_RE = /^tailscale/i;
 
@@ -70,18 +68,13 @@ function isTailscaleAddress(address) {
 
 // This machine's IPv4 addresses another person could type: Wi-Fi and
 // Ethernet first, then Tailscale, then the rest; Docker and other virtual
-// bridges left out.
+// bridges left out (friends-interfaces.js decides which ones count).
 function listAddresses(interfaces) {
   const found = [];
-  for (const [name, list] of Object.entries(interfaces || {})) {
-    if (VIRTUAL_IF_RE.test(name)) continue;
-    for (const item of list || []) {
-      if (!item || item.internal || !(item.family === "IPv4" || item.family === 4) || !item.address) continue;
-      if (item.address.startsWith("172.17.")) continue; // Docker's default bridge
-      if (found.some((f) => f.address === item.address)) continue;
-      const rank = LAN_IF_RE.test(name) ? 0 : TAILSCALE_IF_RE.test(name) || isTailscaleAddress(item.address) ? 1 : 2;
-      found.push({ address: item.address, rank, order: found.length });
-    }
+  for (const { name, address } of reachableIPv4(interfaces)) {
+    if (found.some((f) => f.address === address)) continue;
+    const rank = LAN_IF_RE.test(name) ? 0 : TAILSCALE_IF_RE.test(name) || isTailscaleAddress(address) ? 1 : 2;
+    found.push({ address, rank, order: found.length });
   }
   return found.sort((a, b) => a.rank - b.rank || a.order - b.order).map((f) => f.address);
 }
