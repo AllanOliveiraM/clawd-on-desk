@@ -83,13 +83,16 @@ describe("built-in accessory capability contracts", () => {
     const files = collectRequiredAssetFiles(raw);
 
     assert.strictEqual(usages.length, 138);
-    assert.strictEqual(files.length, 135);
+    assert.strictEqual(files.length, 136);
     assert.deepStrictEqual(
       new Set(files),
       new Set(fs.readdirSync(path.join(ROOT, "assets", "svg")).filter((file) => file.endsWith(".svg"))),
       "every SVG exposed by the animation picker must have an audited attachment policy"
     );
     assert.ok(files.includes("clawd-outlaw-bender.svg"));
+    // The friends' ball game draws its ball from here too: never worn on.
+    assert.ok(files.includes("clawd-friends-ball.svg"));
+    assert.ok(!usages.some((usage) => usage.file === "clawd-friends-ball.svg"), "no state shows it");
     assert.ok(files.includes("clawd-working-typing-boss.svg"));
     assert.ok(!usages.some((usage) => usage.file === "clawd-working-typing-boss.svg"));
     assert.ok(!usages.some((usage) => usage.source === "rendering.objectChannelFiles"));

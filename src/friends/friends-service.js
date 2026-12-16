@@ -4,17 +4,21 @@
 // search on the LAN and the private line together. It decides who dials whom,
 // sends our profile, waves and parties, and asks about invitations in the
 // bubble next to the pet. With `visits` it also runs the visits of each
-// session (src/friends/friends-visit.js): they start with the line and end,
-// telling the friend, before it closes. It counts the moments friends share
-// (src/friends/friends-friendship.js), says when a friendship grew, and every
-// 10 minutes may send our Clawd to a friend on his own. Nothing here logs a
-// name, address, key, code or message body: only message types, counts and
-// error codes.
+// session (src/friends/friends-visit.js), and with `ball` its ball games
+// (src/friends/friends-ball.js): they start with the line and end, telling
+// the friend, before it closes. One thing at a time: no rally during a
+// visit or an open invitation, no visit during a rally, and a visit asked
+// for midway ends the rally with no score. It counts the moments friends
+// share (src/friends/friends-friendship.js), says when a friendship grew,
+// and every 10 minutes may send our Clawd to a friend on his own. Nothing
+// here logs a name, address, key, code or message body: only message types,
+// counts and error codes.
 
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
 const {
   showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble, showHatBubble,
+  showRallyBubble, showBallRefusedBubble,
 } = require("./friends-bubble");
 const { POINTS, levelOf, addMoment, shouldVisit } = require("./friends-friendship");
 const { LAN_IF_RE, reachableIPv4 } = require("./friends-interfaces");
@@ -39,7 +43,7 @@ const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const OPS = new Set([
   "invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block", "unblock",
-  "visit", "recall", "send-home",
+  "visit", "recall", "send-home", "ball",
 ]);
 const TAILSCALE_IF_RE = /^tailscale/i;
 
@@ -130,6 +134,15 @@ function warn(message, error) {
 //   onHatTaken(friendId), optional: a hat changed heads with this friend.
 // getConfig() -> { enabled, name, visits, spontaneous }: visits is "Accept
 //   visits", spontaneous "Visit friends on his own"; both on for the draw.
+// ball (optional): what a ball game needs from main.js:
+//   pet: { playSocial, stopSocial, setSocial, duration(key) }, the companion
+//     runtime; openBall() -> the ball window (src/friends/ball-window.js),
+//     made on first use; canPlay() -> boolean, the pet may play (no work,
+//     not mini, not hidden, the clawd theme); getHostBounds() -> the pet's
+//     body on screen; getWorkArea(); outerSide() -> "left" | "right";
+//     personality() -> ours.
+// onRallyEnd({ friendId, n, winner }): a rally ended with a score (winner
+//   "me" or "friend"), once.
 function createFriendsService({
   filePath,
   getConfig,
@@ -138,6 +151,8 @@ function createFriendsService({
   bubble = null, // { updateBubble, t, getLang, getDoNotDisturb }
   onChange,
   visits: visitHooks = null,
+  ball: ballHooks = null,
+  onRallyEnd = null,
   deps = {},
 } = {}) {
   const {
@@ -145,6 +160,7 @@ function createFriendsService({
     createLink = require("./friends-link").createFriendsLink,
     createDiscovery = require("./friends-discovery").createDiscovery,
     createVisits = null, // src/friends/friends-visit.js, loaded with the first session
+    createRally = null, // src/friends/friends-ball.js, likewise
     timers = { setTimeout, clearTimeout },
     now = Date.now,
     random = Math.random,
@@ -190,6 +206,8 @@ function createFriendsService({
   let hatBubble = null;
   let visits = null; // this session's visits, while the line is up and main gave us visitHooks
   let guest = null; // { friendId, window }: the window the last visit here opened
+  let rally = null; // this session's ball games, while the line is up and main gave us ballHooks
+  let ballBubble = null;
   let closing = false; // dispose() ends the visits: nobody is told of that change
   const profiles = new Map(); // friend id -> { personality, mood, look, visits }
   const asked = new Map(); // friend id -> the "host port" last handed to dial()
@@ -521,7 +539,12 @@ function createFriendsService({
     if (message.t === "profile") onProfile(id, message);
     else if (message.t === "wave") onWave(id);
     else if (message.t === "party") onParty(id);
-    else if ((message.t.startsWith("visit-") || message.t === "hat-back") && visits) visitsDo((v) => v.receive(id, { ...message }));
+    else if ((message.t.startsWith("visit-") || message.t === "hat-back") && visits) {
+      // A visit asked for ends a rally under way, with no score: then it is
+      // answered like any other.
+      if (message.t === "visit-ask" && rallyActive()) rallyDo((r) => r.cancel());
+      visitsDo((v) => v.receive(id, { ...message }));
+    } else if ((message.t === "ball" || message.t === "ball-end") && rally) rallyDo((r) => r.receive(id, { ...message }));
     dispatch(id, message);
   }
 
@@ -585,8 +608,8 @@ function createFriendsService({
         getFriend: visitFriend,
         pet: hooks.pet,
         openGuest,
-        canHost: () => hooks.canHost(visitState().guest !== null),
-        canTravel: (mode) => hooks.canTravel(mode) === true,
+        canHost: () => !rallyActive() && hooks.canHost(visitState().guest !== null),
+        canTravel: (mode) => !rallyActive() && hooks.canTravel(mode) === true,
         timers,
         now,
         random,
@@ -647,7 +670,7 @@ function createFriendsService({
 
   // Nothing under way either way, and the pet can leave now.
   function canVisit() {
-    if (!up() || !visits) return false;
+    if (!up() || !visits || rallyActive()) return false;
     const state = visitState();
     if (state.away || state.guest) return false;
     try {
@@ -764,6 +787,130 @@ function createFriendsService({
     return visitsDo((v) => v.withdrawThrow(flight)) === true;
   }
 
+  // ── the ball game ──
+
+  function rallyDo(fn) {
+    try {
+      return fn(rally);
+    } catch {
+      console.warn("Clawd friends: a ball game failed");
+      return undefined;
+    }
+  }
+
+  function rallyActive() {
+    return !!rally && rallyDo((r) => r.active()) === true;
+  }
+
+  function visitUnderWay() {
+    const state = visitState();
+    return !!(state.away || state.guest);
+  }
+
+  const inviteOpen = () => !!(incoming || inviting || invite);
+
+  function ballCan(name) {
+    try {
+      return ballHooks[name]() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function ballValue(name) {
+    try {
+      return ballHooks[name]();
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The ball window is made by main the first time a rally needs it.
+  function ballWindow() {
+    const window = ballValue("openBall");
+    return window && typeof window === "object" ? window : null;
+  }
+
+  function startRally() {
+    if (!ballHooks || rally) return;
+    const hooks = ballHooks;
+    const lazy = (what) => (...args) => {
+      const window = ballWindow();
+      return window && typeof window[what] === "function" ? window[what](...args) : undefined;
+    };
+    try {
+      const create = createRally || require("./friends-ball").createRally;
+      rally = create({
+        send: (id, message) => send(id, message),
+        pet: hooks.pet,
+        ball: { show: lazy("show"), move: lazy("move"), hide: lazy("hide"), close: lazy("close"), size: lazy("size") },
+        getHostBounds: () => ballValue("getHostBounds"),
+        getWorkArea: () => ballValue("getWorkArea"),
+        outerSide: () => ballValue("outerSide"),
+        personality: () => ballValue("personality"),
+        canPlay: () => ballCan("canPlay"),
+        // A new rally also waits for a visit and an invitation to be over.
+        canStart: () => ballCan("canPlay") && !visitUnderWay() && !inviteOpen(),
+        timers,
+        now,
+        random,
+        onEnd: (result) => rallyEnded(result),
+        onRefused: (id) => noteBallRefused(id),
+        onChange: () => changed(),
+      });
+    } catch {
+      rally = null;
+      console.warn("Clawd friends: the ball game could not start");
+    }
+  }
+
+  // Before the line closes: the friend hears the rally is off.
+  function endRally() {
+    if (!rally) return;
+    rallyDo((r) => r.dispose());
+    rally = null;
+  }
+
+  function friendName(id) {
+    const friend = store && isId(id) ? store.get(id) : null;
+    return friend ? friend.name : "Clawd";
+  }
+
+  // The score and the pair's record in the bubble; then whoever counts it
+  // (friendship points and the saved record come in task C5).
+  function rallyEnded({ friendId, n, winner, record, newRecord }) {
+    if (up() && !closing && bubble && bubble.updateBubble && !quiet()) {
+      const handle = showRallyBubble(friendName(friendId), { n, winner, record, newRecord }, {
+        updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
+      });
+      if (handle) ballBubble = handle;
+    }
+    if (typeof onRallyEnd !== "function") return;
+    try {
+      onRallyEnd({ friendId, n, winner });
+    } catch {
+      console.warn("Clawd friends: the rally end handler failed");
+    }
+  }
+
+  function noteBallRefused(id) {
+    if (!up() || closing || !bubble || !bubble.updateBubble || quiet()) return;
+    const handle = showBallRefusedBubble(friendName(id), { updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers });
+    if (handle) ballBubble = handle;
+  }
+
+  function rallySnapshot() {
+    const state = up() && rally ? rallyDo((r) => r.state()) : null;
+    if (!state || typeof state !== "object") return null;
+    return { friend: friendName(state.friendId), n: state.n };
+  }
+
+  // Nothing under way, no invitation open, and the pet can play now.
+  function canPlayBall() {
+    if (!up() || !rally || rallyActive() || visitUnderWay() || inviteOpen()) return false;
+    return ballCan("canPlay");
+  }
+
   // ── invitations ──
 
   function closeIncoming() {
@@ -850,6 +997,7 @@ function createFriendsService({
       case "offline":
         asked.delete(payload.id);
         if (visits) visitsDo((v) => v.friendOffline(payload.id));
+        if (rally) rallyDo((r) => r.friendOffline(payload.id));
         redialSoon();
         changed();
         return;
@@ -920,6 +1068,8 @@ function createFriendsService({
     spontaneousAsk = null;
     if (hatBubble) hatBubble.close();
     hatBubble = null;
+    if (ballBubble) ballBubble.close();
+    ballBubble = null;
     inviting = null;
     invite = null;
     invitedName = null;
@@ -960,6 +1110,7 @@ function createFriendsService({
     running = true;
     error = null;
     startVisits();
+    startRally();
     try {
       await discovery.start();
     } catch (err) {
@@ -977,6 +1128,7 @@ function createFriendsService({
   // once so a socket that hangs in one never keeps the other up.
   function stop() {
     endVisits(); // while the line is still up
+    endRally();
     const wasOn = running || error !== null;
     running = false;
     port = null;
@@ -1014,6 +1166,7 @@ function createFriendsService({
     if (disposePromise) return disposePromise;
     closing = true;
     endVisits(); // before anything closes: the friend hears it before bye
+    endRally();
     disposed = true;
     wish += 1; // queued calls do nothing now
     disposePromise = within(stop(), DISPOSE_MS);
@@ -1058,6 +1211,7 @@ function createFriendsService({
       incoming: incoming ? { inviteId: incoming.inviteId, name: incoming.name, code: incoming.code } : null,
       error,
       visit: store ? visitSnapshot() : { away: null, guest: null, underWay: false },
+      rally: store ? rallySnapshot() : null,
     };
   }
 
@@ -1113,6 +1267,7 @@ function createFriendsService({
       case "visit": {
         if (!visits) return fail("off");
         if (!isId(id)) return fail("unknown");
+        if (rallyActive()) return fail("playing");
         const result = visitsDo((v) => v.go(id));
         if (result && result.ok === true) {
           spontaneousAsk = null; // asked for: if it comes to nothing, the bubble says so
@@ -1127,9 +1282,21 @@ function createFriendsService({
       case "send-home":
         if (visits) visitsDo((v) => v.sendGuestHome());
         return OK;
+      case "ball": {
+        if (!rally) return fail("off");
+        if (!isId(id) || !store.get(id)) return fail("unknown");
+        if (!onlineIds().has(id)) return fail("offline");
+        if (rallyActive()) return fail("playing");
+        if (visitUnderWay()) return fail("busy");
+        if (inviteOpen()) return fail("inviting");
+        const result = rallyDo((r) => r.serve(id));
+        if (result && result.ok === true) return OK;
+        return fail(result && typeof result.reason === "string" ? result.reason : "cannot");
+      }
       case "remove": {
         if (!isId(id)) return fail("unknown");
         if (visits) visitsDo((v) => v.friendOffline(id)); // no visit with someone who is no friend
+        if (rally) rallyDo((r) => r.friendOffline(id));
         const removed = link.removeFriend(id);
         forget(id);
         changed();
@@ -1142,6 +1309,7 @@ function createFriendsService({
         const friend = isId(id) ? store.get(id) : null;
         if (!friend) return fail("unknown");
         if (visits) visitsDo((v) => v.friendOffline(id));
+        if (rally) rallyDo((r) => r.friendOffline(id));
         link.removeFriend(id); // it first stops being a friend
         forget(id);
         const blocked = store.block(id, friend.name);
@@ -1255,7 +1423,7 @@ function createFriendsService({
   }
 
   return {
-    sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume,
+    sync, snapshot, action, canVisit, canPlayBall, noteWaveFailed, noteProfileChanged, noteParty, noteResume,
     noteMoment, noteBallRecord, noteThrow, wallHit, throwEnd, noteHatChanged, on, send, dispose,
   };
 }

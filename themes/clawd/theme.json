@@ -1759,6 +1759,7 @@
         "clawd-static-base.svg": {
           "staticFrame": { "cx": 7.5, "baseY": 6.5, "width": 16 }
         },
+        "clawd-friends-ball.svg": { "visibility": "hidden" },
         "clawd-working-ultrathink.svg": {
           "staticFrame": { "cx": 7.5, "baseY": 6.5, "width": 16 },
           "followTarget": {
@@ -3263,6 +3264,7 @@
         "clawd-static-base.svg": {
           "staticFrame": { "cx": 14, "baseY": 13, "width": 5 }
         },
+        "clawd-friends-ball.svg": { "visibility": "hidden" },
         "clawd-working-ultrathink.svg": {
           "staticFrame": { "cx": 14, "baseY": 13, "width": 5 },
           "followTarget": {
@@ -3543,6 +3545,12 @@
       "x": 0,
       "y": 0,
       "width": 15,
+      "height": 16
+    },
+    "clawd-friends-ball.svg": {
+      "x": 0,
+      "y": 0,
+      "width": 16,
       "height": 16
     },
     "clawd-outlaw-bender.svg": {

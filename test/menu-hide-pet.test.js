@@ -166,7 +166,7 @@ describe("context menu friends submenu", () => {
     const { submenu } = template[index];
     assert.deepStrictEqual(submenu.map((item) => item.label || item.type), ["Bia", "Caio && Cia", "separator", "Open Friends…"]);
     for (const item of submenu.slice(0, 2)) {
-      assert.deepStrictEqual(item.submenu.map((entry) => entry.label), ["Wave", "Visit"]);
+      assert.deepStrictEqual(item.submenu.map((entry) => entry.label), ["Wave", "Visit", "Play ball"]);
     }
     submenu[1].submenu[0].click();
     assert.deepStrictEqual(friends.actions, [{ op: "wave", id: "b".repeat(16) }]);
@@ -273,6 +273,54 @@ describe("context menu friends submenu", () => {
     assert.deepStrictEqual(friends.actions, [], "the open menu keeps the pet from being free");
     closeMenu();
     assert.deepStrictEqual(friends.actions, [{ op: "visit", id: BIA }]);
+  });
+
+  // The ball game: Play ball beside Visit, asked once as the menu opens.
+  const ballOf = (submenu, name) => submenu.find((item) => item.label === name).submenu.find((entry) => entry.label === "Play ball");
+  const ballService = (snapshot, canPlayBall = true) => {
+    const s = visitService(snapshot);
+    s.canPlayBallCalls = 0;
+    s.canPlayBall = () => {
+      s.canPlayBallCalls += 1;
+      return canPlayBall;
+    };
+    return s;
+  };
+
+  it("plays ball with an online friend while the pet can play and nothing else is on", async () => {
+    // Visits or not: a ball game is no visit.
+    const friends = [friend(BIA, "Bia", true, false), friend("c".repeat(16), "Zé", false, true)];
+    const free = ballService(snapshotWith(friends));
+    const submenu = friendsOf(build(free).template);
+    assert.equal(ballOf(submenu, "Bia").enabled, true);
+    assert.equal(free.canPlayBallCalls, 1, "asked once, as the menu is built");
+    ballOf(submenu, "Bia").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(free.actions, [{ op: "ball", id: BIA }]);
+    assert.equal(ballOf(friendsOf(build(ballService(snapshotWith(friends), false)).template), "Bia").enabled, false,
+      "mini, hidden, work, a visit, a rally or an invitation on");
+    assert.equal(ballOf(friendsOf(build(visitService(snapshotWith(friends))).template), "Bia").enabled, false,
+      "an older service without canPlayBall: never offered");
+    const broken = ballService(snapshotWith(friends));
+    broken.canPlayBall = () => { throw new Error("boom"); };
+    assert.equal(ballOf(friendsOf(build(broken).template), "Bia").enabled, false, "a failing check keeps the menu");
+  });
+
+  it("a Play ball clicked while the menu is still open serves once it has closed", () => {
+    const electron = fakeElectron();
+    let closeMenu = null;
+    electron.Menu.buildFromTemplate = (template) => ({ template, popup: (opts) => { closeMenu = opts.callback; } });
+    const friends = ballService(snapshotWith([friend(BIA, "Bia", true, true)]));
+    const ctx = buildBaseCtx({
+      friends,
+      contextMenuOwner: { isDestroyed: () => false, setBounds() {}, show() {}, focus() {}, hide() {}, isFocused: () => true },
+      win: { isDestroyed: () => false, showInactive() {}, setAlwaysOnTop() {} },
+    });
+    loadMenuWithElectron(electron, { keepOutOfTaskbar: () => {} }, "linux")(ctx).showPetContextMenu();
+    ballOf(friendsOf(ctx.contextMenu.template), "Bia").click();
+    assert.deepStrictEqual(friends.actions, [], "the open menu keeps the pet from being free");
+    closeMenu();
+    assert.deepStrictEqual(friends.actions, [{ op: "ball", id: BIA }]);
   });
 
   it("calls him back while he is away, and sends a guest home by name", async () => {

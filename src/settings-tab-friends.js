@@ -1,9 +1,9 @@
 "use strict";
 
 // Settings → Friends (Clawd Amigos): turn the network on, name your Clawd,
-// answer and send invitations, wave at friends and visit them, see how good
-// friends they are, let your Clawd visit them on his own, call him back or
-// send a guest home. What the network knows comes
+// answer and send invitations, wave at friends, visit them and play ball
+// with them, see how good friends they are, let your Clawd visit them on his
+// own, call him back or send a guest home. What the network knows comes
 // from main as one snapshot (settings:friends-snapshot), pulled again each
 // time main says it changed (settings:friends-changed). Every action goes
 // through settings:friends-action; removing and blocking are confirmed there,
@@ -25,7 +25,7 @@
   const OFF = Object.freeze({
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-    visit: { away: null, guest: null, underWay: false },
+    visit: { away: null, guest: null, underWay: false }, rally: null,
   });
   const NETWORK_ERRORS = { "read-only": "friendsErrorReadOnly", "no-port": "friendsErrorNoPort" };
   const RESULTS = {
@@ -51,6 +51,9 @@
     busy: "friendsErrorVisitBusy",
     "no-visits": "friendsErrorNoVisits",
     cannot: "friendsErrorCannotTravel",
+    // Play ball: one game at a time, and never over an open invitation.
+    playing: "friendsErrorBallBusy",
+    inviting: "friendsErrorBallInvite",
   };
 
   let state = null;
@@ -70,6 +73,8 @@
   // The visit under way as the last snapshot told it: who is where, by name,
   // and whether a trip is not over yet (he may still be climbing out at home).
   let visiting = { away: null, guest: null, underWay: false };
+  // A ball game is on (with anyone): no other game and no visit meanwhile.
+  let playing = false;
 
   const t = (key) => helpers.t(key);
   // Fills {name}-style slots; a function replacement keeps "$&" in a name as typed.
@@ -332,6 +337,12 @@
       size: "compact",
       onClick: () => void busy(visit, () => act({ op: "visit", id: current.id })),
     });
+    // The ball itself says it went: no toast either.
+    const ball = helpers.buildButton({
+      labelKey: "friendsBall",
+      size: "compact",
+      onClick: () => void busy(ball, () => act({ op: "ball", id: current.id })),
+    });
     const remove = helpers.buildButton({
       labelKey: "friendsRemove",
       size: "compact",
@@ -343,7 +354,7 @@
       tone: "danger",
       onClick: () => void busy(block, () => act({ op: "block", id: current.id })),
     });
-    control.append(wave, visit, remove, block);
+    control.append(wave, visit, ball, remove, block);
 
     // The catalog may come after the row: the doll joins it then.
     function drawDoll(look) {
@@ -370,9 +381,12 @@
         presence.setStatus({ tone: online ? "ok" : "off", text: t(online ? "friendsOnline" : "friendsOffline") });
         helpers.setButtonState(wave, { disabled: !online });
         wave.setAttribute("aria-label", named("friendsWaveName", next));
-        // Online, takes visits, and no visit under way, either way.
-        helpers.setButtonState(visit, { disabled: !online || next.visits !== true || visiting.underWay });
+        // Online, takes visits, and no visit under way, either way, nor a ball game.
+        helpers.setButtonState(visit, { disabled: !online || next.visits !== true || visiting.underWay || playing });
         visit.setAttribute("aria-label", named("friendsVisitName", next));
+        // Online, and nothing else on: no visit, no other game.
+        helpers.setButtonState(ball, { disabled: !online || visiting.underWay || playing });
+        ball.setAttribute("aria-label", named("friendsBallName", next));
         remove.setAttribute("aria-label", named("friendsRemoveName", next));
         block.setAttribute("aria-label", named("friendsBlockName", next));
         drawDoll(next.look && typeof next.look === "object" && !Array.isArray(next.look) ? next.look : {});
@@ -735,6 +749,7 @@
       const snapshot = network || OFF;
       outgoing = readOutgoing(snapshot);
       visiting = readVisit(snapshot);
+      playing = isObject(snapshot.rally);
       const error = on && NETWORK_ERRORS[snapshot.error] ? snapshot.error : null;
       errorLine.element.hidden = !error;
       errorLine.setStatus({ tone: "bad", text: error ? t(NETWORK_ERRORS[error]) : "" });

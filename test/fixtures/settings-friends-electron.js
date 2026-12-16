@@ -52,11 +52,12 @@ const FULL = {
   incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" },
   error: null,
   visit: { away: null, guest: null, underWay: false },
+  rally: null,
 };
 const OFF = {
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-  visit: { away: null, guest: null, underWay: false },
+  visit: { away: null, guest: null, underWay: false }, rally: null,
 };
 
 // Runs inside the page.
@@ -266,6 +267,8 @@ async function main() {
       wave: [bia, caio].map((row) => page.button(row, "friendsWave").disabled),
       visit: [bia, caio].map((row) => page.button(row, "friendsVisit").disabled),
       visitLabel: page.button(bia, "friendsVisit").getAttribute("aria-label"),
+      ball: [bia, caio].map((row) => page.button(row, "friendsBall").disabled),
+      ballLabel: page.button(bia, "friendsBall").getAttribute("aria-label"),
       buttons: page.$$("button", bia).map((node) => node.textContent),
       painted: pictures.map((img) => img.getAttribute("src").split("/").pop().replace(".svg", "")),
       broken: pictures.filter((img) => !img.naturalWidth).map((img) => img.src),
@@ -315,7 +318,9 @@ async function main() {
   assert.deepEqual(on.wave, [false, true], "no waving at someone offline");
   assert.deepEqual(on.visit, [false, true], "a visit to someone online who takes visits, none to someone offline");
   assert.equal(on.visitLabel, "Visit \u2068Bia\u2069");
-  assert.deepEqual(on.buttons, ["Wave", "Visit", "Remove", "Block"]);
+  assert.deepEqual(on.ball, [false, true], "a ball game with someone online, none with someone offline");
+  assert.equal(on.ballLabel, "Play ball with \u2068Bia\u2069");
+  assert.deepEqual(on.buttons, ["Wave", "Visit", "Play ball", "Remove", "Block"]);
   assert.deepEqual(on.painted, ["clawd-static-base", "sunglasses", "cowboy-hat"], "the friend's own look, from the shared doll");
   assert.deepEqual(on.broken, []);
   // A name inside a sentence is set apart (U+2068 ... U+2069); alone, it is not.
@@ -686,6 +691,44 @@ async function main() {
     spontaneousOff: "true", spontaneousOn: "false", spontaneous: [false, "false", true],
   });
 
+  // Play ball: on a friend's row; while a game is on (with anyone), no other
+  // game and no visit; a visit under way greys it too.
+  const ball = await run(async () => {
+    const bia = page.row("friend", "aaaaaaaaaaaaaaaa");
+    const button = () => page.button(bia, "friendsBall");
+    const visit = () => page.button(bia, "friendsVisit").disabled;
+    await page.press(bia, "friendsBall");
+    const seen = { ok: page.toasts.splice(0) };
+    seen.failed = [];
+    for (const message of ["playing", "inviting", "busy", "cannot", "offline"]) {
+      page.results.ball = { status: "error", message };
+      await page.press(bia, "friendsBall");
+      seen.failed.push(...page.toasts.splice(0));
+    }
+    delete page.results.ball;
+    await page.push({ rally: { friend: "Bia", n: 3 } });
+    seen.playing = { ball: button().disabled, visit: visit() };
+    await page.push({ rally: null });
+    seen.after = { ball: button().disabled, visit: visit() };
+    await page.push({ visit: { away: "Bia", guest: null, underWay: true } });
+    seen.visiting = button().disabled;
+    await page.push({ visit: { away: null, guest: null, underWay: false } });
+    seen.actions = page.actions.splice(0);
+    return seen;
+  });
+  assert.deepEqual(ball.ok, [], "the ball says it went: no toast");
+  assert.deepEqual(ball.failed, [
+    { text: "A ball game is already on.", error: true },
+    { text: "Finish the invitation first.", error: true },
+    { text: "A visit is already under way.", error: true },
+    { text: "Your Clawd is busy right now. Try again in a moment.", error: true },
+    { text: "That friend is offline right now.", error: true },
+  ]);
+  assert.deepEqual(ball.playing, { ball: true, visit: true });
+  assert.deepEqual(ball.after, { ball: false, visit: false });
+  assert.equal(ball.visiting, true);
+  assert.deepEqual(ball.actions, Array(6).fill({ op: "ball", id: "aaaaaaaaaaaaaaaa" }));
+
   // Unblocking: asked of main, no box; the section goes when the list is empty.
   const unblock = await run(async () => {
     const row = page.row("blocked", "4444444444444444");
@@ -899,7 +942,7 @@ async function main() {
   assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Bloqueados", "Conectar por endereço"]);
   assert.equal(portuguese.incoming, "\u2068Nina\u2069 quer ser amigo do seu Clawd");
   assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
-  assert.deepEqual(portuguese.buttons, ["Acenar", "Visitar", "Remover", "Bloquear"]);
+  assert.deepEqual(portuguese.buttons, ["Acenar", "Visitar", "Jogar bola", "Remover", "Bloquear"]);
   assert.deepEqual(portuguese.levels, ["Amizade: Amigos", "Amizade: Colegas", "Amizade: Conhecidos"]);
   assert.equal(portuguese.spontaneous, "Visitar amigos por conta própria");
   const fits = await run(measure);

@@ -47,6 +47,7 @@ function harness(prefs = {}) {
   const calls = [];
   let serviceOptions = null;
   const guests = []; // createGuestWindow options, one per window opened
+  const balls = []; // createBallWindow options, one per controller made
   const service = {
     sync: () => { calls.push("sync"); return Promise.resolve(); },
     noteProfileChanged: () => calls.push("profile"),
@@ -62,6 +63,16 @@ function harness(prefs = {}) {
       if (id === "./friends/friends-service") {
         return { createFriendsService: (options) => { serviceOptions = options; return service; } };
       }
+      if (id === "./friends/ball-window") {
+        return {
+          createBallWindow: (options) => {
+            const window = { options, kind: "ball-window" };
+            balls.push(window);
+            return window;
+          },
+        };
+      }
+      if (id === "./friends/friends-ball") return require("../src/friends/friends-ball");
       if (id === "./friends/guest-window") {
         return {
           createGuestWindow: (options) => {
@@ -85,7 +96,7 @@ function harness(prefs = {}) {
     t: (key) => `t:${key}`,
     _updateBubble: { kind: "update-bubble" },
     rebuildAllMenus: () => calls.push("menus"),
-    getActiveTheme: () => ({ _id: values.theme || "clawd", companionAnimations: THEME.companionAnimations }),
+    getActiveTheme: () => ({ ...THEME, _id: values.theme || "clawd" }),
     // What a visit asks of the pet: work (null: none) and whether idle is free.
     blockReason: null,
     petFree: true,
@@ -114,6 +125,24 @@ function harness(prefs = {}) {
     setHeadOverride: (value) => calls.push(["setHeadOverride", value]),
     holidayAccessoryRuntime: { refresh: (options) => calls.push(["refresh", options]) },
     getOwnPetAccessoryIdForTheme: (options) => holidayAccessory.getOwnPetAccessoryIdForTheme(options),
+    // What the ball game asks of the pet and the screen.
+    doNotDisturb: false,
+    miniMode: false,
+    permission: false,
+    working: false,
+    hidden: false,
+    dragged: false,
+    menuOpen: false,
+    _mini: { getMiniMode: () => ctx.miniMode, getMiniTransitioning: () => false },
+    _perm: { hasVisiblePermissionBubbles: () => ctx.permission },
+    anySessionInProgress: () => ctx.working,
+    win: { isDestroyed: () => false, isVisible: () => !ctx.hidden },
+    petWindowRuntime: {
+      isPetEffectivelyHidden: () => false,
+      isSettingsSizePreviewActive: () => false,
+      isDragLocked: () => ctx.dragged,
+    },
+    _state: { isSettingsPreviewVisual: () => false },
     getPetAlwaysOnTopEffective: () => ctx.onTop,
     onTop: true,
     topmostRuntime: {
@@ -146,7 +175,7 @@ this._noteFriendsPetClick = noteFriendsPetClick;
 this._friendsOut = () => _friends;`, ctx);
   const fire = (key) => subscriptions.get(key)(values[key], { ...values });
   return {
-    ctx, values, required, subscriptions, calls, service, fire, guests,
+    ctx, values, required, subscriptions, calls, service, fire, guests, balls,
     get options() { return serviceOptions; },
     sync: () => ctx._syncFriends(),
   };
@@ -166,10 +195,17 @@ it("with the preference off nothing under src/friends/ is ever loaded", async ()
   // the guest window when a friend's Clawd comes over.
   const lazy = slice("function ensureFriends() {", "\n}\n");
   const guest = slice("function openFriendsGuest(", "\n}\n");
+  const ball = slice("function openFriendsBall(", "\n}\n");
   const all = source.match(/require\("\.\/friends\/[^"]+"\)/g) || [];
-  assert.deepEqual(all, ['require("./friends/friends-service")', 'require("./friends/guest-window")']);
+  assert.deepEqual(all, [
+    'require("./friends/friends-service")', 'require("./friends/guest-window")',
+    'require("./friends/ball-window")', 'require("./friends/friends-ball")',
+  ]);
   assert.ok(lazy.includes('require("./friends/friends-service")'));
   assert.ok(guest.includes('require("./friends/guest-window")'));
+  assert.ok(ball.includes('require("./friends/ball-window")'), "the ball window when a rally first needs one");
+  assert.ok(/const friendsBallRules = \(\) => require\("\.\/friends\/friends-ball"\);/.test(source),
+    "the ball's rules only when a rally asks where the pet is");
 });
 
 it("turning it on loads the service once, with its file, config, profile, scenes and bubble", async () => {
@@ -543,4 +579,52 @@ it("quitting waits for the friends to hear bye, and a failed dispose never block
   await load({ dispose: () => Promise.reject(Object.assign(new Error("x"), { code: "EX" })) })();
   // A dispose that throws at once never blocks the quit either.
   await load({ dispose: () => { throw new Error("sync"); } })();
+});
+
+it("a ball game gets the pet, one ball window controller, the pet's body and screen, and stops for work but not for a drag", () => {
+  const h = harness({ lanFriendsEnabled: true });
+  h.sync();
+  const { ball } = h.options;
+  assert.ok(ball, "the service gets the ball hooks");
+  const onEnd = () => {};
+  ball.pet.playSocial([{ key: "catchHigh", once: true }], { onEnd });
+  ball.pet.stopSocial();
+  ball.pet.setSocial(true);
+  assert.deepEqual(h.calls, ["sync", ["play", [{ key: "catchHigh", once: true }], { onEnd }], "stopSocial", ["setSocial", true]]);
+  assert.equal(ball.pet.duration("catchHigh"), 1400, "the theme's own lengths");
+  assert.equal(ball.pet.duration("pokeRight"), 2000);
+  assert.equal(ball.pet.duration("nope"), null);
+  assert.equal(ball.pet.duration("constructor"), null);
+  assert.equal(ball.personality(), "curious");
+
+  assert.deepEqual(h.balls, [], "no ball window until a rally needs one");
+  const first = ball.openBall();
+  assert.equal(ball.openBall(), first, "one controller: it makes and closes its window itself");
+  assert.equal(h.balls.length, 1);
+  const o = first.options;
+  assert.equal(o.BrowserWindow, h.ctx.BrowserWindow);
+  assert.deepEqual(o.getPetBounds(), { x: 100, y: 200, width: 200, height: 200 });
+  assert.equal(o.getAlwaysOnTop(), true);
+  assert.equal(o.keepOutOfTaskbar, h.ctx.keepOutOfTaskbar);
+
+  // His body, from the clawd layout, inside his window; the screen he is on.
+  const body = ball.getHostBounds();
+  assert.ok(body.x > 100 && body.x + body.width < 300 && body.y > 200 && body.y + body.height <= 400, JSON.stringify(body));
+  assert.deepEqual(ball.getWorkArea(), { near: [200, 300] });
+  h.ctx.screen.getAllDisplays = () => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
+  h.ctx.getNearestWorkArea = () => ({ x: 0, y: 0, width: 1920, height: 1040 });
+  assert.equal(ball.outerSide(), "right", "the side with more room");
+
+  assert.equal(ball.canPlay(), true);
+  for (const [key, label] of [["doNotDisturb", "dnd"], ["miniMode", "mini"], ["permission", "permission"], ["working", "work"], ["hidden", "hidden"]]) {
+    h.ctx[key] = true;
+    assert.equal(ball.canPlay(), false, label);
+    h.ctx[key] = false;
+  }
+  h.ctx.dragged = true;
+  assert.equal(ball.canPlay(), true, "a drag moves the next ball's target, it does not end the game");
+  h.ctx.dragged = false;
+  h.values.theme = "calico";
+  assert.equal(ball.canPlay(), false, "only the clawd theme catches");
+  assert.equal(ball.pet.duration("catchHigh"), null);
 });

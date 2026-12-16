@@ -269,7 +269,56 @@ function fakeVisitGuest(h, options) {
   return g;
 }
 
-function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, hats = false } = {}) {
+// What a ball game needs from main.js: a pet that plays a scene for 1.5 s a
+// part, a ball window that counts itself, and a screen.
+function fakeBallHooks(h) {
+  const pet = { scene: null };
+  pet.playSocial = (parts, { onEnd } = {}) => {
+    h.log.push(["ball-play", parts.map((p) => p.key).join("+")]);
+    if (h.ballPetBusy || pet.scene) return false;
+    const me = { onEnd, timer: null };
+    pet.scene = me;
+    me.timer = h.clock.timers.setTimeout(() => {
+      if (pet.scene !== me) return;
+      pet.scene = null;
+      if (onEnd) onEnd(true);
+    }, 1500 * parts.length);
+    return true;
+  };
+  pet.stopSocial = () => {
+    const me = pet.scene;
+    if (!me) return;
+    pet.scene = null;
+    h.clock.timers.clearTimeout(me.timer);
+    if (me.onEnd) me.onEnd(false);
+  };
+  pet.setSocial = (on) => h.log.push(["ball-social", on]);
+  const ball = {
+    windows: 0,
+    opened: 0,
+    show() {
+      if (!ball.windows) ball.opened += 1;
+      ball.windows = 1;
+    },
+    move() {},
+    hide() {},
+    close() { ball.windows = 0; },
+    size: () => 60,
+  };
+  h.ballWindow = ball;
+  h.ballPet = pet;
+  return {
+    pet,
+    openBall: () => ball,
+    canPlay: () => h.canPlayBall,
+    getHostBounds: () => ({ x: 900, y: 900, width: 90, height: 60 }),
+    getWorkArea: () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
+    outerSide: () => "right",
+    personality: () => "balanced",
+  };
+}
+
+function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, hats = false, ball = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-service-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = makeClock();
@@ -299,6 +348,9 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, h
     hostAsks: [], // what canHost was asked: a guest here (true) or not yet
     heads: [], // what setHead was given: a hat between friends on our pet
     ownHat: "beanie",
+    canPlayBall: true,
+    dice: 0.99, // the ball game's dice: 0.99 never misses
+    rallies: [], // what onRallyEnd heard
   };
   h.pet = fakeVisitPet(h);
   h.service = createFriendsService({
@@ -336,9 +388,12 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, h
       hasArt: () => true,
       ...(hats ? { setHead: (value) => h.heads.push(value), ownHat: () => h.ownHat } : {}),
     } : undefined,
+    ball: ball ? fakeBallHooks(h) : undefined,
+    onRallyEnd: (result) => h.rallies.push(result),
     deps: {
       timers: clock.timers,
       now: clock.now,
+      ...(ball ? { random: () => h.dice } : {}),
       createLink: (o) => {
         h.links += 1;
         h.link = fakeLink(o, hooks);
@@ -404,7 +459,7 @@ test("off by default: nothing loads, the snapshot is empty", (t) => {
   assert.deepEqual(h.service.snapshot(), {
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-    visit: { away: null, guest: null, underWay: false },
+    visit: { away: null, guest: null, underWay: false }, rally: null,
   });
   assert.equal(h.link, null);
 });
@@ -1916,4 +1971,204 @@ test("two real Clawds: invite by address, become friends, swap profiles and wave
   assert.equal(bia.service.snapshot().enabled, false);
   assert.equal(bia.service.snapshot().port, null);
   assert.equal(made.length, 2);
+});
+
+// ── the ball game (phase C) ──
+
+const ballFrom = (h, friend, message) => h.link.emit("message", { id: friend.id, message: { t: "ball", y: 0.5, speed: 0.5, ...message } });
+const ballEndFrom = (h, friend, message) => h.link.emit("message", { id: friend.id, message: { t: "ball-end", ...message } });
+// Steps the clock until `cond` holds.
+function until(h, cond, ms = 60_000) {
+  for (let i = 0; i < ms / 16 && !cond(); i++) h.clock.advance(16);
+  assert.ok(cond(), "never happened");
+}
+
+test("Play ball: one rally at a time, never with a visit or an invitation, and the snapshot says it", async (t) => {
+  const h = setup(t, { visits: true, ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const cid = onlineFriend(h, "Cid");
+  const offline = befriend(h, "Zé");
+  assert.equal(h.service.snapshot().rally, null);
+  assert.equal(h.service.canPlayBall(), true);
+  assert.deepEqual(await h.service.action({ op: "ball", id: "nope" }), { status: "error", message: "unknown" });
+  assert.deepEqual(await h.service.action({ op: "ball", id: offline.id }), { status: "error", message: "offline" });
+  h.canPlayBall = false; // mini, hidden, work...
+  assert.equal(h.service.canPlayBall(), false);
+  assert.deepEqual(await h.service.action({ op: "ball", id: bia.id }), { status: "error", message: "cannot" });
+  h.canPlayBall = true;
+  assert.equal(h.link.messages("ball").length, 0);
+
+  assert.deepEqual(await h.service.action({ op: "ball", id: bia.id }), OK);
+  assert.deepEqual(h.service.snapshot().rally, { friend: "Bia", n: 0 });
+  assert.equal(h.service.canPlayBall(), false, "one rally at a time");
+  assert.equal(h.service.canVisit(), false, "no visit during a rally");
+  assert.deepEqual(await h.service.action({ op: "ball", id: cid.id }), { status: "error", message: "playing" });
+  assert.deepEqual(await h.service.action({ op: "visit", id: cid.id }), { status: "error", message: "playing" });
+  until(h, () => h.link.messages("ball").length === 1);
+  assert.deepEqual(h.link.messages("ball").map((s) => [s.id, s.message.n]), [[bia.id, 1]]);
+  assert.deepEqual(h.service.snapshot().rally, { friend: "Bia", n: 1 });
+  assert.equal(h.ballWindow.windows, 1);
+  // Bia missed it: we won.
+  ballEndFrom(h, bia, { rally: h.link.messages("ball")[0].message.rally, n: 1 });
+  assert.equal(h.service.snapshot().rally, null);
+  assert.equal(h.ballWindow.windows, 0, "no ball left");
+  assert.deepEqual(h.rallies, [{ friendId: bia.id, n: 1, winner: "me" }], "C5 counts it");
+  h.clock.advance(5000);
+  assert.equal(h.service.canPlayBall(), true);
+
+  // A visit under way, or an invitation open: no ball.
+  await travelTo(h, bia);
+  assert.equal(h.service.canPlayBall(), false);
+  assert.deepEqual(await h.service.action({ op: "ball", id: cid.id }), { status: "error", message: "busy" });
+  assert.deepEqual(await h.service.action({ op: "recall" }), OK);
+  h.clock.advance(2400);
+  assert.equal(h.service.canPlayBall(), true);
+  h.link.emit("invite", { inviteId: "i1", name: "Eva", code: "123456" });
+  assert.equal(h.service.canPlayBall(), false);
+  assert.deepEqual(await h.service.action({ op: "ball", id: cid.id }), { status: "error", message: "inviting" });
+  // A serve from a friend meanwhile is turned down, no score.
+  ballFrom(h, cid, { rally: "rc", n: 1 });
+  assert.deepEqual(h.link.messages("ball-end").map((s) => [s.id, s.message]), [[cid.id, { t: "ball-end", rally: "rc", n: 2 }]]);
+  assert.equal(h.service.snapshot().rally, null);
+
+  // Without the ball hooks there is no ball game.
+  const plain = setup(t);
+  await plain.service.sync();
+  const dan = onlineFriend(plain, "Dan");
+  assert.deepEqual(await plain.service.action({ op: "ball", id: dan.id }), { status: "error", message: "off" });
+  assert.equal(plain.service.canPlayBall(), false);
+  assert.equal(plain.service.snapshot().rally, null);
+});
+
+test("a friend's serve starts a rally here; a visit asked for midway ends it with no score and goes ahead", async (t) => {
+  const h = setup(t, { visits: true, ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const cid = onlineFriend(h, "Cid");
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  assert.deepEqual(h.service.snapshot().rally, { friend: "Bia", n: 1 });
+  assert.equal(h.ballWindow.windows, 1);
+  until(h, () => h.link.messages("ball").length === 1);
+  assert.deepEqual(h.link.messages("ball")[0].message.n, 2, "caught and sent back");
+  // Cid asks to visit: the rally ends (Bia hears it is off), the visit goes on.
+  h.link.emit("message", { id: cid.id, message: { t: "visit-ask", visitId: "v1", mode: "box" } });
+  assert.deepEqual(h.link.messages("ball-end").map((s) => [s.id, s.message.n]), [[bia.id, 2]], "the last ball we sent: no score");
+  assert.equal(h.service.snapshot().rally, null);
+  assert.equal(h.ballWindow.windows, 0);
+  assert.deepEqual(h.rallies, []);
+  assert.equal(h.link.messages("visit-yes").length, 1, "the visit goes ahead");
+  // While the guest is here, a serve is turned down.
+  ballFrom(h, bia, { rally: "r2", n: 1 });
+  assert.deepEqual(h.link.messages("ball-end").map((s) => s.message.rally), ["r1", "r2"]);
+  assert.equal(h.service.snapshot().rally, null);
+});
+
+test("hosting and travelling wait for the rally to end", async (t) => {
+  const h = setup(t, { visits: true, ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  assert.equal(h.service.snapshot().rally.n, 1);
+  // A visit-start for a visit nobody asked about, or our own trip: nothing starts.
+  assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "playing" });
+  assert.equal(h.link.messages("visit-ask").length, 0);
+});
+
+test("a friend going offline ends the rally with no score and no ball left; so does switching off or quitting", async (t) => {
+  const h = setup(t, { ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  h.link.down(bia.id);
+  assert.equal(h.service.snapshot().rally, null);
+  assert.equal(h.ballWindow.windows, 0);
+  assert.deepEqual([h.rallies, h.link.messages("ball-end")], [[], []], "nobody to tell");
+
+  h.link.up(bia.id);
+  h.link.emit("message", { id: bia.id, message: profileOf("Bia") });
+  ballFrom(h, bia, { rally: "r2", n: 1 });
+  h.log.length = 0;
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.deepEqual(h.log.filter((e) => e[0] === "send" || e[0] === "link-stop"), [["send", "ball-end"], ["link-stop"]],
+    "Bia hears it before the line closes");
+  assert.equal(h.ballWindow.windows, 0);
+  assert.equal(h.service.snapshot().rally, null);
+
+  const q = setup(t, { ball: true });
+  await q.service.sync();
+  const cid = onlineFriend(q, "Cid");
+  ballFrom(q, cid, { rally: "r3", n: 1 });
+  q.log.length = 0;
+  await q.service.dispose();
+  assert.deepEqual(q.log.filter((e) => e[0] === "send" || e[0] === "link-stop"), [["send", "ball-end"], ["link-stop"]]);
+  assert.equal(q.ballWindow.windows, 0);
+});
+
+test("the end of a rally shows the score and the record in the bubble, never during Do Not Disturb", async (t) => {
+  const h = setup(t, { ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  // We return her serve; she misses our ball 2.
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  until(h, () => h.link.messages("ball").length === 1);
+  ballEndFrom(h, bia, { rally: "r1", n: 2 });
+  assert.deepEqual(h.rallies, [{ friendId: bia.id, n: 2, winner: "me" }]);
+  const shown = h.bubble.shown.at(-1);
+  assert.equal(shown.title, "Ball game with \u2068Bia\u2069");
+  assert.equal(shown.message, "\u2068Bia\u2069 missed the ball. Touches: 2.\nNew record together: 2!");
+  h.clock.advance(9000);
+  h.bubble.visible = false;
+  h.bubble.settle({ action: "dismiss", source: "policy" });
+
+  // We miss her serve: she won. Same pair, the record stays.
+  h.dice = 0;
+  ballFrom(h, bia, { rally: "r2", n: 1 });
+  until(h, () => h.link.messages("ball-end").length === 1);
+  assert.deepEqual(h.link.messages("ball-end")[0].message, { t: "ball-end", rally: "r2", n: 1 });
+  until(h, () => h.rallies.length === 2);
+  assert.deepEqual(h.rallies[1], { friendId: bia.id, n: 1, winner: "friend" });
+  assert.equal(h.ballWindow.windows, 0);
+  const lost = h.bubble.shown.at(-1);
+  assert.equal(lost.message, "Your Clawd missed the ball. Touches: 1.\nYour record together: 2.");
+  h.clock.advance(9000);
+  h.bubble.visible = false;
+  h.bubble.settle({ action: "dismiss", source: "policy" });
+
+  // Do Not Disturb: the rally counts, the bubble stays away.
+  h.dice = 0.99;
+  h.dnd = true;
+  const count = h.bubble.shown.length;
+  ballFrom(h, bia, { rally: "r3", n: 1 });
+  until(h, () => h.link.messages("ball").length === 2);
+  ballEndFrom(h, bia, { rally: "r3", n: 2 });
+  assert.equal(h.rallies.length, 3);
+  assert.equal(h.bubble.shown.length, count);
+});
+
+test("a serve the friend cannot play says so once in the bubble", async (t) => {
+  const h = setup(t, { ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  assert.deepEqual(await h.service.action({ op: "ball", id: bia.id }), OK);
+  until(h, () => h.link.messages("ball").length === 1);
+  const { rally } = h.link.messages("ball")[0].message;
+  ballEndFrom(h, bia, { rally, n: 2 }); // she could not play
+  assert.equal(h.service.snapshot().rally, null);
+  assert.deepEqual(h.rallies, [], "no score");
+  assert.equal(h.bubble.shown.at(-1).message, "\u2068Bia\u2069 can't play ball right now.");
+});
+
+test("ball messages also reach on() handlers; a removed friend's rally ends", async (t) => {
+  const h = setup(t, { ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const got = [];
+  h.service.on("ball", (id, message) => got.push([id, message.n]));
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  assert.deepEqual(got, [[bia.id, 1]]);
+  assert.deepEqual(await h.service.action({ op: "remove", id: bia.id }), OK);
+  assert.equal(h.service.snapshot().rally, null);
+  assert.equal(h.ballWindow.windows, 0);
 });

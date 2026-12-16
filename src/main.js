@@ -7121,6 +7121,7 @@ function ensureFriends() {
     bubble: { updateBubble: _updateBubble, t, getLang: () => lang, getDoNotDisturb: () => doNotDisturb },
     onChange: friendsChanged,
     visits: readFriendsVisitHooks(),
+    ball: readFriendsBallHooks(),
   });
   return _friends;
 }
@@ -7268,6 +7269,66 @@ function readFriendsVisitHooks() {
     // Every visit here plays hello and this one skit, to look at it (never
     // in the packaged app; an unknown id is ignored).
     skit: typeof skit === "string" && skit ? skit : null,
+  };
+}
+// The ball game (phase C): the ball window's controller, made when a rally
+// first needs it; it makes and closes the window itself, one at a time.
+let _friendsBall = null;
+function openFriendsBall() {
+  if (_friendsBall) return _friendsBall;
+  const { createBallWindow } = require("./friends/ball-window");
+  _friendsBall = createBallWindow({
+    BrowserWindow,
+    getPetBounds: () => getPetWindowBounds(),
+    getAlwaysOnTop: () => getPetAlwaysOnTopEffective(),
+    keepOutOfTaskbar,
+  });
+  return _friendsBall;
+}
+// Where the ball goes is worked out by its rules: loaded only when a rally asks.
+const friendsBallRules = () => require("./friends/friends-ball");
+function friendsPetWorkArea() {
+  const bounds = getPetWindowBounds();
+  return bounds ? getNearestWorkArea(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2) : null;
+}
+// The ball game needs the clawd theme and a pet no work holds: no agent busy,
+// permission, DND, mini or hidden pet. A drag or his menu is no reason to
+// stop: the ball in the air flies on, and the next one aims where he is.
+function friendsBallBlocked() {
+  const theme = getActiveTheme();
+  if (!theme || theme._id !== "clawd") return true;
+  if (doNotDisturb || _mini.getMiniMode() || _mini.getMiniTransitioning()) return true;
+  if (_perm.hasVisiblePermissionBubbles() || anySessionInProgress()) return true;
+  if (!win || win.isDestroyed() || (typeof win.isVisible === "function" && !win.isVisible())) return true;
+  return petWindowRuntime.isPetEffectivelyHidden() || petWindowRuntime.isSettingsSizePreviewActive()
+    || _state.isSettingsPreviewVisual();
+}
+// The clawd theme's length of an animation (the rally times its toss by it).
+function friendsAnimationMs(key) {
+  const theme = getActiveTheme();
+  const anims = theme && theme._id === "clawd" ? theme.companionAnimations : null;
+  const entry = anims && typeof anims === "object" && Object.hasOwn(anims, key) ? anims[key] : null;
+  return entry && Number.isFinite(entry.duration) ? entry.duration : null;
+}
+// What a ball game needs from here (src/friends/friends-service.js runs it).
+function readFriendsBallHooks() {
+  return {
+    pet: {
+      playSocial: (parts, opts) => _companion.playSocial(parts, opts),
+      stopSocial: () => _companion.stopSocial(),
+      setSocial: (on) => _companion.setSocial(on),
+      duration: friendsAnimationMs,
+    },
+    openBall: openFriendsBall,
+    canPlay: () => !friendsBallBlocked(),
+    getHostBounds: () => friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
+    getWorkArea: friendsPetWorkArea,
+    outerSide: () => friendsBallRules().outerSideFor({
+      displays: screen.getAllDisplays(),
+      workArea: friendsPetWorkArea(),
+      body: friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
+    }),
+    personality: () => readCompanionConfig().personality,
   };
 }
 // The first click on the box calls him home (spec 2). The session HUD that

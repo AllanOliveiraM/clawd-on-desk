@@ -2,10 +2,11 @@
 
 // The small bubbles of Clawd Amigos, in the update bubble next to the pet
 // (same style as src/companion-milestone-bubble.js): someone wants to be
-// friends, a friend waved, a friendship grew, a wave or a visit did not
-// happen, or a hat went home with a friend. Names come from the network:
-// they are cleaned here again, set apart from the sentence around them (isolateName), and the
-// bubble page only ever sets them as text.
+// friends, a friend waved, a friendship grew, a wave, a visit or a ball game
+// did not happen, how a ball game ended, or a hat went home with a friend.
+// Names come from the network: they are cleaned here again, set apart from
+// the sentence around them (isolateName), and the bubble page only ever sets
+// them as text.
 
 const { isolateName } = require("../friends-name");
 
@@ -21,6 +22,8 @@ const LEVEL_WAIT_MS = 30_000;
 const LEVEL_KEYS = ["friendsLevel0", "friendsLevel1", "friendsLevel2", "friendsLevel3"];
 const HAT_SHOW_MS = 5000;
 const HAT_KEYS = Object.freeze({ lent: "friendsHatLent", borrowed: "friendsHatBorrowed" });
+const RALLY_SHOW_MS = 8000;
+const BALL_REFUSED_SHOW_MS = 5000;
 const CODE_RE = /^\d{6}$/;
 
 function formatCode(code) {
@@ -110,6 +113,29 @@ function buildLevelUpBubble(name, level, { t, lang = "en" } = {}) {
   };
 }
 
+// The end of a ball game (src/friends/friends-ball.js): who missed, how many
+// touches, and the best rally the two ever had.
+function buildRallyBubble(name, { n, winner, record, newRecord } = {}, { t, lang = "en" } = {}) {
+  const clean = isolateName(name);
+  const touches = String(Number.isInteger(n) ? n : 0);
+  const best = String(Number.isInteger(record) ? record : touches);
+  return {
+    mode: t("friendsBubbleMode"),
+    title: t("friendsBallTitle").replace("{name}", () => clean),
+    // Two lines, as the milestone bubble writes them: the score, the record.
+    message: [
+      t(winner === "me" ? "friendsBallWon" : "friendsBallLost").replace("{name}", () => clean).replace("{n}", () => touches),
+      t(newRecord === true ? "friendsBallNewRecord" : "friendsBallRecord").replace("{record}", () => best),
+    ].join("\n"),
+    detail: "",
+    version: "",
+    actions: [],
+    defaultAction: "dismiss",
+    lang,
+    requireAction: true, // held as a prompt, like a wave (see buildWaveBubble)
+  };
+}
+
 // A hat between friends: "lent" (he went home in our Clawd's hat) or
 // "borrowed" (ours came home in his). One short line, like a refused visit.
 function buildHatBubble(kind, name, { t, lang = "en" } = {}) {
@@ -118,6 +144,21 @@ function buildHatBubble(kind, name, { t, lang = "en" } = {}) {
     mode: t("friendsBubbleMode"),
     title: "",
     message: t(HAT_KEYS[kind]).replace("{name}", () => isolateName(name)),
+    detail: "",
+    version: "",
+    actions: [],
+    defaultAction: "dismiss",
+    lang,
+    requireAction: true, // held as a prompt, like a wave (see buildWaveBubble)
+  };
+}
+
+// Our serve came to nothing: the friend could not play, or never answered.
+function buildBallRefusedBubble(name, { t, lang = "en" } = {}) {
+  return {
+    mode: t("friendsBubbleMode"),
+    title: "",
+    message: t("friendsBallRefused").replace("{name}", () => isolateName(name)),
     detail: "",
     version: "",
     actions: [],
@@ -336,7 +377,16 @@ function showHatBubble(kind, name, { updateBubble, t, lang, timers } = {}) {
   return payload ? showBriefly(payload, HAT_SHOW_MS, { updateBubble, timers }) : null;
 }
 
+function showRallyBubble(name, result, { updateBubble, t, lang, timers } = {}) {
+  return showBriefly(buildRallyBubble(name, result, { t, lang }), RALLY_SHOW_MS, { updateBubble, timers });
+}
+
+function showBallRefusedBubble(name, { updateBubble, t, lang, timers } = {}) {
+  return showBriefly(buildBallRefusedBubble(name, { t, lang }), BALL_REFUSED_SHOW_MS, { updateBubble, timers });
+}
+
 module.exports = {
   buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble, buildLevelUpBubble, buildHatBubble,
   showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble, showHatBubble,
+  buildRallyBubble, buildBallRefusedBubble, showRallyBubble, showBallRefusedBubble,
 };

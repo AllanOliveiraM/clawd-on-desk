@@ -724,10 +724,22 @@ module.exports = function initMenu(ctx) {
     }
   }
 
-  // Clawd Amigos: with a friend online to wave at or visit, or a visit under
-  // way. ctx.friends is null until the feature was first turned on; reading
-  // it never starts anything. Visit items wait for the menu to close: an open
-  // menu keeps the pet from being free.
+  // A ball game with a friend right now (nothing else on, the pet can play):
+  // asked once, as the menu is built.
+  function canPlayBallNow(service) {
+    if (typeof service.canPlayBall !== "function") return false;
+    try {
+      return service.canPlayBall() === true;
+    } catch (err) {
+      console.warn("Clawd: friends ball check failed:", err && err.message);
+      return false;
+    }
+  }
+
+  // Clawd Amigos: with a friend online to wave at, visit or play ball with,
+  // or a visit under way. ctx.friends is null until the feature was first
+  // turned on; reading it never starts anything. Visit and ball items wait
+  // for the menu to close: an open menu keeps the pet from being free.
   function buildFriendsMenuItems() {
     const service = ctx.friends;
     if (!service || typeof service.snapshot !== "function") return [];
@@ -747,6 +759,7 @@ module.exports = function initMenu(ctx) {
     // Names come from the network: "&" would mark an access key outside macOS.
     const escape = (text) => (isMac ? text : text.replace(/&/g, "&&"));
     const canGo = canVisitNow(service, { away, guest });
+    const canBall = online.length > 0 && canPlayBallNow(service);
     const visitAction = (payload) => () => runAfterMenuClose(() => runFriendAction(service, payload, () => {}));
     const visitItems = [];
     if (away) visitItems.push({ label: t("friendsMenuCallBack"), click: visitAction({ op: "recall" }) });
@@ -773,6 +786,11 @@ module.exports = function initMenu(ctx) {
             // Greyed when his profile says he takes no visits, or the pet cannot go now.
             enabled: canGo && friend.visits === true,
             click: visitAction({ op: "visit", id: friend.id }),
+          }, {
+            label: t("friendsMenuBall"),
+            // Greyed while the pet cannot play, or a visit, a rally or an invitation is on.
+            enabled: canBall,
+            click: visitAction({ op: "ball", id: friend.id }),
           }],
         })),
         ...(online.length ? [{ type: "separator" }] : []),

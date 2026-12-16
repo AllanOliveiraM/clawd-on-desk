@@ -158,6 +158,7 @@ const OPTIONAL_LIBRARY_FILES = Object.freeze([
   "clawd-idle-living.svg",
   "clawd-idle-low-battery.svg",
   "clawd-static-base.svg",
+  "clawd-friends-ball.svg",
   "clawd-working-typing-boss.svg",
   "clawd-working-ultrathink.svg",
   "clawd-working-wizard.svg",
@@ -197,6 +198,13 @@ test("mouth policy covers the approved 123 stock sprites exactly", () => {
   for (const file of HIDDEN_MOUTH_FILES) {
     assert.deepStrictEqual(files[file], { visibility: "hidden" }, file);
   }
+});
+
+test("the friends' ball is only a ball: nothing is ever worn on it", () => {
+  const theme = themeLoader.loadTheme("clawd", { strict: true });
+  assert.deepStrictEqual(theme.customization.accessories.files["clawd-friends-ball.svg"], { visibility: "hidden" });
+  assert.deepStrictEqual(theme.customization.mouthAccessories.files["clawd-friends-ball.svg"], { visibility: "hidden" });
+  assert.deepStrictEqual(theme.fileViewBoxes["clawd-friends-ball.svg"], { x: 0, y: 0, width: 16, height: 16 });
 });
 
 test("the boss extra keeps its authored cigar and never receives a second cigarette", () => {

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+  <!-- The ball of a ball game between friends: the little blue ball of
+       clawd-alive-toy-ball.svg, 8 px round in the middle of its window (as
+       big beside Clawd as his toy ball), with its shade low on the right
+       and its shine high on the left. -->
+  <rect x="6" y="4" width="4" height="1" fill="#4FC3F7"/>
+  <rect x="5" y="5" width="6" height="1" fill="#4FC3F7"/>
+  <rect x="4" y="6" width="8" height="4" fill="#4FC3F7"/>
+  <rect x="5" y="10" width="6" height="1" fill="#4FC3F7"/>
+  <rect x="11" y="7" width="1" height="3" fill="#0288D1"/>
+  <rect x="9" y="10" width="2" height="1" fill="#0288D1"/>
+  <rect x="6" y="11" width="4" height="1" fill="#0288D1"/>
+  <rect x="6" y="5" width="1" height="1" fill="#E1F5FE"/>
+  <rect x="5" y="6" width="1" height="1" fill="#E1F5FE"/>
+</svg>

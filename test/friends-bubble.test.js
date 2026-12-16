@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const {
   buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble, buildHatBubble,
   showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showHatBubble,
+  buildRallyBubble, buildBallRefusedBubble, showRallyBubble, showBallRefusedBubble,
 } = require("../src/friends/friends-bubble");
 const { createTranslator, i18n } = require("../src/i18n");
 
@@ -405,4 +406,75 @@ test("a bubble that fails to show leaves the invite unanswered and breaks nothin
   });
   thrower.click("accept");
   await flush(); // no unhandled rejection
+});
+
+test("the end of a ball game shows the score and the pair's record, in every language", () => {
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    for (const result of [
+      { n: 7, winner: "me", record: 7, newRecord: true },
+      { n: 3, winner: "friend", record: 9, newRecord: false },
+    ]) {
+      const payload = buildRallyBubble("Bolinha", result, { t, lang });
+      const text = [payload.mode, payload.title, payload.message, payload.detail].join(" | ");
+      assert.ok(payload.title.includes("\u2068Bolinha\u2069"), `${lang}: ${payload.title}`);
+      const [score, record] = payload.message.split("\n");
+      assert.ok(score.includes(String(result.n)), `${lang}: ${payload.message}`);
+      assert.ok(record.includes(String(result.record)), `${lang}: ${payload.message}`);
+      assert.equal(payload.detail, "");
+      assert.ok(!/friends[A-Z]|\{\w+\}/.test(text), `${lang}: ${text}`);
+      assert.deepEqual(payload.actions, [], "no buttons");
+      assert.equal(payload.lang, lang);
+    }
+  }
+  const en = (result) => {
+    const p = buildRallyBubble("Bia", result, { t: createTranslator(() => "en"), lang: "en" });
+    return [p.title, ...p.message.split("\n")];
+  };
+  assert.deepEqual(en({ n: 7, winner: "me", record: 7, newRecord: true }), [
+    "Ball game with \u2068Bia\u2069", "\u2068Bia\u2069 missed the ball. Touches: 7.", "New record together: 7!",
+  ]);
+  assert.deepEqual(en({ n: 3, winner: "friend", record: 9, newRecord: false }), [
+    "Ball game with \u2068Bia\u2069", "Your Clawd missed the ball. Touches: 3.", "Your record together: 9.",
+  ]);
+  const pt = buildRallyBubble("Bia", { n: 2, winner: "me", record: 5, newRecord: false }, { t: createTranslator(() => "pt-BR"), lang: "pt-BR" });
+  assert.deepEqual([pt.title, pt.message], [
+    "Bola com \u2068Bia\u2069", "\u2068Bia\u2069 deixou a bola cair. Toques: 2.\nRecorde de vocês: 5.",
+  ]);
+});
+
+test("a serve the friend could not play says so in one short line, in every language", () => {
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    const payload = buildBallRefusedBubble("Bolinha", { t, lang });
+    assert.ok(payload.message.includes("\u2068Bolinha\u2069"), `${lang}: ${payload.message}`);
+    assert.ok(!/friends[A-Z]|\{\w+\}/.test(payload.message + payload.mode), `${lang}: ${payload.message}`);
+    assert.equal(payload.title, "");
+    assert.deepEqual(payload.actions, []);
+  }
+  assert.equal(buildBallRefusedBubble("Bia", { t: createTranslator(() => "en"), lang: "en" }).message,
+    "\u2068Bia\u2069 can't play ball right now.");
+});
+
+test("the score and the refusal take only a free bubble and go by themselves", async () => {
+  const clock = makeClock();
+  const opts = { t: (k) => k, lang: "en", timers: clock.timers };
+  const busy = fakeUpdateBubble();
+  busy.visible = true;
+  assert.equal(showRallyBubble("Bia", { n: 2, winner: "me", record: 2, newRecord: true }, { ...opts, updateBubble: busy }), null);
+  assert.equal(showBallRefusedBubble("Bia", { ...opts, updateBubble: busy }), null);
+  const bubble = fakeUpdateBubble();
+  const score = showRallyBubble("Bia", { n: 2, winner: "me", record: 2, newRecord: true }, { ...opts, updateBubble: bubble });
+  assert.ok(score);
+  assert.deepEqual(bubble.shown.map((p) => p.message), ["friendsBallWon\nfriendsBallNewRecord"]);
+  clock.advance(7999);
+  assert.equal(score.isOpen(), true);
+  clock.advance(1);
+  assert.equal(score.isOpen(), false);
+  const other = fakeUpdateBubble();
+  const refused = showBallRefusedBubble("Bia", { ...opts, updateBubble: other });
+  clock.advance(5000);
+  assert.equal(refused.isOpen(), false);
+  assert.equal(clock.pending(), 0);
+  await flush();
 });
