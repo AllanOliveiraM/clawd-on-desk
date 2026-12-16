@@ -576,10 +576,11 @@ function createFriendsService({
       return friend ? friend.name : "Clawd";
     };
     return {
-      // Climbing back out at home, he is no longer away...
+      // Climbing back out at home, he is no longer away; a guest expected, or
+      // with his window still opening, is not here yet (nobody to send home)...
       away: state.away && state.away.phase !== "returning" ? nameOf(state.away) : null,
-      guest: state.guest ? nameOf(state.guest) : null,
-      // ...but the trip is not over: no new visit before he is out of the box.
+      guest: state.guest && state.guest.onScreen === true ? nameOf(state.guest) : null,
+      // ...but the visit is under way: no new one before it is over.
       underWay: !!(state.away || state.guest),
     };
   }

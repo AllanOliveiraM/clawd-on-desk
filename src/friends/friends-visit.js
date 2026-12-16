@@ -69,7 +69,10 @@
 //   sendGuestHome(): the host's guest leaves now (his menu, "Send home").
 //   receive(friendId, message): the visit-* messages, as parseMessage
 //     (src/friends/friends-protocol.js) gives them; anything else is ignored.
-//   state() -> { away: { friendId, phase } | null, guest: { friendId, phase } | null }
+//   state() -> { away: { friendId, phase } | null,
+//     guest: { friendId, phase, onScreen } | null }: onScreen once his
+//     window has opened (expected, or with his window still opening, he is
+//     under way but nobody is on screen yet).
 //   dispose(): ends whatever is under way at once, telling the friend
 //     (visit-cancel, visit-recall or visit-home), and leaves no timer.
 
@@ -436,7 +439,7 @@ function createVisits({
     }
     const v = {
       friendId, visitId, mode, phase: "expecting", started: false, timer: null, guard: null, quick: false,
-      startedAt: null, guest: null, people: null, plan: [], skitIndex: 0, scenesAt: null, skits: [],
+      startedAt: null, guest: null, onScreen: false, people: null, plan: [], skitIndex: 0, scenesAt: null, skits: [],
       beats: [], beatIndex: 0, beat: 0, hostPart: null,
     };
     host = v;
@@ -506,6 +509,9 @@ function createVisits({
       endHost(v);
       return;
     }
+    // Only now is there someone on screen to send home.
+    v.onScreen = true;
+    changed();
     await settled(() => guest.play("boxDrop"));
     if (!live(v)) return;
     await settled(() => guest.play("boxOut"));
@@ -788,7 +794,7 @@ function createVisits({
   function state() {
     return {
       away: trip ? { friendId: trip.friendId, phase: trip.phase } : null,
-      guest: host ? { friendId: host.friendId, phase: host.phase } : null,
+      guest: host ? { friendId: host.friendId, phase: host.phase, onScreen: host.onScreen } : null,
     };
   }
 

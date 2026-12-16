@@ -438,12 +438,12 @@ test("a whole visit: ask, yes, start, home, and both Clawds end where they began
   assert.deepEqual(a.visits.state(), { away: { friendId: B, phase: "asking" }, guest: null });
   await w.clock.advance(2 * LATENCY_MS);
   assert.deepEqual(a.visits.state().away, { friendId: B, phase: "leaving" });
-  assert.deepEqual(b.visits.state(), { away: null, guest: { friendId: A, phase: "expecting" } });
+  assert.deepEqual(b.visits.state(), { away: null, guest: { friendId: A, phase: "expecting", onScreen: false } });
   assert.equal(b.pet.socialFlag, true, "sleep and roam held while a guest is expected");
 
   await w.clock.advance(durationOf("boxIn") + 2 * LATENCY_MS);
   assert.deepEqual(a.visits.state().away, { friendId: B, phase: "away" });
-  assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "playing" });
+  assert.equal(b.visits.state().guest.phase, "playing");
   assert.equal(b.guests.length, 1);
   assert.deepEqual(b.guests[0].openedWith, { look: { head: "beanie" }, name: "Clawd 0a" });
 
@@ -548,6 +548,36 @@ test("a part the skits give the host as a walk leaves him standing; the guest pl
     assert.deepEqual(w.nodes[B].guests[0].leaves.map((l) => l.quick), [false], `seed ${seed}: a whole visit`);
   }
   assert.ok(swapped > 0, "some visit swapped boo's roles");
+});
+
+test("state() has the guest on screen only once his window has opened", async () => {
+  const w = world({ manual: [A] });
+  const b = w.nodes[B];
+  w.say(A, B, { t: "visit-ask", visitId: "v1", mode: "box" });
+  assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "expecting", onScreen: false }, "only expected");
+  w.say(A, B, { t: "visit-start", visitId: "v1" });
+  assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "playing", onScreen: false }, "his window is opening");
+  await w.clock.advance(OPEN_MS - 1);
+  assert.equal(b.visits.state().guest.onScreen, false);
+  const changes = b.changes;
+  await w.clock.advance(1);
+  assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "playing", onScreen: true }, "here he is");
+  assert.ok(b.changes > changes, "and onChange says so");
+  b.visits.sendGuestHome();
+  assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "leaving", onScreen: true }, "still here while he leaves");
+  assert.ok(await until(w, () => idle(b), { max: 8000 }));
+
+  // A window that never opens: he is never on screen.
+  w.say(A, B, { t: "visit-ask", visitId: "v2", mode: "box" });
+  w.say(A, B, { t: "visit-start", visitId: "v2" });
+  b.guests[1].failOpen = true;
+  const seen = [];
+  for (let i = 0; i < 10 && !idle(b); i++) {
+    seen.push(b.visits.state().guest.onScreen);
+    await w.clock.advance(10);
+  }
+  assert.ok(idle(b));
+  assert.ok(seen.length > 0 && seen.every((value) => value === false), JSON.stringify(seen));
 });
 
 // ── who may visit whom ──
@@ -922,7 +952,7 @@ test("the ask gives up after 10 s without an answer, and the host after 10 s wit
     const w = world({ manual: [A] });
     const b = w.nodes[B];
     w.say(A, B, { t: "visit-ask", visitId: "v1", mode: "box" });
-    assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "expecting" });
+    assert.deepEqual(b.visits.state().guest, { friendId: A, phase: "expecting", onScreen: false });
     assert.equal(b.pet.socialFlag, true);
     await w.clock.advance(9_900);
     assert.equal(b.visits.state().guest.phase, "expecting");

@@ -243,14 +243,15 @@ function fakeVisitPet(h) {
   return pet;
 }
 
-// A guest window (src/friends/guest-window.js) that opens and stays: the
-// visit waits on it, so whatever ends it comes from the test.
+// A guest window (src/friends/guest-window.js) that opens when the test says
+// so (arrive) and stays: the visit waits on it, so whatever ends it comes
+// from the test.
 function fakeVisitGuest(h, options) {
-  const g = { options, friendId: options.friendId, worn: [], closed: false, look: null };
+  const g = { options, friendId: options.friendId, worn: [], closed: false, look: null, arrive: null };
   g.open = (o) => {
     h.log.push(["guest-open", o.name]);
     g.look = o.look;
-    return new Promise(() => {});
+    return new Promise((resolve) => { g.arrive = (ok = true) => resolve(ok); });
   };
   g.play = () => new Promise(() => {});
   g.walk = () => new Promise(() => {});
@@ -1488,6 +1489,8 @@ test("visit, call back and send home from the snapshot's visit, by name", async 
   // Bia comes over; Send home makes her climb into her box at once.
   const guest = receive(h, bia, "v2");
   assert.deepEqual(h.log.filter((e) => e[0] === "guest-open"), [["guest-open", "Bia"]]);
+  guest.arrive();
+  await flush();
   assert.deepEqual(h.service.snapshot().visit, { away: null, guest: "Bia", underWay: true });
   assert.equal(h.service.canVisit(), false);
   assert.deepEqual(await h.service.action({ op: "send-home" }), OK);
@@ -1508,6 +1511,41 @@ test("visit, call back and send home from the snapshot's visit, by name", async 
   await h.service.sync();
   assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "off" });
   assert.equal(h.service.canVisit(), false);
+});
+
+test("a friend is our guest only once her window has opened; Visit is off from her ask on", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  h.link.emit("message", { id: bia.id, message: { t: "visit-ask", visitId: "v1", mode: "box" } });
+  assert.equal(h.link.messages("visit-yes").length, 1);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: true }, "expected, not here yet");
+  assert.equal(h.service.canVisit(), false, "no visit of our own meanwhile");
+  assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "busy" });
+  h.link.emit("message", { id: bia.id, message: { t: "visit-start", visitId: "v1" } });
+  assert.equal(h.guests.length, 1);
+  await flush();
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: true }, "her window is still opening");
+  h.clock.advance(1000);
+  const changes = h.changes;
+  h.guests[0].arrive();
+  await flush();
+  h.clock.advance(1000);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: "Bia", underWay: true }, "here she is");
+  assert.ok(h.changes > changes, "the menu and the Friends tab hear of it");
+  assert.equal(h.service.canVisit(), false);
+
+  // A window that does not open: she was never here.
+  h.link.emit("message", { id: bia.id, message: { t: "visit-recall", visitId: "v1" } });
+  h.clock.advance(4000);
+  assert.equal(h.guests[0].closed, true);
+  const other = onlineFriend(h, "Cid");
+  h.link.emit("message", { id: other.id, message: { t: "visit-ask", visitId: "c1", mode: "box" } });
+  h.link.emit("message", { id: other.id, message: { t: "visit-start", visitId: "c1" } });
+  assert.equal(h.guests.length, 2);
+  h.guests[1].arrive(false);
+  await flush();
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: false });
 });
 
 test("canHost is asked whether a guest is here: free for idle only matters before one comes", async (t) => {
@@ -1746,6 +1784,9 @@ test("two Clawds asking each other at once: the lower id goes, the other hears b
     [low.name, "visit-start", undefined],
   ]);
   assert.deepEqual(low.service.snapshot().visit, { away: high.name, guest: null, underWay: true }, "the lower id travels");
+  assert.equal(high.guests.length, 1);
+  high.guests[0].arrive();
+  await flush();
   assert.deepEqual(high.service.snapshot().visit, { away: null, guest: low.name, underWay: true }, "the other hosts him");
   assert.deepEqual([low.bubble.shown.length, high.bubble.shown.length], [0, 0], "a crossed ask that gave way is no refusal");
   assert.equal(high.guests.length, 1);
