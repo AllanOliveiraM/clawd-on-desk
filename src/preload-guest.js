@@ -1,6 +1,6 @@
 "use strict";
 
-// The guest page's only way out: three messages in from main, four out, each
+// The guest page's only way out: three messages in from main, five out, each
 // checked before it leaves.
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -32,5 +32,10 @@ contextBridge.exposeInMainWorld("guest", {
   },
   menu() {
     ipcRenderer.send("guest:menu");
+  },
+  // Whether the pointer is on his body, so that main lets only that part of
+  // the window take the mouse.
+  pointer(onBody) {
+    if (typeof onBody === "boolean") ipcRenderer.send("guest:pointer", { onBody });
   },
 });

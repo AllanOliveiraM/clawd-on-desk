@@ -105,7 +105,11 @@ function createTopmostRuntime(options = {}) {
   // { win, getBodyRect, setDodgeFallback }. They get the same private Space
   // as the main pet and step back for text-input bubbles the same way, but
   // keep their own state so the main pet's dodge stays paired.
-  const getCompanionPetWindows = options.getCompanionPetWindows || (() => []);
+  // A visiting friend's Clawd (src/friends/guest-window.js windows()) is one
+  // of them for all of this, listed after the user's own companion pets.
+  const getOwnCompanionPetWindows = options.getCompanionPetWindows || (() => []);
+  const getGuestPetWindows = options.getGuestPetWindows || (() => []);
+  const getCompanionPetWindows = () => [...(getOwnCompanionPetWindows() || []), ...(getGuestPetWindows() || [])];
   const keepOutOfTaskbar = options.keepOutOfTaskbar || (() => {});
   // #1275: master always-on-top preference for the pet body (render + hit
   // windows). When false, every path that would put the pet back into the

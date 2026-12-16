@@ -226,7 +226,9 @@ async function main() {
   const run = (fn, ...args) => win.webContents.executeJavaScript(`(${fn})(${args.map((arg) => JSON.stringify(arg)).join(",")})`);
   const shownSeq = (seq) => sent.some((entry) => entry.channel === "guest:shown" && entry.args[0] && entry.args[0].seq === seq);
   let seq = 0;
-  const visualFor = (file, { mirror = false, url = svgUrl(file) } = {}) => ({ seq: ++seq, url, file, rect: rectFor(file), mirror });
+  const visualFor = (file, { mirror = false, url = svgUrl(file), body } = {}) => ({
+    seq: ++seq, url, file, rect: rectFor(file), mirror, ...(body !== undefined ? { body } : {}),
+  });
   const shot = async (name) => {
     if (SHOTS) fs.writeFileSync(path.join(SHOTS, `guest-${name}-${SCALE}x.png`), (await win.webContents.capturePage()).toPNG());
   };
@@ -258,7 +260,7 @@ async function main() {
     module: "undefined",
     electronAPI: "undefined",
     ipcRenderer: "undefined",
-    api: ["click", "menu", "onRotation", "onShow", "onWear", "ready", "shown"],
+    api: ["click", "menu", "onRotation", "onShow", "onWear", "pointer", "ready", "shown"],
     csp: isolation.csp,
   });
   assert.match(isolation.csp, /default-src 'none'/);
@@ -271,12 +273,16 @@ async function main() {
     window.guest.shown("1");
     window.guest.shown(-1);
     window.guest.shown(7);
+    window.guest.pointer("yes");
+    window.guest.pointer({ onBody: true });
+    window.guest.pointer(true);
     window.guest.menu("anything");
   });
   await until(() => sent.some((entry) => entry.channel === "guest:menu"), "guest:menu");
   assert.deepEqual(sent, [
     { channel: "guest:click", args: [{ side: "left" }] },
     { channel: "guest:shown", args: [{ seq: 7 }] },
+    { channel: "guest:pointer", args: [{ onBody: true }] },
     { channel: "guest:menu", args: [] },
   ]);
 
@@ -448,6 +454,47 @@ async function main() {
     { channel: "guest:click", args: [{ side: "right" }] },
     { channel: "guest:menu", args: [] },
   ]);
+
+  // With his body known, only his body counts: the page says when the
+  // pointer is on him (main then lets the window take the mouse), and a click
+  // or a right click anywhere else in the window is nobody's.
+  await show("clawd-idle-follow.svg", { body: { left: 0.25, top: 0.6, right: 0.75, bottom: 0.95 } });
+  sent.length = 0;
+  const pointed = await run(() => {
+    const fire = (type, clientX, clientY, button = 0, target = document.body) => target.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX, clientY, button,
+    }));
+    fire("mousemove", 10, 10);
+    fire("mousemove", 90, 150);
+    fire("mousemove", 92, 151);
+    // Inside the margin a pointer that is on him stays on him.
+    fire("mousemove", 100, 108);
+    fire("mousemove", 100, 60);
+    fire("click", 10, 10);
+    const menu = !fire("contextmenu", 10, 10, 2);
+    fire("mousemove", 140, 180);
+    fire("click", 90, 150);
+    fire("click", 140, 180);
+    fire("contextmenu", 140, 180, 2);
+    document.documentElement.dispatchEvent(new MouseEvent("mouseleave"));
+    return { menu };
+  });
+  await until(() => sent.filter((entry) => entry.channel === "guest:pointer").length >= 4, "the pointer reports");
+  assert.equal(pointed.menu, true, "no default menu off his body either");
+  assert.deepEqual(sent, [
+    { channel: "guest:pointer", args: [{ onBody: true }] },
+    { channel: "guest:pointer", args: [{ onBody: false }] },
+    { channel: "guest:pointer", args: [{ onBody: true }] },
+    { channel: "guest:click", args: [{ side: "left" }] },
+    { channel: "guest:click", args: [{ side: "right" }] },
+    { channel: "guest:menu", args: [] },
+    { channel: "guest:pointer", args: [{ onBody: false }] },
+  ]);
+  // A body that makes no sense is no body: the whole window counts, as before.
+  await show("clawd-idle-follow.svg", { body: { left: 0.9, top: 0.2, right: 0.1, bottom: Infinity } });
+  sent.length = 0;
+  await run(() => document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 0 })));
+  await until(() => sent.some((entry) => entry.channel === "guest:click"), "a click with no body");
 
   // One requestAnimationFrame for every piece, and none once nothing is worn.
   const loop = await run(async ({ slots: worn, visual, slow }) => {

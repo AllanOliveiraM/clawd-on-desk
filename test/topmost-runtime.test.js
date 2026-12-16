@@ -1711,6 +1711,36 @@ describe("companion pets on macOS (PR #1434 follow-up)", () => {
       assert.strictEqual(companion.win.calls.length, 2, "an unknown window changes nothing");
     });
 
+    it("a visiting friend's Clawd is one of the companions: same level, same step back, written before the main pet", () => {
+      const companion = makeCompanion("companion", asideBody);
+      // His body over the text bubble of the setup.
+      const guest = makeCompanion("guest", { x: 150, y: 150, width: 100, height: 100 });
+      let guests = [guest];
+      const { order, runtime } = makeCompanionSetup({ companions: [companion], getGuestPetWindows: () => guests });
+
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(order.slice(0, 3), [
+        ["companion", "setAlwaysOnTop", true, MAC_LEVEL], ["companion", "applyStationary", 1499],
+        ["guest", "deDelegate", 0],
+      ], "the guest steps behind the bubble his body covers, before the main pet is written");
+      assert.deepStrictEqual(order[3], ["pet", "setAlwaysOnTop", true, MAC_LEVEL]);
+
+      guest.win.calls.length = 0;
+      guest.getBodyRect = () => asideBody;
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(guest.win.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1499]]);
+
+      guest.win.calls.length = 0;
+      runtime.refreshCompanionPet(guest.win);
+      assert.deepStrictEqual(guest.win.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1499]],
+        "a guest just shown gets his level at once");
+
+      guests = [];
+      guest.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(guest.win.calls, [], "gone home, he is not written any more");
+    });
+
     it("PR #1434 follow-up: the replay handles the companions before the main pet, its hit window and the bubbles", () => {
       const companion = makeCompanion("companion", asideBody);
       const { bubble, order, runtime } = makeCompanionSetup({ companions: [companion] });
