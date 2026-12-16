@@ -445,6 +445,43 @@ async function main() {
     { op: "cancel-invite" },
   ]);
 
+  // Invitations to us are patched in place by inviteId: whatever else
+  // changes, a card keeps its node, the keyboard and the code being read.
+  const cards = await run(async () => {
+    const NINA = { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" };
+    const EVE = { inviteId: "eeeeeeeeeeeeeeee", name: "Eve", code: "111111" };
+    await page.push({ incoming: NINA });
+    const card = page.$(".friends-incoming");
+    const accept = page.button(card, "friendsAccept");
+    accept.focus();
+    await page.push({ inviteResult: { status: "declined" } });
+    await page.push({ inviting: { via: "address" }, inviteResult: null });
+    await page.push({ invite: { name: "Dona Formiga", code: "105377" } });
+    await page.push({ incoming: { ...NINA } });
+    const seen = { kept: page.$(".friends-incoming") === card, focused: document.activeElement === accept };
+    // Several at once: a new card joins, an ended one goes, the rest stay.
+    await page.push({ incoming: [NINA, EVE] });
+    const both = page.$$(".friends-incoming");
+    seen.both = [both.length, both[0] === card, document.activeElement === accept, page.$(".friends-code", both[1]).textContent];
+    page.button(both[1], "friendsDecline").focus();
+    await page.push({ incoming: [EVE] });
+    seen.ended = [page.$$(".friends-incoming").length, page.$(".friends-incoming") === both[1], card.isConnected,
+      document.activeElement === page.button(both[1], "friendsDecline")];
+    await page.press(both[1], "friendsAccept");
+    seen.actions = page.actions.splice(0);
+    await page.push({ incoming: null, invite: null, inviting: null });
+    seen.none = page.$$(".friends-incoming, .friends-invite").length;
+    return seen;
+  });
+  assert.deepEqual(cards, {
+    kept: true,
+    focused: true,
+    both: [2, true, true, "111 111"],
+    ended: [1, true, false, true],
+    actions: [{ op: "answer-invite", inviteId: "eeeeeeeeeeeeeeee", accept: true }],
+    none: 0,
+  });
+
   // Waving, removing, blocking: the page asks; main confirms in a native box.
   const people = await run(async () => {
     const bia = page.row("friend", "aaaaaaaaaaaaaaaa");

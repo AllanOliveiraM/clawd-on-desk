@@ -167,32 +167,48 @@
 
   // ---- lists that update in place ----
 
-  // Rows are kept by id and only touched where they changed, so the button
-  // under the cursor or the keyboard stays where it is while the network talks.
-  // `empty` stands in for no rows, when given.
-  function reconcile(rows, wrap, items, build, empty = null) {
+  // Rows (and invitation cards) are kept by key and only touched where they
+  // changed, so the button under the cursor or the keyboard, or a code being
+  // read, stays where it is while the network talks. Returns their nodes in
+  // order; `build(item)` gives { element, update(item) }.
+  function keep(parts, items, keyOf, build) {
     const seen = new Set();
     const nodes = [];
     for (const item of items) {
-      if (!item || typeof item.id !== "string" || seen.has(item.id)) continue;
-      seen.add(item.id);
-      let row = rows.get(item.id);
-      if (!row) {
-        row = build(item);
-        rows.set(item.id, row);
+      const key = item && typeof item === "object" ? keyOf(item) : null;
+      if (typeof key !== "string" || !key || seen.has(key)) continue;
+      seen.add(key);
+      let part = parts.get(key);
+      if (!part) {
+        part = build(item);
+        parts.set(key, part);
       }
-      row.update(item);
-      nodes.push(row.element);
+      part.update(item);
+      nodes.push(part.element);
     }
-    for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
-    const next = nodes.length || !empty ? nodes : [empty];
-    const current = Array.from(wrap.children);
-    if (next.length === current.length && next.every((node, index) => node === current[index])) return;
+    for (const key of [...parts.keys()]) if (!seen.has(key)) parts.delete(key);
+    return nodes;
+  }
+
+  // Puts exactly `nodes` in `wrap`, moving as little as it can: what left is
+  // taken out, what is new goes in, and a node stays put unless the order changed.
+  function place(wrap, nodes) {
+    const wanted = new Set(nodes);
+    for (const node of Array.from(wrap.children)) if (!wanted.has(node)) node.remove();
     const focused = document.activeElement;
-    wrap.replaceChildren(...next);
+    nodes.forEach((node, index) => {
+      if (wrap.children[index] !== node) wrap.insertBefore(node, wrap.children[index] || null);
+    });
+    // A node that moved lost the keyboard on the way.
     if (focused && focused !== document.body && focused.isConnected && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
     }
+  }
+
+  // `empty` stands in for no rows, when given.
+  function reconcile(rows, wrap, items, build, empty = null) {
+    const nodes = keep(rows, items, (item) => item.id, build);
+    place(wrap, nodes.length || !empty ? nodes : [empty]);
   }
 
   function buildRow(kind, id) {
@@ -348,59 +364,75 @@
 
   // ---- invitation cards ----
 
-  function buildCard(className, title, code, hint) {
-    const card = el("div", `friends-card ${className}`);
-    card.appendChild(el("p", "friends-card-title", title));
-    card.appendChild(el("p", "friends-code", formatCode(code)));
-    card.appendChild(el("p", "friends-card-hint", hint));
+  // Each card is built once and patched in place (setText only writes what changed).
+  function buildCard(className, hint) {
+    const element = el("div", `friends-card ${className}`);
+    const title = el("p", "friends-card-title");
+    const code = el("p", "friends-code");
+    element.append(title, code, el("p", "friends-card-hint", hint));
     const actions = el("div", "friends-card-actions");
-    card.appendChild(actions);
-    return { card, actions };
+    element.appendChild(actions);
+    return { element, title, code, actions };
   }
 
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  // An invitation to us, kept by its inviteId: answered by that id only.
   function buildIncomingCard(incoming) {
-    const { card, actions } = buildCard(
-      "friends-incoming",
-      fill("friendsIncomingTitle", { name: nameOf(incoming) }),
-      incoming.code,
-      t("friendsIncomingHint"),
-    );
-    const answer = (accept, button) => busy(button, () => act({ op: "answer-invite", inviteId: incoming.inviteId, accept }));
+    const { inviteId } = incoming;
+    const { element, title, code, actions } = buildCard("friends-incoming", t("friendsIncomingHint"));
+    element.dataset.inviteId = inviteId;
+    const answer = (accept, button) => busy(button, () => act({ op: "answer-invite", inviteId, accept }));
     const accept = helpers.buildButton({ labelKey: "friendsAccept", tone: "accent", onClick: () => void answer(true, accept) });
     const decline = helpers.buildButton({ labelKey: "friendsDecline", onClick: () => void answer(false, decline) });
     // Someone who keeps asking: main confirms, then that Clawd cannot ask again.
     const block = helpers.buildButton({
       labelKey: "friendsBlock",
       tone: "danger",
-      onClick: () => void busy(block, () => act({ op: "block-invite", inviteId: incoming.inviteId })),
+      onClick: () => void busy(block, () => act({ op: "block-invite", inviteId })),
     });
-    block.setAttribute("aria-label", fill("friendsBlockName", { name: nameOf(incoming) }));
     actions.append(accept, decline, block);
-    return card;
+    return {
+      element,
+      update(next) {
+        setText(title, fill("friendsIncomingTitle", { name: nameOf(next) }));
+        setText(code, formatCode(next.code));
+        block.setAttribute("aria-label", fill("friendsBlockName", { name: nameOf(next) }));
+      },
+    };
   }
 
-  function buildInviteCard(invite) {
-    const { card, actions } = buildCard(
-      "friends-invite",
-      fill("friendsInviting", { name: nameOf(invite) }),
-      invite.code,
-      t("friendsInvitingHint"),
-    );
+  // Ours, once its code is here.
+  function buildInviteCard() {
+    const { element, title, code, actions } = buildCard("friends-invite", t("friendsInvitingHint"));
     const cancel = helpers.buildButton({
       labelKey: "friendsCancel",
       onClick: () => void busy(cancel, () => act({ op: "cancel-invite" })),
     });
     actions.appendChild(cancel);
-    card.cancel = cancel; // the keyboard lands here when the row's "Inviting…" goes
-    return card;
+    return {
+      element,
+      cancel, // the keyboard lands here when the row's "Inviting…" goes
+      update(next) {
+        setText(title, fill("friendsInviting", { name: nameOf(next) }));
+        setText(code, formatCode(next.code));
+      },
+    };
   }
 
-  function buildResultLine(result) {
-    const kind = RESULTS[result.status];
-    if (!kind) return null;
-    const line = helpers.buildStatusLine({ tone: kind.tone, text: fill(kind.key, { name: nameOf(result) }) });
+  // How our last invitation ended, for 10 s.
+  function buildResultLine() {
+    const line = helpers.buildStatusLine({ tone: "off", text: "" });
     line.element.classList.add("friends-result");
-    return line.element;
+    return {
+      element: line.element,
+      update(result) {
+        const kind = RESULTS[result.status];
+        line.setStatus({ tone: kind.tone, text: fill(kind.key, { name: nameOf(result) }) });
+      },
+    };
   }
 
   // ---- the page ----
@@ -566,16 +598,30 @@
     addressSection.classList.add("friends-address-section");
     body.appendChild(addressSection);
 
-    let shownInvites = null;
+    // Invitations to us by inviteId (main sends one, or a list), then ours,
+    // then how the last one ended: each patched in place, never rebuilt together.
+    const incomingCards = new Map();
+    let inviteCard = null;
+    let resultLine = null;
     function syncInvites(snapshot) {
-      const key = JSON.stringify([snapshot.incoming, snapshot.invite, snapshot.inviteResult]);
-      if (key === shownInvites) return;
-      shownInvites = key;
-      const cards = [];
-      if (snapshot.incoming && typeof snapshot.incoming === "object") cards.push(buildIncomingCard(snapshot.incoming));
-      if (isObject(snapshot.invite)) cards.push(buildInviteCard(snapshot.invite));
-      if (snapshot.inviteResult && typeof snapshot.inviteResult === "object") cards.push(buildResultLine(snapshot.inviteResult));
-      invites.replaceChildren(...cards.filter(Boolean));
+      const incoming = Array.isArray(snapshot.incoming) ? snapshot.incoming : [snapshot.incoming];
+      const nodes = keep(incomingCards, incoming.filter(isObject), (item) => item.inviteId, buildIncomingCard);
+      if (isObject(snapshot.invite)) {
+        if (!inviteCard) inviteCard = buildInviteCard();
+        inviteCard.update(snapshot.invite);
+        nodes.push(inviteCard.element);
+      } else {
+        inviteCard = null;
+      }
+      const result = snapshot.inviteResult;
+      if (isObject(result) && RESULTS[result.status]) {
+        if (!resultLine) resultLine = buildResultLine();
+        resultLine.update(result);
+        nodes.push(resultLine.element);
+      } else {
+        resultLine = null;
+      }
+      place(invites, nodes);
     }
 
     function syncHere(snapshot) {
@@ -611,8 +657,7 @@
       sendSpot.sync(!!outgoing.waiting && outgoing.waiting.via === "address");
       if (focusLost) {
         focusLost = false;
-        const card = invites.querySelector(".friends-invite");
-        if (card && card.cancel) card.cancel.focus({ preventScroll: true });
+        if (inviteCard) inviteCard.cancel.focus({ preventScroll: true });
       }
       syncHere(snapshot);
     };
