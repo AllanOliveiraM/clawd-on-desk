@@ -248,11 +248,37 @@ function fakeVisits(h) {
         h.goes.push(id);
         return h.goResult;
       },
+      // A throw at an outer edge asks the friend it goes to (phase C).
+      throwTo(id, options) {
+        h.throws.push([id, options]);
+        return { ok: true };
+      },
+      withdrawThrow() { return false; },
+      wallHit() { return false; },
+      hatChanged() {},
       state: () => ({ away: h.away, guest: h.guest }),
       receive() {},
       friendOffline() {},
       recall() {},
       sendGuestHome() {},
+      dispose() {},
+    };
+  };
+}
+
+// The ball game, as the service sees it: a rally that is on while h.rallyOn,
+// and whose end the test reports through h.rallyOptions.onEnd.
+function fakeRally(h) {
+  return (options) => {
+    h.rallyOptions = options;
+    return {
+      serve: () => ({ ok: true }),
+      receive() {},
+      cancel() { h.rallyOn = false; },
+      active: () => h.rallyOn,
+      state: () => (h.rallyOn ? { friendId: h.rallyWith, n: 3 } : null),
+      record: () => 0,
+      friendOffline() {},
       dispose() {},
     };
   };
@@ -279,6 +305,11 @@ function setup(t, { start = NOON, personality = "playful", lang = "en" } = {}) {
     guest: null,
     visitOptions: null,
     link: null,
+    throws: [],
+    rallyOn: false,
+    rallyWith: null,
+    rallyOptions: null,
+    rallies: [], // what onRallyEnd heard
   };
   h.service = createFriendsService({
     filePath: h.filePath,
@@ -301,6 +332,17 @@ function setup(t, { start = NOON, personality = "playful", lang = "en" } = {}) {
       hasArt: () => true,
       canWander: () => h.wander,
     },
+    ball: {
+      pet: {},
+      openBall: () => null,
+      canPlay: () => true,
+      canStart: () => true,
+      getHostBounds: () => null,
+      getWorkArea: () => null,
+      outerSide: () => "right",
+      personality: () => h.personality,
+    },
+    onRallyEnd: (result) => h.rallies.push(result),
     deps: {
       timers: clock.timers,
       now: clock.now,
@@ -311,6 +353,7 @@ function setup(t, { start = NOON, personality = "playful", lang = "en" } = {}) {
       },
       createDiscovery: fakeDiscovery,
       createVisits: fakeVisits(h),
+      createRally: fakeRally(h),
       networkInterfaces: () => ({}),
     },
   });
@@ -394,9 +437,14 @@ test("a visit knows how good friends they are", async (t) => {
   const h = setup(t);
   await h.service.sync();
   const bia = h.befriend("Bia", { points: 35 });
-  assert.equal(h.visitOptions.getFriend(bia).level, 2);
+  // The director asks the level by friendLevel (hug from 2, hatHeist from 1).
+  assert.equal(h.visitOptions.friendLevel(bia), 2);
+  h.store().update(bia, { points: 12 });
+  assert.equal(h.visitOptions.friendLevel(bia), 1);
   h.store().update(bia, { points: 3 });
-  assert.equal(h.visitOptions.getFriend(bia).level, 0);
+  assert.equal(h.visitOptions.friendLevel(bia), 0);
+  assert.equal(h.visitOptions.friendLevel("ffffffffffffffff"), 0, "nobody we know");
+  assert.equal("level" in h.visitOptions.getFriend(bia), false, "one way to ask it, not two");
 });
 
 test("a friendship that grows says so once, by name and level, never during Do Not Disturb", async (t) => {
@@ -575,4 +623,136 @@ test("the news waits up to 30 s for a free bubble, and gives up the moment Do No
   clock.advance(7000);
   assert.equal(shown.isOpen(), false);
   assert.equal(free.visible, false);
+});
+
+// ── phase C, wired together (task C5) ──
+
+test("a stolen hat and a ball rally make a friendship grow, and the rally's record is the saved one", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = h.befriend("Bia", { points: 5 });
+  h.store().update(bia, { recordBall: 9 });
+
+  // A hat changed heads with Bia (either side): +2.
+  h.visitOptions.onHatTaken(bia);
+  assert.equal(h.store().get(bia).points, 7);
+  assert.deepEqual(h.mine(bia).counts, { hat: 1 });
+
+  // A rally of 4 with her: +2, and the record stays 9, the saved one,
+  // whatever the rally module kept in memory this session.
+  h.rallyOptions.onEnd({ friendId: bia, n: 4, winner: "me", record: 4, newRecord: true });
+  assert.equal(h.store().get(bia).points, 9);
+  assert.deepEqual(h.mine(bia).counts, { hat: 1, ball: 1 });
+  assert.equal(h.store().get(bia).recordBall, 9);
+  const shown = h.bubble.shown.at(-1);
+  assert.match(shown.message, /Your record together: 9\./);
+  assert.doesNotMatch(shown.message, /New record/);
+  assert.deepEqual(h.rallies, [{ friendId: bia, n: 4, winner: "me" }]);
+
+  // A longer one beats it, and is saved.
+  h.clock.advance(10_000);
+  h.bubble.hideForPolicy();
+  h.rallyOptions.onEnd({ friendId: bia, n: 12, winner: "friend", record: 12, newRecord: true });
+  assert.equal(h.store().get(bia).recordBall, 12);
+  assert.equal(h.store().get(bia).points, 11);
+  assert.match(h.bubble.shown.at(-1).message, /New record together: 12!/);
+  h.store().flush();
+  const saved = JSON.parse(fs.readFileSync(h.filePath, "utf8")).friends.find((f) => f.id === bia);
+  assert.deepEqual([saved.recordBall, saved.counts], [12, { hat: 1, ball: 2 }]);
+});
+
+test("a throw goes to the best friend online: most points, then the latest visit, then who came online first", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = h.befriend("Bia", { points: 4 });
+  const caio = h.befriend("Caio", { points: 12 });
+  const dani = h.befriend("Dani", { points: 12 });
+  h.befriend("Edu", { points: 50, visits: false }); // takes no visits
+  h.befriend("Fê", { points: 60, online: false });
+  const THROW = { flight: 1, side: "right", speed: 2000, etaMs: 300, outer: true };
+  const target = () => {
+    h.throws.length = 0;
+    h.service.noteThrow({ ...THROW });
+    return h.throws.map(([id]) => id);
+  };
+  assert.deepEqual(target(), [caio], "a tie on points: who came online first");
+  // The visit with Dani is the latest one (onVisited also gives her +3).
+  h.store().update(dani, { lastVisitAt: NOON - 5 * MIN });
+  h.store().update(caio, { lastVisitAt: NOON - 50 * MIN });
+  assert.deepEqual(target(), [dani], "a tie on points: the latest visit");
+  h.visitOptions.onVisited(bia); // Bia: 4 + 3, and now the latest visit
+  assert.deepEqual(target(), [dani], "points come first");
+  h.service.noteMoment(bia, "visit");
+  h.service.noteMoment(bia, "visit"); // 13
+  assert.deepEqual(target(), [bia]);
+});
+
+test("no visit on his own while a ball is in the air", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = h.befriend("Bia");
+  h.rallyOn = true;
+  h.rallyWith = bia;
+  h.clock.advance(10 * MIN);
+  assert.deepEqual(h.goes, [], "the draw waits for the rally to end");
+  h.rallyOn = false;
+  h.clock.advance(10 * MIN);
+  assert.deepEqual(h.goes, [bia]);
+});
+
+test("a visit on his own that went ahead leaves no quiet mark behind for the next ask", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = h.befriend("Bia");
+  h.clock.advance(10 * MIN);
+  assert.deepEqual(h.goes, [bia]);
+  // She said yes: he is on his way, then home again.
+  h.away = { friendId: bia, phase: "leaving" };
+  h.visitOptions.onChange();
+  h.away = { friendId: bia, phase: "away" };
+  h.visitOptions.onChange();
+  h.away = null;
+  h.visitOptions.onChange();
+  // Whatever asks her next and comes to nothing was asked by someone.
+  h.visitOptions.onRefused(bia, "busy");
+  assert.equal(h.bubble.shown.length, 1, "the refusal is said");
+  assert.match(h.bubble.shown[0].message, /⁨Bia⁩/);
+
+  // One that is still waiting for its answer keeps its quiet.
+  h.clock.advance(10 * MIN);
+  assert.equal(h.goes.length, 2);
+  h.away = { friendId: bia, phase: "asking" };
+  h.visitOptions.onChange();
+  h.away = null;
+  h.visitOptions.onRefused(bia, "busy");
+  h.clock.advance(10_000);
+  assert.equal(h.bubble.shown.length, 1, "nobody asked for that one");
+});
+
+test("a friendship that grows while he is away at a friend's says so once he is home", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = h.befriend("Bia", { points: 9 });
+  h.away = { friendId: bia, phase: "away" };
+  h.service.noteMoment(bia, "hat"); // 11: Pals, heard in the box on the way home
+  h.clock.advance(6000);
+  assert.deepEqual(h.bubble.shown, [], "no bubble beside the box");
+  h.away = { friendId: bia, phase: "returning" };
+  h.clock.advance(2000);
+  assert.deepEqual(h.bubble.shown, [], "nor while he climbs out");
+  h.away = null;
+  h.clock.advance(2000);
+  assert.equal(h.bubble.shown.length, 1);
+  assert.match(`${h.bubble.shown[0].title} ${h.bubble.shown[0].message}`, /Pals/);
+
+  // Away past the 30 s it waits: the news is let go, the level stays.
+  h.bubble.hideForPolicy();
+  h.store().update(bia, { points: 29 });
+  h.away = { friendId: bia, phase: "away" };
+  h.service.noteMoment(bia, "visit"); // 32: Friends
+  h.clock.advance(40_000);
+  h.away = null;
+  h.clock.advance(60_000);
+  assert.equal(h.bubble.shown.length, 1);
+  assert.equal(h.mine(bia).level, 2);
 });

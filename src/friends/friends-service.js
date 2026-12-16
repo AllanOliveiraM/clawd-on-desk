@@ -507,13 +507,15 @@ function createFriendsService({
   }
 
   // Never while closing, never during Do Not Disturb (it is not kept for
-  // later); it waits a little for a free bubble.
+  // later); it waits a little for a free bubble, and while he is away at a
+  // friend's (or climbing out of his box) it waits for him to be home.
   function noteLevelUp(id, level) {
     if (closing || !bubble || !bubble.updateBubble || quiet()) return;
     const friend = store.get(id);
     if (!friend) return;
     const handle = showLevelUpBubble(friend.name, level, {
       updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers, isQuiet: quiet,
+      isHeld: () => up() && !!visitState().away,
     });
     if (handle) levelBubbles.add(handle);
   }
@@ -577,8 +579,13 @@ function createFriendsService({
       look: profile ? { ...profile.look } : {},
       personality: profile ? profile.personality : null,
       visits: !!profile && profile.visits === true && onlineIds().has(id),
-      level: levelOf(friend.points), // the skits two Clawds may play
     };
+  }
+
+  // How good friends we are (0 to 3), for the skits two Clawds may play.
+  function friendLevelOf(id) {
+    const friend = up() && isId(id) ? store.get(id) : null;
+    return friend ? levelOf(friend.points) : 0;
   }
 
   function openGuest(options) {
@@ -615,16 +622,24 @@ function createFriendsService({
         timers,
         now,
         random,
-        onChange: () => changed(),
+        onChange: () => {
+          settleSpontaneous();
+          changed();
+        },
         onRefused: (id) => noteVisitRefused(id),
         onVisited: (id) => noteVisited(id),
+        // The host's level with his guest decides the skits (hatHeist from
+        // 1, hug from 2).
+        friendLevel: (id) => friendLevelOf(id),
         selfId: () => selfId,
         personality: () => hooks.personality(),
         hasArt: (key) => hooks.hasArt(key) === true,
         skit: hooks.skit || null,
         setHead: typeof hooks.setHead === "function" ? (value) => hooks.setHead(value) : null,
         ownHat: () => (typeof hooks.ownHat === "function" ? hooks.ownHat() : "none"),
+        // A hat changed heads: a moment of the friendship, on each side.
         onHatTaken: (id) => {
+          moment(id, "hat");
           if (typeof hooks.onHatTaken === "function") hooks.onHatTaken(id);
         },
         onHatLoan: (id, kind) => noteHatLoan(id, kind),
@@ -633,6 +648,14 @@ function createFriendsService({
       visits = null;
       console.warn("Clawd friends: visits could not start");
     }
+  }
+
+  // The visit nobody asked for got its yes (he is on his way): the quiet
+  // mark was for that ask only, so a later ask is nobody's but the person's.
+  function settleSpontaneous() {
+    if (spontaneousAsk === null) return;
+    const away = visitState().away;
+    if (away && away.friendId === spontaneousAsk && away.phase !== "asking") spontaneousAsk = null;
   }
 
   // Our visit came to nothing after all (the friend said no, or never
@@ -712,7 +735,7 @@ function createFriendsService({
     if (!visits || closing) return;
     const { visits: hosting, spontaneous } = config();
     if (hosting !== true || spontaneous !== true || hook("canWander") !== true) return;
-    if (inviting || invite || incoming) return;
+    if (inviting || invite || incoming || rallyActive()) return;
     const state = visitState();
     if (state.away || state.guest) return;
     const t = now();
@@ -883,14 +906,24 @@ function createFriendsService({
     return friend ? friend.name : "Clawd";
   }
 
-  // The score and the pair's record in the bubble; then whoever counts it
-  // (friendship points and the saved record come in task C5).
+  // The score and the pair's record in the bubble: the record is the one
+  // saved with the friend (recordBall), which this rally may raise. Then the
+  // rally is a moment of the friendship (its level-up news waits for the
+  // score to go), and whoever else counts it hears of it.
   function rallyEnded({ friendId, n, winner, record, newRecord }) {
+    const friend = up() && isId(friendId) ? store.get(friendId) : null;
+    const before = friend ? friend.recordBall || 0 : null;
+    const best = before === null ? { record, newRecord }
+      : { record: Math.max(before, Number.isInteger(n) ? n : 0), newRecord: Number.isInteger(n) && n > before };
     if (up() && !closing && bubble && bubble.updateBubble && !quiet()) {
-      const handle = showRallyBubble(friendName(friendId), { n, winner, record, newRecord }, {
+      const handle = showRallyBubble(friendName(friendId), { n, winner, ...best }, {
         updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
       });
       if (handle) ballBubble = handle;
+    }
+    if (friend) {
+      noteBallRecord(friendId, n);
+      moment(friendId, "ball");
     }
     if (typeof onRallyEnd !== "function") return;
     try {

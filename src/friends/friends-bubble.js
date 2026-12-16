@@ -328,9 +328,10 @@ function showVisitRefusedBubble(name, { updateBubble, t, lang, timers } = {}) {
 
 // Waits for a free bubble, a look every 2 s for at most 30 s, and gives up
 // at once if Do Not Disturb is on (isQuiet): news worth having, not worth
-// keeping. Then like a wave, for 7 s.
+// keeping. isHeld (he is away) waits like a busy bubble. Then like a wave,
+// for 7 s.
 function showLevelUpBubble(name, level, {
-  updateBubble, t, lang, timers = { setTimeout, clearTimeout }, isQuiet = null,
+  updateBubble, t, lang, timers = { setTimeout, clearTimeout }, isQuiet = null, isHeld = null,
 } = {}) {
   const payload = buildLevelUpBubble(name, level, { t, lang });
   if (!payload || !updateBubble) return null;
@@ -338,13 +339,14 @@ function showLevelUpBubble(name, level, {
   let retry = null;
   let shown = null;
   let done = false;
-  const quiet = () => {
+  const ask = (fn) => {
     try {
-      return typeof isQuiet === "function" && isQuiet() === true;
+      return typeof fn === "function" && fn() === true;
     } catch {
       return false;
     }
   };
+  const quiet = () => ask(isQuiet);
   function attempt() {
     retry = null;
     if (done) return;
@@ -352,7 +354,7 @@ function showLevelUpBubble(name, level, {
       done = true;
       return;
     }
-    if (isBusy(updateBubble)) {
+    if (isBusy(updateBubble) || ask(isHeld)) {
       if (tries-- > 0) retry = timers.setTimeout(attempt, RETRY_MS);
       else done = true;
       return;
