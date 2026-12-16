@@ -63,6 +63,10 @@
   // Fills {name}-style slots; a function replacement keeps "$&" in a name as typed.
   const fill = (key, values) => Object.entries(values)
     .reduce((text, [slot, value]) => text.replace(`{${slot}}`, () => String(value)), t(key));
+  // A name inside a sentence is set apart (src/friends-name.js), so
+  // right-to-left letters in it never turn the sentence around. A name shown
+  // alone, as a row's title, goes in as it is.
+  const named = (key, entry) => fill(key, { name: root.ClawdFriendsName.isolateName(nameOf(entry)) });
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -272,7 +276,7 @@
       update(next) {
         current = next;
         name.textContent = nameOf(next);
-        invite.setAttribute("aria-label", fill("friendsInviteName", { name: nameOf(next) }));
+        invite.setAttribute("aria-label", named("friendsInviteName", next));
         const { waiting } = outgoing;
         spot.sync(!!waiting && waiting.via === "nearby" && waiting.id === next.id);
       },
@@ -292,9 +296,9 @@
       size: "compact",
       tone: "accent",
       onClick: () => void busy(wave, async () => {
-        const waved = nameOf(current);
-        const result = await act({ op: "wave", id: current.id });
-        if (result.status === "ok") ops.showToast(fill("friendsWaved", { name: waved }));
+        const waved = current;
+        const result = await act({ op: "wave", id: waved.id });
+        if (result.status === "ok") ops.showToast(named("friendsWaved", waved));
       }),
     });
     const remove = helpers.buildButton({
@@ -329,14 +333,13 @@
       update(next) {
         current = next;
         const online = next.online === true;
-        const label = nameOf(next);
-        name.textContent = label;
+        name.textContent = nameOf(next);
         row.classList.toggle("offline", !online);
         presence.setStatus({ tone: online ? "ok" : "off", text: t(online ? "friendsOnline" : "friendsOffline") });
         helpers.setButtonState(wave, { disabled: !online });
-        wave.setAttribute("aria-label", fill("friendsWaveName", { name: label }));
-        remove.setAttribute("aria-label", fill("friendsRemoveName", { name: label }));
-        block.setAttribute("aria-label", fill("friendsBlockName", { name: label }));
+        wave.setAttribute("aria-label", named("friendsWaveName", next));
+        remove.setAttribute("aria-label", named("friendsRemoveName", next));
+        block.setAttribute("aria-label", named("friendsBlockName", next));
         drawDoll(next.look && typeof next.look === "object" && !Array.isArray(next.look) ? next.look : {});
       },
     };
@@ -357,7 +360,7 @@
       update(next) {
         current = next;
         name.textContent = nameOf(next);
-        unblock.setAttribute("aria-label", fill("friendsUnblockName", { name: nameOf(next) }));
+        unblock.setAttribute("aria-label", named("friendsUnblockName", next));
       },
     };
   }
@@ -397,9 +400,9 @@
     return {
       element,
       update(next) {
-        setText(title, fill("friendsIncomingTitle", { name: nameOf(next) }));
+        setText(title, named("friendsIncomingTitle", next));
         setText(code, formatCode(next.code));
-        block.setAttribute("aria-label", fill("friendsBlockName", { name: nameOf(next) }));
+        block.setAttribute("aria-label", named("friendsBlockName", next));
       },
     };
   }
@@ -416,7 +419,7 @@
       element,
       cancel, // the keyboard lands here when the row's "Inviting…" goes
       update(next) {
-        setText(title, fill("friendsInviting", { name: nameOf(next) }));
+        setText(title, named("friendsInviting", next));
         setText(code, formatCode(next.code));
       },
     };
@@ -430,7 +433,7 @@
       element: line.element,
       update(result) {
         const kind = RESULTS[result.status];
-        line.setStatus({ tone: kind.tone, text: fill(kind.key, { name: nameOf(result) }) });
+        line.setStatus({ tone: kind.tone, text: named(kind.key, result) });
       },
     };
   }

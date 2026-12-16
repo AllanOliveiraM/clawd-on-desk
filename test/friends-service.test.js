@@ -414,7 +414,7 @@ test("a wave received plays greet and shows '{name} waved', one bubble per frien
   wave();
   assert.deepEqual(h.plays, [[{ key: "greet" }]]);
   assert.equal(h.bubble.shown.length, 1);
-  assert.ok(h.bubble.shown[0].title.includes("Bia"), h.bubble.shown[0].title);
+  assert.ok(h.bubble.shown[0].title.includes("\u2068Bia\u2069"), h.bubble.shown[0].title);
   assert.deepEqual(h.bubble.shown[0].actions, []);
   h.endScene();
   h.clock.advance(10_000);

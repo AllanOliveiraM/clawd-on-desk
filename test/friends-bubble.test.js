@@ -77,7 +77,8 @@ test("the invite has its words in every language, with the name and the code as 
     const t = createTranslator(() => lang);
     const payload = buildInviteBubble({ name: "Bolinha", code: "482913" }, { t, lang });
     const text = `${payload.title}\n${payload.message}`;
-    assert.ok(text.includes("Bolinha"), `${lang}: ${text}`);
+    // Set apart from the sentence: right-to-left letters never turn it around.
+    assert.ok(payload.title.includes("\u2068Bolinha\u2069"), `${lang}: ${text}`);
     assert.ok(text.includes("482 913"), `${lang}: ${text}`);
     assert.ok(!/friends[A-Z]|\{\w+\}/.test(text + payload.mode), `${lang}: ${text}`);
     assert.deepEqual(payload.actions.map((a) => a.id), ["accept", "decline"]);
@@ -87,9 +88,9 @@ test("the invite has its words in every language, with the name and the code as 
     assert.equal(payload.lang, lang);
 
     const wave = buildWaveBubble("Bolinha", { t, lang });
-    assert.ok(wave.title.includes("Bolinha"), `${lang}: ${wave.title}`);
+    assert.ok(wave.title.includes("\u2068Bolinha\u2069"), `${lang}: ${wave.title}`);
     // Our Clawd waved at the friend: the line says so, with the friend's name.
-    assert.ok(wave.message.includes("Bolinha"), `${lang}: ${wave.message}`);
+    assert.ok(wave.message.includes("\u2068Bolinha\u2069"), `${lang}: ${wave.message}`);
     assert.ok(!/friends[A-Z]|\{\w+\}/.test(wave.title + wave.message + wave.mode), `${lang}: ${wave.title}`);
     assert.deepEqual(wave.actions, [], "no buttons");
   }
@@ -99,7 +100,7 @@ test("the invite has its words in every language, with the name and the code as 
   assert.equal(buildInviteBubble({ name: "A", code: 482913 }, { t }), null);
   assert.equal(buildInviteBubble(null, { t }), null);
   // A name from the network is cleaned again before it is shown.
-  assert.ok(buildInviteBubble({ name: "A\u202eB\n", code: "482913" }, { t }).title.startsWith("AB"));
+  assert.ok(buildInviteBubble({ name: "A\u202eB\n", code: "482913" }, { t }).title.startsWith("\u2068AB\u2069 "));
 });
 
 test("an invite never pushes an update prompt away: it waits, up to 90 s", async () => {

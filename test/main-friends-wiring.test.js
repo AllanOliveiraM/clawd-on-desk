@@ -9,6 +9,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { it } = require("node:test");
 const { getLook } = require("../src/pet-wardrobe");
+const { isolateName } = require("../src/friends-name");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8").replace(/\r\n/g, "\n");
 
@@ -56,6 +57,7 @@ function harness(prefs = {}) {
     path,
     app: { getPath: (name) => (name === "userData" ? "/user-data" : null) },
     getLook,
+    isolateName,
     isQuitting: false,
     lang: "pt-BR",
     doNotDisturb: false,
@@ -192,15 +194,15 @@ it("removing and blocking a friend are asked in a native box over Settings", asy
   assert.equal(await h.ctx._confirmFriendAction("block-invite", "Nina"), true);
   assert.deepEqual(JSON.parse(JSON.stringify(boxes.map(([win, options]) => [win, options]))), [
     [{ kind: "settings-window" }, {
-      type: "question", message: "Remove Bia $& Cia?", detail: "You can invite it again later.",
+      type: "question", message: "Remove \u2068Bia $& Cia\u2069?", detail: "You can invite it again later.",
       buttons: ["Cancel", "Remove"], defaultId: 0, cancelId: 0,
     }],
     [{ kind: "settings-window" }, {
-      type: "warning", message: "Block Zé?", detail: "It cannot invite your Clawd again.",
+      type: "warning", message: "Block \u2068Zé\u2069?", detail: "It cannot invite your Clawd again.",
       buttons: ["Cancel", "Block"], defaultId: 0, cancelId: 0,
     }],
     [{ kind: "settings-window" }, {
-      type: "warning", message: "Block Nina?", detail: "It won't show up nearby anymore.",
+      type: "warning", message: "Block \u2068Nina\u2069?", detail: "It won't show up nearby anymore.",
       buttons: ["Cancel", "Block"], defaultId: 0, cancelId: 0,
     }],
   ]);

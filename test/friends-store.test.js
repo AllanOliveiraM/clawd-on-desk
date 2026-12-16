@@ -100,7 +100,7 @@ test("a blocked id keeps the name it had, newest first, until it is unblocked", 
   const EVE = "0123456789abcdef";
   const NOBODY = "1123456789abcdef";
   assert.equal(store.block(pip.id), true, "a friend: its own name");
-  assert.equal(store.block(EVE, "  Eve ‮ "), true, "a stranger: the name it gave, cleaned");
+  assert.equal(store.block(EVE, "  Eve \u202e "), true, "a stranger: the name it gave, cleaned");
   assert.equal(store.block(NOBODY), true, "nothing known");
   const expected = [{ id: NOBODY, name: "Clawd" }, { id: EVE, name: "Eve" }, { id: pip.id, name: "Pip" }];
   assert.deepEqual(store.blockedList(), expected);
@@ -130,7 +130,7 @@ test("a phase A file has blocked ids without names; junk names are left out", (t
   const ids = ["0123456789abcdef", "1123456789abcdef", "2123456789abcdef"];
   fs.writeFileSync(file, JSON.stringify({
     version: 1, identity: createIdentity(), friends: [], blocked: ids,
-    blockedNames: { [ids[1]]: 7, [ids[2]]: "‮  ", ffffffffffffffff: "Ghost" },
+    blockedNames: { [ids[1]]: 7, [ids[2]]: "\u202e  ", ffffffffffffffff: "Ghost" },
   }));
   const store = createFriendsStore({ filePath: file });
   assert.deepEqual(store.blockedList().map((b) => b.name), ["Clawd", "Clawd", "Clawd"]);

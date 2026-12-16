@@ -371,6 +371,7 @@ const {
   loadOrCreateInstallationIdentity,
 } = require("./remote-ssh-identity");
 const { createTranslator, i18n, SUPPORTED_LANGS } = require("./i18n");
+const { isolateName } = require("./friends-name");
 const { setClaudeCollectionWithConsent } = require("./claude-statusline-consent");
 const {
   getBubblePolicy,
@@ -7050,7 +7051,7 @@ async function confirmFriendAction(op, name) {
   if (!kind) return false;
   const { response } = await dialog.showMessageBox(getSettingsWindow(), {
     type: kind === "Block" ? "warning" : "question",
-    message: t(`friends${kind}Confirm`).replace("{name}", () => name),
+    message: t(`friends${kind}Confirm`).replace("{name}", () => isolateName(name)),
     detail: t(op === "block-invite" ? "friendsBlockInviteDetail" : `friends${kind}Detail`),
     buttons: [t("cancel"), t(`friends${kind}`)],
     defaultId: 0,

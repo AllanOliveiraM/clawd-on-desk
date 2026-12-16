@@ -56,7 +56,7 @@ async function setup(SRC_DIR, prefsPath, shell, off) {
   const need = (file) => require(`${SRC_DIR}/${file}`);
   const { listWardrobe } = need("pet-wardrobe");
   const controller = need("settings-controller").createSettingsController({ prefsPath });
-  for (const file of ["settings-size-slider", "settings-i18n", "settings-ui-core", "settings-icons", "settings-doll", "settings-tab-friends"]) need(file);
+  for (const file of ["settings-size-slider", "settings-i18n", "settings-ui-core", "settings-icons", "settings-doll", "friends-name", "settings-tab-friends"]) need(file);
   const core = globalThis.ClawdSettingsCore;
   const page = { toasts: [], actions: [], results: {}, renders: 0, wardrobeCalls: 0, controller, core, snapshot: off };
   window.page = page;
@@ -267,10 +267,11 @@ async function main() {
   assert.deepEqual(on.wave, [false, true], "no waving at someone offline");
   assert.deepEqual(on.painted, ["clawd-static-base", "sunglasses", "cowboy-hat"], "the friend's own look, from the shared doll");
   assert.deepEqual(on.broken, []);
-  assert.equal(on.incoming, "Nina wants to be friends with your Clawd");
+  // A name inside a sentence is set apart (U+2068 ... U+2069); alone, it is not.
+  assert.equal(on.incoming, "\u2068Nina\u2069 wants to be friends with your Clawd");
   assert.equal(on.code, "482 913");
   assert.deepEqual(on.incomingButtons, ["Accept", "Not now", "Block"]);
-  assert.equal(on.incomingBlockLabel, "Block Nina");
+  assert.equal(on.incomingBlockLabel, "Block \u2068Nina\u2069");
   assert.equal(on.visits, false, "no visits row until this version can host one");
   assert.equal(on.myClawdRows, 1, "My Clawd keeps the name");
   assert.equal(on.here, "This computer: 192.168.0.12, 100.64.0.3");
@@ -337,14 +338,14 @@ async function main() {
     return seen;
   });
   assert.equal(invites.incoming, false);
-  assert.equal(invites.title, "Inviting Dona Formiga");
+  assert.equal(invites.title, "Inviting \u2068Dona Formiga\u2069");
   assert.equal(invites.code, "105 377");
   assert.match(invites.hint, /code/);
   assert.match(invites.result, /same time/);
   assert.equal(invites.tone, true, "crossing is neutral, not an error");
-  assert.equal(invites.busy, "Dona Formiga can’t take an invitation right now. Try again in a few minutes.");
+  assert.equal(invites.busy, "\u2068Dona Formiga\u2069 can’t take an invitation right now. Try again in a few minutes.");
   assert.equal(invites.busyTone, true, "busy is a warning, like unreachable");
-  assert.match(invites.accepted, /Dona Formiga/);
+  assert.match(invites.accepted, /^\u2068Dona Formiga\u2069 /);
   assert.equal(invites.gone, false);
   assert.deepEqual(invites.actions, [
     { op: "answer-invite", inviteId: "dddddddddddddddd", accept: true },
@@ -503,13 +504,13 @@ async function main() {
       actions: page.actions.splice(0),
     };
   });
-  assert.deepEqual(people.waved, [{ text: "You waved at Bia.", error: false }]);
+  assert.deepEqual(people.waved, [{ text: "You waved at \u2068Bia\u2069.", error: false }]);
   assert.deepEqual(people.soon, [{ text: "Wait a little.", error: false }]);
   assert.deepEqual(people.cancelled, [], "a cancelled confirmation says nothing");
   assert.equal(people.failed.length, 1);
   assert.equal(people.failed[0].error, true);
   assert.equal(people.modal, 0, "no confirmation in the page: main asks");
-  assert.equal(people.waveLabel, "Wave at Bia");
+  assert.equal(people.waveLabel, "Wave at \u2068Bia\u2069");
   assert.deepEqual(people.actions, [
     { op: "wave", id: "aaaaaaaaaaaaaaaa" },
     { op: "wave", id: "aaaaaaaaaaaaaaaa" },
@@ -538,7 +539,7 @@ async function main() {
     seen.back = page.shown(page.$(".friends-blocked"));
     return seen;
   });
-  assert.equal(unblock.label, "Unblock Spam Bot 3000");
+  assert.equal(unblock.label, "Unblock \u2068Spam Bot 3000\u2069");
   assert.equal(unblock.failed.length, 1);
   assert.equal(unblock.failed[0].error, true);
   assert.deepEqual(unblock.toasts, []);
@@ -568,7 +569,7 @@ async function main() {
   }, XSS);
   assert.equal(xss.nearby, XSS);
   assert.equal(xss.friend, XSS);
-  assert.ok(xss.incoming.startsWith(XSS));
+  assert.ok(xss.incoming.startsWith(`\u2068${XSS.slice(0, 24)}\u2069 `), "as text, cut like any name");
   assert.deepEqual([xss.planted, xss.pwned], [0, false]);
 
   // Typing an address while the network and the pet keep changing.
@@ -693,7 +694,7 @@ async function main() {
     };
   }, FULL);
   assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Bloqueados", "Conectar por endereço"]);
-  assert.equal(portuguese.incoming, "Nina quer ser amigo do seu Clawd");
+  assert.equal(portuguese.incoming, "\u2068Nina\u2069 quer ser amigo do seu Clawd");
   assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
   assert.deepEqual(portuguese.buttons, ["Acenar", "Remover", "Bloquear"]);
   const fits = await run(measure);

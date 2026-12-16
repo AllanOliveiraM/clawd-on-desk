@@ -3,9 +3,10 @@
 // The small bubbles of Clawd Amigos, in the update bubble next to the pet
 // (same style as src/companion-milestone-bubble.js): someone wants to be
 // friends, or a friend waved. Names come from the network: they are cleaned
-// here again and the bubble page only ever sets them as text.
+// here again, set apart from the sentence around them (isolateName), and the
+// bubble page only ever sets them as text.
 
-const { cleanName } = require("./friends-protocol");
+const { isolateName } = require("../friends-name");
 
 const INVITE_WAIT_MS = 90_000; // an invitation lives 90 s on the other side
 const RETRY_MS = 2000;
@@ -18,7 +19,7 @@ function formatCode(code) {
 
 function buildInviteBubble(invite, { t, lang = "en" } = {}) {
   if (!invite || typeof invite.code !== "string" || !CODE_RE.test(invite.code)) return null;
-  const name = cleanName(invite.name);
+  const name = isolateName(invite.name);
   return {
     mode: t("friendsBubbleMode"),
     title: t("friendsInviteTitle").replace("{name}", () => name),
@@ -36,7 +37,7 @@ function buildInviteBubble(invite, { t, lang = "en" } = {}) {
 }
 
 function buildWaveBubble(name, { t, lang = "en" } = {}) {
-  const clean = cleanName(name);
+  const clean = isolateName(name);
   return {
     mode: t("friendsBubbleMode"),
     title: t("friendsWaveTitle").replace("{name}", () => clean),
