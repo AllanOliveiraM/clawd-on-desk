@@ -19,6 +19,9 @@
     if (session && session.focusUnavailableReason === "linux-wayland-window-raise") {
       return "sessionFocusUnavailableLinuxWayland";
     }
+    if (session && session.focusUnavailableReason === "linux-gnome-extension-needed") {
+      return "sessionFocusUnavailableGnomeWayland";
+    }
     return "sessionFocusUnavailableMissingTerminalInfo";
   }
 

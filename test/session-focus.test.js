@@ -12,6 +12,7 @@ const {
   getSessionFocusWtHwnd,
   isFocusableLocalHudSession,
   isKdeWaylandSession,
+  setGnomeWindowRaiseCheck,
 } = require("../src/session-focus");
 const { makeSessionKey } = require("../src/session-key");
 
@@ -394,8 +395,21 @@ describe("session focus helpers", () => {
     const entry = { id: "local", sourcePid: 1000 };
 
     assert.deepStrictEqual(getSessionFocusTarget(entry, gnomeWayland), {
+      canFocus: false, type: null, url: null, reason: "linux-gnome-extension-needed",
+    });
+    const swayWayland = linux({ XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "sway" });
+    assert.deepStrictEqual(getSessionFocusTarget(entry, swayWayland), {
       canFocus: false, type: null, url: null, reason: "linux-wayland-window-raise",
     });
+    // Clawd's GNOME extension raises windows; it says nothing about other desktops.
+    setGnomeWindowRaiseCheck(() => true);
+    try {
+      assert.strictEqual(getSessionFocusTarget(entry, gnomeWayland).canFocus, true);
+      assert.strictEqual(getSessionFocusTarget(entry, swayWayland).canFocus, false);
+    } finally {
+      setGnomeWindowRaiseCheck(null);
+    }
+    assert.strictEqual(getSessionFocusTarget(entry, gnomeWayland).canFocus, false);
     assert.strictEqual(getSessionFocusTarget(entry, linux({ XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "KDE", KDE_SESSION_VERSION: "6" })).canFocus, true);
     assert.strictEqual(getSessionFocusTarget(entry, linux({ XDG_SESSION_TYPE: "x11", XDG_CURRENT_DESKTOP: "GNOME" })).canFocus, true);
     assert.strictEqual(getSessionFocusTarget(entry, linux({})).canFocus, true);

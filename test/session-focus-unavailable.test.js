@@ -47,6 +47,10 @@ test("focusUnavailableReasonKey explains a Wayland desktop that cannot raise win
     focusUnavailableReasonKey({ sourceType: "local", host: null, focusUnavailableReason: "linux-wayland-window-raise" }),
     "sessionFocusUnavailableLinuxWayland"
   );
+  assert.strictEqual(
+    focusUnavailableReasonKey({ sourceType: "local", host: null, focusUnavailableReason: "linux-gnome-extension-needed" }),
+    "sessionFocusUnavailableGnomeWayland"
+  );
 });
 
 test("webui reason takes precedence when a web session also carries a remote host", () => {

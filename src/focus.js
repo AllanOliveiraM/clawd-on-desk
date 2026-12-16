@@ -2625,6 +2625,14 @@ function focusTerminalWindowLegacy(request, onDone) {
       focusKdeWaylandWindow(request, onDone);
       return true;
     }
+    if (ctx.gnomeWindowRaiser && ctx.gnomeWindowRaiser.canRaise()) {
+      ctx.gnomeWindowRaiser.raise(request, (reason) => {
+        logFocusResult(`branch=linux-gnome reason=${reason}`);
+        if (reason !== "raised") return focusX11Window(request, onDone);
+        if (onDone) onDone();
+      });
+      return true;
+    }
     focusX11Window(request, onDone);
     return true;
   }

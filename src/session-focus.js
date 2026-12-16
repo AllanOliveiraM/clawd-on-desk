@@ -63,8 +63,9 @@ function hasSupportedHerdrPaneTarget(entry, options = {}) {
 }
 
 // wmctrl and xdotool only see X11 windows. KWin scripting requires Plasma 6's
-// /Scripting/Script<id> path and windowList()/activeWindow API; other Wayland
-// desktops and older Plasma versions cannot raise native terminal windows (#1001).
+// /Scripting/Script<id> path and windowList()/activeWindow API; GNOME needs
+// Clawd's extension (src/gnome-window-raiser.js). Other Wayland desktops and
+// older Plasma versions cannot raise native terminal windows (#1001).
 function isKdeWaylandSession(env = process.env) {
   return env.XDG_SESSION_TYPE === "wayland"
     && String(env.XDG_CURRENT_DESKTOP || "").split(":").some((name) => name.toUpperCase() === "KDE")
@@ -72,8 +73,20 @@ function isKdeWaylandSession(env = process.env) {
     && Number(env.KDE_SESSION_VERSION) >= 6;
 }
 
+function isGnomeWaylandSession(env = process.env) {
+  return env.XDG_SESSION_TYPE === "wayland"
+    && String(env.XDG_CURRENT_DESKTOP || "").split(":").some((name) => name.toUpperCase() === "GNOME");
+}
+
+// Set by main: whether the GNOME extension that answers right now can raise.
+let gnomeExtensionCanRaise = () => false;
+function setGnomeWindowRaiseCheck(check) {
+  gnomeExtensionCanRaise = typeof check === "function" ? check : () => false;
+}
+
 function canRaiseLinuxTerminalWindow(env = process.env) {
-  return env.XDG_SESSION_TYPE !== "wayland" || isKdeWaylandSession(env);
+  return env.XDG_SESSION_TYPE !== "wayland" || isKdeWaylandSession(env)
+    || (isGnomeWaylandSession(env) && gnomeExtensionCanRaise() === true);
 }
 
 // A terminal pane or an editor terminal tab can still be selected when the window
@@ -156,7 +169,14 @@ function getSessionFocusTarget(entry, options = {}) {
     if (normalizeOsPlatform(options) === "linux"
       && !canRaiseLinuxTerminalWindow(options.env || process.env)
       && !hasLinuxTabTarget(entry, options)) {
-      return { canFocus: false, type: null, url: null, reason: "linux-wayland-window-raise" };
+      return {
+        canFocus: false,
+        type: null,
+        url: null,
+        reason: isGnomeWaylandSession(options.env || process.env)
+          ? "linux-gnome-extension-needed"
+          : "linux-wayland-window-raise",
+      };
     }
     return { canFocus: true, type: "terminal", url: null };
   }
@@ -255,5 +275,7 @@ module.exports = {
   hasLinuxTabTarget,
   isDshDesktopSession,
   isFocusableLocalHudSession,
+  isGnomeWaylandSession,
   isKdeWaylandSession,
+  setGnomeWindowRaiseCheck,
 };

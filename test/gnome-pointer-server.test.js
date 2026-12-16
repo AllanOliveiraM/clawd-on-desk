@@ -111,3 +111,29 @@ test("a server with a version announces it before any position", { skip: !hasGjs
   client.socket.destroy();
   assert.equal(client.text, "v 3\n7 9 1\n");
 });
+
+test("every raise request gets its answer, even under a busy pointer", { skip: !hasGjs }, async (t) => {
+  const server = await startServer(t, "moving");
+  const client = await connect(server.socketPath);
+  for (let id = 1; id <= 20; id += 1) client.socket.write(`raise ${id} {"pids":[${id % 2 ? 42 : 7}]}\n`);
+  client.socket.write('raise 21 {"pids":[13]}\nraise 22 not json\nnoise\nraise 23 {"pi');
+  await wait(60);
+  client.socket.write('ds":[42]}\n');
+  await wait(150);
+  client.socket.destroy();
+  const answers = client.text.split("\n").filter((l) => l.startsWith("raised "));
+  assert.deepEqual(answers, [
+    ...Array.from({ length: 20 }, (_, i) => `raised ${i + 1} ${(i + 1) % 2}`),
+    "raised 21 0", "raised 22 0", "raised 23 1",
+  ]);
+  assert.ok(client.text.split("\n").filter((l) => /^\d+ 5 0$/.test(l)).length > 2, "positions keep coming");
+});
+
+test("a client that never ends its line is dropped", { skip: !hasGjs }, async (t) => {
+  const server = await startServer(t, "still");
+  const client = await connect(server.socketPath);
+  const closed = new Promise((resolve) => client.socket.once("close", resolve));
+  client.socket.on("error", () => {});
+  client.socket.write("x".repeat(20000));
+  await closed;
+});

@@ -886,7 +886,7 @@ describe("state-session-snapshot builder", () => {
         ["terminal", session("working", { sourcePid: 123 })],
       ]), { focusHostPlatform: "linux" });
       assert.strictEqual(snapshot.sessions[0].canFocus, false);
-      assert.strictEqual(snapshot.sessions[0].focusUnavailableReason, "linux-wayland-window-raise");
+      assert.strictEqual(snapshot.sessions[0].focusUnavailableReason, "linux-gnome-extension-needed");
     } finally {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];

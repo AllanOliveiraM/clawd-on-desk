@@ -215,7 +215,9 @@ const {
   getSessionFocusTarget,
   getSessionFocusWtHwnd,
   mergeSessionFocusEntry,
+  isGnomeWaylandSession,
   isKdeWaylandSession,
+  setGnomeWindowRaiseCheck,
 } = require("./session-focus");
 const { focusCodexThreadTarget, focusDshDesktopTarget, focusCodeBuddyIdeTarget } = require("./session-focus-handoff");
 const { publishDshFocus } = require("./dsh-focus-stream");
@@ -3227,7 +3229,16 @@ requestFastTick = (maxDelay) => _tick.scheduleSoon(maxDelay);
 const { startMainTick, resetIdleTimer } = _tick;
 
 // ── Terminal focus — delegated to src/focus.js ──
-const _focus = require("./focus")({ _allowSetForeground, focusLog });
+// GNOME Wayland: only the shell can raise another app's window, so the optional
+// extension does it. Sessions become clickable as soon as it answers.
+const _gnomeWindowRaiser = require("./gnome-window-raiser").createGnomeWindowRaiser({
+  supported: process.platform === "linux" && isGnomeWaylandSession(),
+  onAvailabilityChange: () => { try { _state.emitSessionSnapshot({ force: true }); } catch {} },
+});
+setGnomeWindowRaiseCheck(_gnomeWindowRaiser.canRaise);
+_gnomeWindowRaiser.start();
+app.on("before-quit", () => _gnomeWindowRaiser.dispose());
+const _focus = require("./focus")({ _allowSetForeground, focusLog, gnomeWindowRaiser: _gnomeWindowRaiser });
 const {
   initFocusHelper,
   killFocusHelper,
