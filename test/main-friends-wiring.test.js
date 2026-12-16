@@ -142,7 +142,8 @@ function harness(prefs = {}) {
       isSettingsSizePreviewActive: () => false,
       isDragLocked: () => ctx.dragged,
     },
-    _state: { isSettingsPreviewVisual: () => false },
+    petState: "idle",
+    _state: { isSettingsPreviewVisual: () => false, getCurrentState: () => ctx.petState },
     getPetAlwaysOnTopEffective: () => ctx.onTop,
     onTop: true,
     topmostRuntime: {
@@ -624,6 +625,20 @@ it("a ball game gets the pet, one ball window controller, the pet's body and scr
   h.ctx.dragged = true;
   assert.equal(ball.canPlay(), true, "a drag moves the next ball's target, it does not end the game");
   h.ctx.dragged = false;
+
+  // A new rally (a serve, ours or the friend's) also needs a pet that can
+  // start a scene now, as a guest does: awake, idle, nothing paused.
+  assert.equal(ball.canStart(), true);
+  h.ctx.petFree = false; // asleep, idle paused, low power, a click reaction...
+  assert.equal(ball.canStart(), false);
+  assert.equal(ball.canPlay(), true, "a rally under way goes on");
+  h.ctx.petFree = true;
+  h.ctx.petState = "sleeping";
+  assert.equal(ball.canStart(), false, "only from idle");
+  h.ctx.petState = "idle";
+  h.ctx.working = true;
+  assert.equal(ball.canStart(), false, "work blocks it too");
+  h.ctx.working = false;
   h.values.theme = "calico";
   assert.equal(ball.canPlay(), false, "only the clawd theme catches");
   assert.equal(ball.pet.duration("catchHigh"), null);

@@ -311,6 +311,7 @@ function fakeBallHooks(h) {
     pet,
     openBall: () => ball,
     canPlay: () => h.canPlayBall,
+    canStart: () => h.canPlayBall && h.canStartBall, // as main's: no work and the rest, and free to start
     getHostBounds: () => ({ x: 900, y: 900, width: 90, height: 60 }),
     getWorkArea: () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
     outerSide: () => "right",
@@ -349,6 +350,7 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, h
     heads: [], // what setHead was given: a hat between friends on our pet
     ownHat: "beanie",
     canPlayBall: true,
+    canStartBall: true, // free for idle: awake, not paused, no click reaction
     dice: 0.99, // the ball game's dice: 0.99 never misses
     rallies: [], // what onRallyEnd heard
   };
@@ -2171,4 +2173,31 @@ test("ball messages also reach on() handlers; a removed friend's rally ends", as
   assert.deepEqual(await h.service.action({ op: "remove", id: bia.id }), OK);
   assert.equal(h.service.snapshot().rally, null);
   assert.equal(h.ballWindow.windows, 0);
+});
+
+test("a Clawd who cannot start a scene now (asleep, paused) turns a serve down: no score, no ball", async (t) => {
+  const h = setup(t, { ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  h.canStartBall = false; // asleep: work does not hold him, but he would only drop the ball
+  assert.equal(h.service.canPlayBall(), false);
+  assert.deepEqual(await h.service.action({ op: "ball", id: bia.id }), { status: "error", message: "cannot" });
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  assert.deepEqual(h.link.messages("ball-end").map((s) => [s.id, s.message]), [[bia.id, { t: "ball-end", rally: "r1", n: 2 }]],
+    "turned down, never a miss");
+  h.clock.advance(10_000);
+  assert.deepEqual([h.rallies, h.ballWindow.opened, h.service.snapshot().rally], [[], 0, null]);
+  assert.equal(h.bubble.shown.length, 0, "no score bubble");
+
+  // Once a rally is on, only work and the rest end it: a moment he could not
+  // start something new (his menu, a click) does not.
+  h.canStartBall = true;
+  ballFrom(h, bia, { rally: "r2", n: 1 });
+  assert.deepEqual(h.service.snapshot().rally, { friend: "Bia", n: 1 });
+  h.canStartBall = false;
+  until(h, () => h.link.messages("ball").length === 1);
+  assert.deepEqual(h.service.snapshot().rally, { friend: "Bia", n: 2 }, "the rally goes on");
+  h.canPlayBall = false; // work
+  h.clock.advance(600);
+  assert.equal(h.service.snapshot().rally, null);
 });

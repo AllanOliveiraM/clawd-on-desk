@@ -7321,6 +7321,11 @@ function readFriendsBallHooks() {
     },
     openBall: openFriendsBall,
     canPlay: () => !friendsBallBlocked(),
+    // A new rally (our serve, or a friend's coming in) also needs a pet that
+    // can start a scene now, as a new guest does: awake, idle, nothing
+    // paused. Asleep, he would only drop the ball and lose a game he never
+    // played. Once a rally is on, canPlay alone keeps it.
+    canStart: () => !friendsBallBlocked() && isPetFreeForIdle() && _state.getCurrentState() === "idle",
     getHostBounds: () => friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
     getWorkArea: friendsPetWorkArea,
     outerSide: () => friendsBallRules().outerSideFor({

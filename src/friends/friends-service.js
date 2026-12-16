@@ -138,7 +138,9 @@ function warn(message, error) {
 //   pet: { playSocial, stopSocial, setSocial, duration(key) }, the companion
 //     runtime; openBall() -> the ball window (src/friends/ball-window.js),
 //     made on first use; canPlay() -> boolean, the pet may play (no work,
-//     not mini, not hidden, the clawd theme); getHostBounds() -> the pet's
+//     not mini, not hidden, the clawd theme), asked all through a rally;
+//     canStart() -> boolean, and he can start a scene now (awake, idle),
+//     asked before a new one (canPlay when missing); getHostBounds() -> the pet's
 //     body on screen; getWorkArea(); outerSide() -> "left" | "right";
 //     personality() -> ours.
 // onRallyEnd({ friendId, n, winner }): a rally ended with a score (winner
@@ -825,6 +827,11 @@ function createFriendsService({
     }
   }
 
+  // A new rally: the pet can start a scene now, not just keep one going.
+  function petCanStart() {
+    return typeof ballHooks.canStart === "function" ? ballCan("canStart") : ballCan("canPlay");
+  }
+
   // The ball window is made by main the first time a rally needs it.
   function ballWindow() {
     const window = ballValue("openBall");
@@ -850,7 +857,7 @@ function createFriendsService({
         personality: () => ballValue("personality"),
         canPlay: () => ballCan("canPlay"),
         // A new rally also waits for a visit and an invitation to be over.
-        canStart: () => ballCan("canPlay") && !visitUnderWay() && !inviteOpen(),
+        canStart: () => petCanStart() && !visitUnderWay() && !inviteOpen(),
         timers,
         now,
         random,
@@ -905,10 +912,10 @@ function createFriendsService({
     return { friend: friendName(state.friendId), n: state.n };
   }
 
-  // Nothing under way, no invitation open, and the pet can play now.
+  // Nothing under way, no invitation open, and the pet can start one now.
   function canPlayBall() {
     if (!up() || !rally || rallyActive() || visitUnderWay() || inviteOpen()) return false;
-    return ballCan("canPlay");
+    return petCanStart();
   }
 
   // ── invitations ──
