@@ -445,8 +445,25 @@ module.exports = function initUpdateBubble(ctx) {
     return showPresentationWindow();
   }
 
+  // isLoading() still answers true inside did-finish-load, so a bubble asked
+  // for while its page loads gives up there. Ask again when loading ends, or
+  // the first bubble of every run would never be seen.
+  let loadingBubble = null;
+  function showWhenLoaded() {
+    if (loadingBubble === bubble) return;
+    const waiting = bubble;
+    loadingBubble = waiting;
+    waiting.webContents.once("did-stop-loading", () => {
+      if (loadingBubble === waiting) loadingBubble = null;
+      if (bubble === waiting) syncVisibility();
+    });
+  }
+
   function showPresentationWindow() {
-    if (bubble.webContents.isLoading()) return false;
+    if (bubble.webContents.isLoading()) {
+      showWhenLoaded();
+      return false;
+    }
     bubble.showInactive();
     keepOutOfTaskbar(bubble);
     if (isMac) deferMacFloatingVisibility(ctx, bubble);
@@ -680,7 +697,10 @@ module.exports = function initUpdateBubble(ctx) {
     ) return false;
     const hidden = typeof hiddenOverride === "boolean" ? hiddenOverride : ctx.petHidden;
     if (hidden) return false;
-    if (bubble.webContents.isLoading()) return false;
+    if (bubble.webContents.isLoading()) {
+      showWhenLoaded();
+      return false;
+    }
 
     const policy = getPolicy(ctx);
     if (!policy.enabled) {

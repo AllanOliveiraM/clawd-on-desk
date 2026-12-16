@@ -49,9 +49,12 @@ class FakeBrowserWindow {
   }
 
   loadFile() {}
+  // Like Electron 41: isLoading() still answers true inside did-finish-load
+  // and turns false right before did-stop-loading.
   finishLoad() {
-    this.webContents._loading = false;
     this.webContents.emit("did-finish-load");
+    this.webContents._loading = false;
+    this.webContents.emit("did-stop-loading");
   }
   on(event, handler) { this.listeners.set(event, handler); }
   setAlwaysOnTop() {}
@@ -129,6 +132,31 @@ describe("update bubble auto-close refresh", () => {
     FakeBrowserWindow.instances = [];
     FakeBrowserWindow.startLoading = false;
     delete require.cache[UPDATE_BUBBLE_MODULE_PATH];
+  });
+
+  it("shows the first bubble of a run as soon as its page has loaded", async () => {
+    FakeBrowserWindow.startLoading = true;
+    const { api } = createHarness();
+    const answer = api.showUpdateBubble({ mode: "available", title: "v2", requireAction: true, defaultAction: "later" });
+    const [bubble] = FakeBrowserWindow.instances;
+    assert.strictEqual(bubble.visible, false, "nothing to show yet");
+    bubble.finishLoad();
+    assert.strictEqual(bubble.visible, true);
+    assert.deepStrictEqual(bubble.sent.at(-1).payload.title, "v2");
+    api.cleanup();
+    assert.strictEqual((await answer).action, "later");
+  });
+
+  it("does not show a bubble that was dismissed, or whose pet was hidden, while it loaded", () => {
+    for (const meanwhile of [({ api }) => api.hideUpdateBubble(), (h) => h.setPetHidden(true)]) {
+      FakeBrowserWindow.startLoading = true;
+      const harness = createHarness();
+      harness.api.showUpdateBubble({ mode: "available", title: "v2" });
+      meanwhile(harness);
+      FakeBrowserWindow.instances[0].finishLoad();
+      assert.strictEqual(FakeBrowserWindow.instances[0].visible, false);
+      harness.api.cleanup();
+    }
   });
 
   it("recomputes the remaining lifetime for a visible update bubble", async () => {
