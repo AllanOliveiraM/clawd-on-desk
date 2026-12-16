@@ -1073,6 +1073,11 @@ test("addresses keep Windows adapters whose names only start like loopback", () 
     lo: [{ family: "IPv4", internal: false, address: "127.0.0.2" }],
     "Wi-Fi": [{ family: "IPv4", internal: false, address: "192.168.0.21" }],
   }), ["192.168.0.21", "192.168.0.20", "10.0.0.7"]);
+  // A LAN numbered like Docker's bridge is heard nearby, but never offered to type.
+  assert.deepEqual(listAddresses({
+    eth0: [{ family: "IPv4", internal: false, address: "172.17.5.10", netmask: "255.255.255.0" }],
+    "Wi-Fi": [{ family: "IPv4", internal: false, address: "192.168.0.21", netmask: "255.255.255.0" }],
+  }), ["192.168.0.21"]);
 });
 
 test("a file that must not be touched keeps the network off", async (t) => {

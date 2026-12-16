@@ -9,7 +9,7 @@
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
 const { showInviteBubble, showWaveBubble } = require("./friends-bubble");
-const { reachableIPv4 } = require("./friends-interfaces");
+const { LAN_IF_RE, reachableIPv4 } = require("./friends-interfaces");
 
 const PROFILE_QUIET_MS = 2000;
 const CHECK_MS = 15_000;
@@ -27,7 +27,6 @@ const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block"]);
-const LAN_IF_RE = /^(en|eth|wl|wi-?fi|ethernet)/i;
 const TAILSCALE_IF_RE = /^tailscale/i;
 
 const OK = Object.freeze({ status: "ok" });

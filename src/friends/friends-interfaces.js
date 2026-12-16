@@ -8,20 +8,27 @@
 // Interfaces nobody else can reach us on. Loopback only by its exact Unix
 // names: a "lo" prefix would also drop Windows "Local Area Connection".
 const VIRTUAL_IF_RE = /^(docker|br-|veth|virbr)|^lo\d*$/i;
+// Wi-Fi and Ethernet, by the names macOS, Linux and Windows give them.
+const LAN_IF_RE = /^(en|eth|wl|wi-?fi|ethernet)/i;
 const DOCKER_BRIDGE = "172.17."; // Docker's default bridge, whatever its interface is called
 
-// [{ name, address, netmask }] in the table's order, one per reachable IPv4 entry.
-function reachableIPv4(interfaces) {
+// Every IPv4 entry that is not internal and not on a virtual interface.
+function externalIPv4(interfaces) {
   const out = [];
   for (const [name, list] of Object.entries(interfaces || {})) {
     if (VIRTUAL_IF_RE.test(name)) continue;
     for (const item of list || []) {
       if (!item || item.internal || !(item.family === "IPv4" || item.family === 4) || !item.address) continue;
-      if (item.address.startsWith(DOCKER_BRIDGE)) continue;
       out.push({ name, address: item.address, netmask: item.netmask });
     }
   }
   return out;
+}
+
+// [{ name, address, netmask }] in the table's order, one per reachable IPv4
+// entry: the addresses a person could type, so nothing in Docker's range.
+function reachableIPv4(interfaces) {
+  return externalIPv4(interfaces).filter(({ address }) => !address.startsWith(DOCKER_BRIDGE));
 }
 
 // "a.b.c.d" -> an unsigned 32-bit number, or null.
@@ -37,11 +44,15 @@ function ipv4Number(text) {
   return value;
 }
 
-// The subnets (address AND netmask) of the reachable interfaces. An entry
-// without a readable netmask gives none: nothing is heard through it.
+// The subnets (address AND netmask) announcements may come from. A real LAN
+// can be numbered 172.17.x too: Docker's range is left out only on an
+// interface that is not Wi-Fi or Ethernet (Docker's own bridge is already
+// out by its name). An entry without a readable netmask gives none.
 function localSubnets(interfaces) {
   const subnets = [];
-  for (const { address, netmask } of reachableIPv4(interfaces)) {
+  const heard = externalIPv4(interfaces)
+    .filter(({ name, address }) => LAN_IF_RE.test(name) || !address.startsWith(DOCKER_BRIDGE));
+  for (const { address, netmask } of heard) {
     const ip = ipv4Number(address);
     const mask = ipv4Number(netmask);
     if (ip === null || mask === null) continue;
@@ -56,4 +67,4 @@ function inSubnets(address, subnets) {
   return subnets.some(({ base, mask }) => ((ip & mask) >>> 0) === base);
 }
 
-module.exports = { VIRTUAL_IF_RE, reachableIPv4, localSubnets, inSubnets };
+module.exports = { VIRTUAL_IF_RE, LAN_IF_RE, reachableIPv4, localSubnets, inSubnets };

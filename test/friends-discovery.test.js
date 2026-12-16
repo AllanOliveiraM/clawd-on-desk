@@ -4,7 +4,9 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("events");
 const dgramReal = require("dgram");
+const os = require("os");
 const { createDiscovery } = require("../src/friends/friends-discovery");
+const { localSubnets, inSubnets } = require("../src/friends/friends-interfaces");
 const { MULTICAST, buildAnnouncement, parseAnnouncement } = require("../src/friends/friends-protocol");
 
 const ME = { id: "aaaaaaaaaaaaaaaa", name: "Me", port: 23390 };
@@ -316,6 +318,22 @@ test("an announcement counts only from one of this machine's own networks, on a 
   assert.equal(env.discovery.peers().length, 5);
 });
 
+test("a real LAN numbered 172.17.x is still heard; Docker's bridge there is not", async () => {
+  const at = (address, netmask) => [{ address, netmask, family: "IPv4", internal: false }];
+  for (const name of ["eth0", "Wi-Fi", "en0", "wlp2s0", "Ethernet 2"]) {
+    const env = await started({ ifaces: { [name]: at("172.17.5.10", "255.255.255.0") } });
+    env.hear({ id: P1, name: "Pip", port: 23391 }, "172.17.5.20");
+    assert.deepEqual(env.discovery.peers().map((p) => p.address), ["172.17.5.20"], name);
+  }
+  // Docker's default bridge: by its name, or by its range on an interface that is no LAN.
+  for (const name of ["docker0", "weird"]) {
+    const env = await started({ ifaces: { [name]: at("172.17.0.1", "255.255.0.0") } });
+    env.hear({ id: P1, name: "Pip", port: 23391 }, "172.17.0.2");
+    assert.deepEqual(env.discovery.peers(), [], name);
+    assert.equal(env.changes, 0, name);
+  }
+});
+
 test("the networks are read at most once every 30 s, not on every packet", async () => {
   const env = await started();
   env.clock.advance(3000);
@@ -500,12 +518,12 @@ test("CLAWD_FRIENDS_NO_MULTICAST=1 opens no socket and finds no peers", async (t
 });
 
 test("two real instances on this machine see each other in under 2 s", async (t) => {
-  let memberships = 0;
+  const joined = [];
   const countingDgram = {
     createSocket(opts) {
       const s = dgramReal.createSocket(opts);
       const orig = s.addMembership.bind(s);
-      s.addMembership = (...a) => { orig(...a); memberships++; };
+      s.addMembership = (group, iface) => { orig(group, iface); joined.push(iface); };
       // keep test announcements on this machine (loopback), never on the LAN
       const origTtl = s.setMulticastTTL.bind(s);
       s.setMulticastTTL = () => origTtl(0);
@@ -522,7 +540,13 @@ test("two real instances on this machine see each other in under 2 s", async (t)
   t.after(async () => { await a.stop(); await b.stop(); });
   await a.start();
   await b.start();
-  if (memberships === 0) return t.skip("no multicast membership could be added on any interface");
+  // An announcement is heard only from a network of this machine: some
+  // interface that joined the group must be one (a container numbered in
+  // Docker's range, or a host with no LAN at all, has none).
+  const subnets = localSubnets(os.networkInterfaces());
+  if (!joined.some((addr) => inSubnets(addr, subnets))) {
+    return t.skip("no multicast membership on an interface whose network is heard");
+  }
   const deadline = Date.now() + 1900;
   const sees = (d, id) => d.peers().some((p) => p.id === id);
   while (Date.now() < deadline && !(sees(a, idB) && sees(b, idA))) {
