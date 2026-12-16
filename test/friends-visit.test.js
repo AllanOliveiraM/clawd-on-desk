@@ -1578,6 +1578,8 @@ test("a visit that really happened is told once on each side; one that never beg
   assert.equal(a.visits.recall(), true);
   assert.ok(await until(w, () => idle(a) && idle(b)));
   assert.deepEqual([a.visited, b.visited], [[B], [A]]);
+  // An ask taken back before visit-start makes the host answer busy for 30 s.
+  await w.clock.advance(30_000);
 
   // Called back from inside the box: it happened, short as it was.
   await midVisit(w);
