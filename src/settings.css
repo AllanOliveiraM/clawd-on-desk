@@ -5673,3 +5673,203 @@ html, body {
     transition: none;
   }
 }
+
+/* ── Wardrobe ── */
+.wardrobe {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.wardrobe-stage {
+  position: sticky;
+  top: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-bg);
+}
+.wardrobe-stage .wardrobe-doll {
+  border-radius: 10px;
+  background:
+    radial-gradient(60% 12% at 50% 92%, rgba(0, 0, 0, 0.1), transparent 70%),
+    linear-gradient(180deg, rgba(217, 119, 87, 0.1), rgba(217, 119, 87, 0.02));
+}
+.wardrobe-doll {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+}
+.wardrobe-doll-body {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 96%;
+}
+.wardrobe-doll img {
+  position: absolute;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+.wardrobe-doll img[hidden] { display: none; }
+.wardrobe-stage-doll .wardrobe-doll-body { animation: wardrobe-breathe 3.2s ease-in-out infinite; }
+.wardrobe-stage-doll.hop .wardrobe-doll-body { animation: wardrobe-hop 0.5s ease-out, wardrobe-breathe 3.2s 0.5s ease-in-out infinite; }
+@keyframes wardrobe-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.015, 0.985); }
+}
+@keyframes wardrobe-hop {
+  0% { transform: translateY(0) scale(1.08, 0.9); }
+  40% { transform: translateY(-7%) scale(0.96, 1.05); }
+  75% { transform: translateY(0) scale(1.06, 0.93); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+.wardrobe-caption {
+  min-height: 34px;
+  margin: 10px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  text-align: center;
+}
+.wardrobe-actions {
+  display: grid;
+  gap: 8px;
+}
+.wardrobe-save {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--row-border);
+}
+.wardrobe-save-name {
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-primary);
+  font: inherit;
+}
+.wardrobe-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.wardrobe-slot {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.wardrobe-slot:hover { background: var(--sidebar-hover); }
+.wardrobe-slot[aria-selected="true"] {
+  background: var(--accent);
+  color: #fff;
+}
+.wardrobe-grid[hidden] { display: none; }
+.wardrobe-grid,
+.wardrobe-looks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px;
+}
+.wardrobe-tile,
+.wardrobe-look {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-bg);
+}
+.wardrobe-tile,
+.wardrobe-look-wear {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 8px;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.wardrobe-look-wear {
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+}
+.wardrobe-tile:hover,
+.wardrobe-look:hover { border-color: var(--accent); }
+.wardrobe-tile.worn {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.wardrobe-tile-name {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 15px;
+  text-align: center;
+}
+.wardrobe-tile-note {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+}
+.wardrobe-tile-note:empty { display: none; }
+.wardrobe-tile.locked { cursor: default; }
+.wardrobe-tile.locked .wardrobe-tile-doll img:not(.wardrobe-doll-pet) { filter: brightness(0) opacity(0.45); }
+.wardrobe-tile.locked .wardrobe-doll-pet { opacity: 0.35; }
+.wardrobe-looks-title {
+  margin: 26px 0 10px;
+}
+.wardrobe-look-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 24px;
+  cursor: pointer;
+}
+.wardrobe-look-remove:hover {
+  background: var(--sidebar-hover);
+  color: var(--danger-action);
+}
+.wardrobe-tile:focus-visible,
+.wardrobe-slot:focus-visible,
+.wardrobe-grid:focus-visible,
+.wardrobe-look-wear:focus-visible,
+.wardrobe-look-remove:focus-visible,
+.wardrobe-save-name:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.wardrobe-empty,
+.wardrobe-hint,
+.wardrobe-other p {
+  color: var(--text-secondary);
+  line-height: 19px;
+}
+.wardrobe-looks .wardrobe-empty { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 720px) {
+  .wardrobe { grid-template-columns: minmax(0, 1fr); }
+  .wardrobe-stage { position: static; }
+  .wardrobe-stage .wardrobe-doll { max-width: 220px; margin: 0 auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wardrobe-stage-doll .wardrobe-doll-body,
+  .wardrobe-stage-doll.hop .wardrobe-doll-body { animation: none; }
+}

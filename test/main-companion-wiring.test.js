@@ -78,6 +78,7 @@ const companionSource = slice("// ── Clawd Alive companion", "// Convenience
 
 function companionHarness(prefs = {}) {
   const bridgeSyncs = [];
+  const earnedChecks = [];
   const values = {
     freeRoam: false,
     idleActivities: false,
@@ -115,6 +116,8 @@ function companionHarness(prefs = {}) {
       throw new Error(`unexpected require ${id}`);
     },
     syncPointerBridge: (enabled) => { bridgeSyncs.push(enabled); },
+    // Wardrobe pieces the memories have earned, also defined outside this slice.
+    syncEarnedPieces: (options) => { earnedChecks.push(JSON.parse(JSON.stringify(options || {}))); },
     path,
     app: { getPath: (name) => (name === "userData" ? "/user-data" : null) },
     screen: {
@@ -147,7 +150,7 @@ function companionHarness(prefs = {}) {
   };
   vm.runInNewContext(`${companionSource}\nthis._companionOut = _companion;\nthis._isPetGesturesEnabled = isPetGesturesEnabled;`, ctx);
   return {
-    bridgeSyncs, ctx, values, subscriptions, configureCalls, hitSends, nudges, runtime, runtimeOptions, storeOptions, trackingPushes,
+    bridgeSyncs, earnedChecks, ctx, values, subscriptions, configureCalls, hitSends, nudges, runtime, runtimeOptions, storeOptions, trackingPushes,
     out: ctx._companionOut, isPetGesturesEnabled: ctx._isPetGesturesEnabled,
   };
 }
@@ -416,6 +419,16 @@ it("companion visuals and pref changes nudge the mood card feed", () => {
   assert.deepEqual(h.nudges, [["nudge"]]);
 });
 
+it("wardrobe pieces are checked at startup, on every nudge and before a milestone bubble", () => {
+  const h = companionHarness({ companionEnabled: true });
+  assert.deepEqual(h.earnedChecks, [{ force: true }]);
+  const nudge = slice("function nudgeCompanionMood(result) {", "\n}\n");
+  assert.ok(nudge.includes("syncEarnedPieces();"));
+  const milestone = slice("  onMilestone: (milestone) => {", "\n  },\n");
+  assert.ok(milestone.indexOf("syncEarnedPieces({ force: true });") < milestone.indexOf("showMilestoneBubble("));
+  assert.ok(milestone.indexOf("syncEarnedPieces({ force: true });") >= 0);
+});
+
 it("the mood feed is gated on a loaded Settings window and companionEnabled", () => {
   const feed = slice("// Clawd Alive mood card (spec 2026-11-04 §3)", "const _menuCtx = {");
   assert.match(feed, /isOpen: \(\) => settingsWindowRuntime\.isRendererLoaded\(\)\n\s+&& _settingsController\.get\("companionEnabled"\) === true,/);
@@ -631,7 +644,7 @@ it("the runtime reads real idle time from the presence service, and only Linux e
 it("the real pointer only runs with Clawd Alive under XWayland, and wins the trust check", () => {
   const bridge = slice("// Optional GNOME Shell extension", "const _cursorTrust = ");
   assert.ok(bridge.includes("_pointerBridge.setActive(_cursorTrust.enabled && enabled);"));
-  assert.ok(source.includes("_companion.configure(readCompanionConfig());\nsyncPointerBridge();"));
+  assert.ok(source.includes("_companion.configure(readCompanionConfig());\nsyncEarnedPieces({ force: true });\nsyncPointerBridge();"));
   assert.ok(source.includes('return _pointerBridge.getPoint() !== null || _cursorTrust.isTrusted(point);'));
   const h = companionHarness();
   h.subscriptions.get("companionEnabled")(false, { companionEnabled: false });

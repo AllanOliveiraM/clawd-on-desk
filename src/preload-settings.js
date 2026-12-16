@@ -185,6 +185,7 @@ contextBridge.exposeInMainWorld("settingsAPI", {
   forgetDeepseekBalanceCredential: () => ipcRenderer.invoke("settings:deepseek-balance-forget"),
   getPetTintOptions: () => ipcRenderer.invoke("settings:get-pet-tint-options"),
   getPetAccessoryOptions: () => ipcRenderer.invoke("settings:get-pet-accessory-options"),
+  getWardrobe: () => ipcRenderer.invoke("settings:get-wardrobe"),
   getPetMouthAccessoryOptions: () => ipcRenderer.invoke("settings:get-pet-mouth-accessory-options"),
   getRoamFence: () => ipcRenderer.invoke("settings:get-roam-fence"),
   selectRoamFence: () => ipcRenderer.invoke("settings:select-roam-fence"),

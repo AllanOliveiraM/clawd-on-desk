@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const createThemeContext = require("./theme-context");
+const { deriveWearableAttachments: _deriveWearableAttachments } = require("./pet-wearables");
 const {
   resolveExternalAssetsDir: _resolveExternalAssetsDir,
   externalAssetsSourceDir: _externalAssetsSourceDir,
@@ -36,6 +37,7 @@ const {
   buildCapabilities: _buildCapabilities,
   deriveAccessoryCapability: _deriveAccessoryCapability,
   deriveMouthAccessoryCapability: _deriveMouthAccessoryCapability,
+  deriveWearablesCapability: _deriveWearablesCapability,
   resolveEffectiveAccessoryAttachments: _resolveEffectiveAccessoryAttachments,
   resolveEffectiveMouthAccessoryAttachments: _resolveEffectiveMouthAccessoryAttachments,
   collectRequiredAssetFiles: _collectRequiredAssetFiles,
@@ -271,6 +273,10 @@ function loadTheme(themeId, opts = {}) {
     : null;
   theme.customization.mouthAccessories = authoredMouthAccessorySupported
     ? _resolveEffectiveMouthAccessoryAttachments(authoredVisuals, theme)
+    : null;
+  theme._capabilities.wearables = authoredAccessorySupported && _deriveWearablesCapability(authoredVisuals);
+  theme.customization.wearables = theme._capabilities.wearables
+    ? _deriveWearableAttachments(theme.customization.accessories, theme.customization.wearables)
     : null;
 
   // For external themes: sanitize SVGs + resolve asset paths

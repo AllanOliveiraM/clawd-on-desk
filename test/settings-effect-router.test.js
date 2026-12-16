@@ -91,6 +91,10 @@ function makeWindow(name, calls, options = {}) {
   };
 }
 
+const NOTHING_ON_THE_BODY = Object.fromEntries(["eyes", "neck", "back"].map((slot) => [
+  slot, { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
+]));
+
 describe("settings-effect-router", () => {
   it("refreshes HUD preference changes in both directions without lifecycle cleanup or permission decisions", () => {
     const { calls, emit } = createHarness();
@@ -617,6 +621,7 @@ describe("settings-effect-router", () => {
             offsetY: 0.3,
           },
           mouth: { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
+          ...NOTHING_ON_THE_BODY,
         },
         accessoryGeneration: 1,
       }],
@@ -637,6 +642,7 @@ describe("settings-effect-router", () => {
         payloads: {
           head: { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
           mouth: { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
+          ...NOTHING_ON_THE_BODY,
         },
         accessoryGeneration: 2,
       }],
@@ -677,6 +683,7 @@ describe("settings-effect-router", () => {
             offsetY: 0.2,
           },
           mouth: { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
+          ...NOTHING_ON_THE_BODY,
         },
         accessoryGeneration: 1,
       },
@@ -690,6 +697,21 @@ describe("settings-effect-router", () => {
     emit({ holidayAccessoryEnabled: {} });
     assert.strictEqual(calls[1][2].payloads.head.id, "halo");
     assert.strictEqual(calls.some((call) => call[0] === "rebuildAllMenus"), false);
+  });
+
+  it("dresses the pet when only what he wears on the body changes", () => {
+    const clawd = { _id: "clawd", _builtin: true, _capabilities: { accessories: true, wearables: true } };
+    const { calls, emit } = createHarness({
+      initialSnapshot: { petAccessory: { clawd: "halo" } },
+      routerOptions: { getActiveTheme: () => clawd },
+    });
+    emit({ petWearables: { clawd: { neck: "scarf" }, calico: { eyes: "sunglasses" } } });
+    const [, channel, { payloads }] = calls.find((call) => call[0] === "sendToRenderer");
+    assert.strictEqual(channel, "pet-accessory-slots-change");
+    assert.deepStrictEqual(
+      Object.fromEntries(Object.entries(payloads).map(([slot, payload]) => [slot, payload.id])),
+      { head: "halo", mouth: "none", eyes: "none", neck: "scarf", back: "none" }
+    );
   });
 
   it("delivers a complete atomic snapshot when only the mouth selection changes", () => {

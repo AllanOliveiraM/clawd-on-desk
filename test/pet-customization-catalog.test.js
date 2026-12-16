@@ -138,6 +138,10 @@ describe("pet customization catalog", () => {
         "santa-hat",
         "pumpkin-hat",
         "halo",
+        "beanie",
+        "headphones",
+        "flower",
+        "crown",
       ]
     );
     assert.strictEqual(new Set(PET_ACCESSORY_IDS).size, PET_ACCESSORY_IDS.length);

@@ -1,5 +1,6 @@
 "use strict";
 
+const { getWearablesForTheme } = require("./pet-wearables");
 const {
   getPetTintIdForTheme,
   resolvePetTintPayload,
@@ -131,7 +132,8 @@ function createSettingsEffectRouter(options = {}) {
       date: now(),
     });
     const mouthId = getPetMouthAccessoryIdForTheme(snapshot.petMouthAccessory, themeId);
-    const candidate = buildPetAccessorySlotsCandidate({ headId, mouthId }, activeTheme);
+    const wearables = getWearablesForTheme(snapshot.petWearables, themeId);
+    const candidate = buildPetAccessorySlotsCandidate({ headId, mouthId, wearables }, activeTheme);
     try {
       if (sendToRenderer("pet-accessory-slots-change", candidate) === false) {
         throw new Error("renderer unavailable");
@@ -211,6 +213,7 @@ function createSettingsEffectRouter(options = {}) {
     if (
       "petAccessory" in changes
       || "petMouthAccessory" in changes
+      || "petWearables" in changes
       || "holidayAccessoryEnabled" in changes
     ) {
       const activeTheme = getActiveTheme();

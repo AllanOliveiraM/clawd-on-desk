@@ -122,6 +122,11 @@ function createThemeContext(theme, options = {}) {
         && theme._capabilities.mouthAccessories
         && theme.customization
       ) ? (theme.customization.mouthAccessories || null) : null,
+      wearableAttachments: (
+        theme._capabilities
+        && theme._capabilities.wearables
+        && theme.customization
+      ) ? (theme.customization.wearables || null) : null,
       objectScale: theme.objectScale,
       transitions: theme.transitions || {},
     };

@@ -9,7 +9,9 @@ const {
   PET_ACCESSORY_CATALOG,
   PET_MOUTH_ACCESSORY_CATALOG,
 } = require("../src/pet-customization-catalog");
+const { WEARABLE_PIECES } = require("../src/pet-wearables");
 
+const WEARABLES = Object.values(WEARABLE_PIECES).flat();
 const ASSET_DIR = path.join(__dirname, "..", "assets", "accessories");
 const PET_ASSETS = path.dirname(ASSET_DIR);
 const MAX_SMIL_VALUES = 16;
@@ -161,8 +163,8 @@ describe("accessory asset audit", () => {
     );
   });
 
-  it("ships exactly the head and mouth catalogs' local SVG assets with matching viewBoxes", () => {
-    const catalogEntries = [...PET_ACCESSORY_CATALOG, ...PET_MOUTH_ACCESSORY_CATALOG]
+  it("ships exactly the catalogs' local SVG assets with matching viewBoxes", () => {
+    const catalogEntries = [...PET_ACCESSORY_CATALOG, ...PET_MOUTH_ACCESSORY_CATALOG, ...WEARABLES]
       .filter((entry) => entry.id !== "none");
     const catalogAssets = catalogEntries
       .map((entry) => entry.file)
@@ -173,7 +175,7 @@ describe("accessory asset audit", () => {
 
     assert.deepStrictEqual(diskAssets, catalogAssets);
     assert.strictEqual(new Set(catalogAssets).size, catalogAssets.length, "catalog asset names must not collide");
-    assert.strictEqual(diskAssets.length, 9);
+    assert.strictEqual(diskAssets.length, 27);
 
     for (const entry of catalogEntries) {
       const source = fs.readFileSync(path.join(ASSET_DIR, entry.file), "utf8");
@@ -188,7 +190,7 @@ describe("accessory asset audit", () => {
   });
 
   it("contains only inert pixel-vector markup and literal colors", () => {
-    for (const file of PET_ACCESSORY_CATALOG.filter((entry) => entry.file).map((entry) => entry.file)) {
+    for (const file of [...PET_ACCESSORY_CATALOG, ...WEARABLES].filter((entry) => entry.file).map((entry) => entry.file)) {
       const source = fs.readFileSync(path.join(ASSET_DIR, file), "utf8");
       const markup = source
         .replace(/<!--[\s\S]*?-->/g, "")

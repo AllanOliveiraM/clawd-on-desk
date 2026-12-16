@@ -67,6 +67,7 @@ const {
   MAX_AUTO_CLOSE_SECONDS,
 } = require("./bubble-policy");
 const { normalizeSessionAliases } = require("./session-alias");
+const { normalizeEarnedPieces, normalizePetOutfits, normalizePetWearables } = require("./pet-wardrobe");
 const { normalizeQuotaAlertThresholds } = require("./quota-alerts");
 const { normalizeClaudeConfigDirEntries } = require("../hooks/claude-config-dirs");
 const {
@@ -507,6 +508,25 @@ const SCHEMA = {
     type: "object",
     defaultFactory: () => ({}),
     normalize: normalizePetMouthAccessory,
+  },
+  // Clawd's wardrobe beyond the two slots above: { themeId: { eyes, neck, back } }.
+  petWearables: {
+    type: "object",
+    defaultFactory: () => ({}),
+    normalize: normalizePetWearables,
+  },
+  // Saved looks: { themeId: [{ id, name, look: { head, mouth, eyes, neck, back, tint } }] }.
+  petOutfits: {
+    type: "object",
+    defaultFactory: () => ({}),
+    normalize: normalizePetOutfits,
+  },
+  // Pieces earned through Clawd Alive's memories. Kept here and not with the
+  // memories: what was earned stays his when those are reset.
+  petWardrobeEarned: {
+    type: "array",
+    defaultFactory: () => [],
+    normalize: normalizeEarnedPieces,
   },
   // Per-theme opt-in for temporary date-based holiday accessories. Missing
   // entries mean disabled; the saved manual petAccessory choice remains the

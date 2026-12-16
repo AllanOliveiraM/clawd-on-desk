@@ -280,7 +280,7 @@ describe("theme schema validation", () => {
     );
     assert.deepStrictEqual(
       schema.mergeDefaults(validThemeJson()).customization,
-      { petTint: false, accessories: null, mouthAccessories: null }
+      { petTint: false, accessories: null, mouthAccessories: null, wearables: null }
     );
   });
 

@@ -6,6 +6,7 @@ const {
   getPetMouthAccessoryIdForTheme,
   buildPetAccessorySlotsCandidate,
 } = require("./pet-customization-catalog");
+const { WEARABLE_SLOTS, getWearablesForTheme } = require("./pet-wearables");
 const {
   commitPetAccessorySlotsCandidate,
   describeGeometrySync,
@@ -104,10 +105,11 @@ function createHolidayAccessoryRuntime(options = {}) {
       date: now(),
     });
     const mouthId = getPetMouthAccessoryIdForTheme(snapshot.petMouthAccessory, themeId);
+    const wearables = getWearablesForTheme(snapshot.petWearables, themeId);
     return {
-      key: `${themeId || ""}|${headId}|${mouthId}`,
+      key: `${themeId || ""}|${headId}|${mouthId}|${WEARABLE_SLOTS.map((slot) => wearables[slot] || "none").join("|")}`,
       theme,
-      candidate: buildPetAccessorySlotsCandidate({ headId, mouthId }, theme),
+      candidate: buildPetAccessorySlotsCandidate({ headId, mouthId, wearables }, theme),
     };
   }
 

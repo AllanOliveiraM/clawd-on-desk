@@ -8,8 +8,14 @@ const NONE_PAYLOAD = Object.freeze({
   offsetY: 0,
 });
 
+const SLOT_NAMES = Object.freeze(["head", "mouth", "eyes", "neck", "back"]);
+
+function mapSlots(read) {
+  return Object.freeze(Object.fromEntries(SLOT_NAMES.map((slot) => [slot, read(slot)])));
+}
+
 function emptyPayloads() {
-  return Object.freeze({ head: NONE_PAYLOAD, mouth: NONE_PAYLOAD });
+  return mapSlots(() => NONE_PAYLOAD);
 }
 
 let current = Object.freeze({
@@ -52,10 +58,7 @@ function normalizePayload(payload) {
 
 function createPetAccessorySlotsCandidate(payloads, theme = null) {
   const themeId = themeIdOf(theme);
-  const normalizedPayloads = Object.freeze({
-    head: normalizePayload(payloads && payloads.head),
-    mouth: normalizePayload(payloads && payloads.mouth),
-  });
+  const normalizedPayloads = mapSlots((slot) => normalizePayload(payloads && payloads[slot]));
   const candidate = Object.freeze({
     themeId,
     payloads: normalizedPayloads,
@@ -76,13 +79,9 @@ function payloadEquals(a, b) {
 
 function preparePetAccessorySlotsDelivery(payloads, theme = null) {
   const themeId = themeIdOf(theme);
-  const normalizedPayloads = Object.freeze({
-    head: normalizePayload(payloads && payloads.head),
-    mouth: normalizePayload(payloads && payloads.mouth),
-  });
+  const normalizedPayloads = mapSlots((slot) => normalizePayload(payloads && payloads[slot]));
   const canReuseCurrent = current.themeId === themeId
-    && payloadEquals(current.payloads.head, normalizedPayloads.head)
-    && payloadEquals(current.payloads.mouth, normalizedPayloads.mouth);
+    && SLOT_NAMES.every((slot) => payloadEquals(current.payloads[slot], normalizedPayloads[slot]));
   const delivery = Object.freeze({
     snapshot: canReuseCurrent
       ? current
@@ -121,8 +120,8 @@ function getPetAccessorySlotsSnapshot(theme = null) {
 function commitPetAccessoryPayload(payload, theme = null) {
   const sameTheme = current.themeId === themeIdOf(theme);
   const candidate = createPetAccessorySlotsCandidate({
+    ...(sameTheme ? current.payloads : null),
     head: payload,
-    mouth: sameTheme ? current.payloads.mouth : NONE_PAYLOAD,
   }, theme);
   return commitPetAccessorySlotsCandidate(candidate);
 }
@@ -173,6 +172,7 @@ function resetPetAccessoryStateForTests() {
 
 module.exports = {
   NONE_PAYLOAD,
+  SLOT_NAMES,
   describeGeometrySync,
   createPetAccessorySlotsCandidate,
   preparePetAccessorySlotsDelivery,

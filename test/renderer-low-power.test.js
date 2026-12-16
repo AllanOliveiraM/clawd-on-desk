@@ -251,6 +251,15 @@ function createRendererHarness(options = {}) {
   const accessory = new FakeElement("img");
   accessory.id = "clawd-accessory";
   accessory.className = "clawd-accessory";
+  const wearLayers = ["back", "neck", "eyes"].map((slot) => {
+    const layer = new FakeElement("div");
+    layer.id = `pet-wear-${slot}-layer`;
+    const image = new FakeElement("img");
+    image.id = `clawd-wear-${slot}`;
+    image.className = "clawd-accessory";
+    layer.appendChild(image);
+    return layer;
+  });
   const mouthAccessoryLayer = new FakeElement("div");
   mouthAccessoryLayer.id = "pet-mouth-accessory-layer";
   const mouthAccessory = new FakeElement("object");
@@ -294,6 +303,7 @@ function createRendererHarness(options = {}) {
   facingStage.appendChild(motionStage);
   motionStage.appendChild(assetDirectionStage);
   assetDirectionStage.appendChild(mediaLayer);
+  for (const layer of wearLayers) assetDirectionStage.appendChild(layer);
   assetDirectionStage.appendChild(accessoryLayer);
   assetDirectionStage.appendChild(mouthAccessoryLayer);
   assetDirectionStage.appendChild(ballsLayer);
@@ -319,6 +329,7 @@ function createRendererHarness(options = {}) {
     ["clawd-accessory", accessory],
     ["clawd-mouth-accessory", mouthAccessory],
     ["clawd-balls", balls],
+    ...wearLayers.flatMap((layer) => [[layer.id, layer], [layer.children[0].id, layer.children[0]]]),
   ]);
   const documentListeners = new Map();
 
@@ -4537,6 +4548,9 @@ describe("renderer pet accessory wardrobe", () => {
     return config;
   }
 
+  const dressedSlots = (harness) => Object.values(harness.api.accessorySlots)
+    .filter((slot) => slot.payload && slot.payload.id !== "none");
+
   function dualSlotConfig(overrides = {}) {
     const descriptor = {
       staticFrame: { cx: 50, baseY: 40, width: 20 },
@@ -5268,6 +5282,41 @@ describe("renderer pet accessory wardrobe", () => {
     assert.strictEqual(harness.accessory.src, "../assets/accessories/cowboy-hat.svg");
     assert.strictEqual(harness.mouthAccessory.tagName, "OBJECT");
     assert.strictEqual(harness.mouthAccessory.data, "../assets/accessories/cigarette.svg");
+  });
+
+  it("dresses eyes, neck and back on their own layers, the back always behind him", () => {
+    const config = dualSlotConfig();
+    const payloadOf = (id) => ({ id, assetFile: `${id}.svg`, aspect: 2, widthScale: 1, offsetY: 0 });
+    const worn = { eyes: "sunglasses", neck: "scarf", back: "bat-wings" };
+    const shown = { staticFrame: { cx: 50, baseY: 40, width: 20 } };
+    for (const [slot, id] of Object.entries(worn)) {
+      config.accessorySlots[slot] = {
+        supported: true,
+        attachments: { files: { "first.svg": shown, "second.svg": shown, "asleep.svg": { visibility: "hidden" } } },
+        payload: payloadOf(id),
+      };
+    }
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    const { eyes, neck, back } = harness.api.accessorySlots;
+    for (const [slotName, id] of Object.entries(worn)) {
+      const slot = harness.api.accessorySlots[slotName];
+      assert.strictEqual(slot.element.id, `clawd-wear-${slotName}`);
+      assert.strictEqual(slot.layer.id, `pet-wear-${slotName}-layer`);
+      assert.ok(String(slot.element.src).endsWith(`/${id}.svg`), slotName);
+      slot.element.onload();
+    }
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    const visibility = (file) => {
+      harness.api.swapToFile(file, "idle", false);
+      harness.api.pendingNext.listeners.get("load")();
+      return [eyes, neck, back].map((slot) => slot.element.style.visibility);
+    };
+    assert.deepStrictEqual(visibility("second.svg"), ["visible", "visible", "visible"]);
+    assert.deepStrictEqual([eyes, neck, back].map((slot) => slot.layer.style.zIndex || ""), ["", "", "-1"]);
+    assert.deepStrictEqual(visibility("asleep.svg"), ["hidden", "hidden", "hidden"]);
+    assert.deepStrictEqual(visibility("first.svg"), ["visible", "visible", "visible"]);
   });
 
   it("paints the head accessory behind the pet only for a behindPet descriptor", () => {
@@ -6319,7 +6368,7 @@ describe("renderer pet accessory wardrobe", () => {
         if (phase === "timer") {
           assert.strictEqual(drainActiveTimers(harness, (timer) => timer.raf, 2), 2);
         }
-        const slots = Object.values(harness.api.accessorySlots);
+        const slots = dressedSlots(harness);
         for (const slot of slots) {
           assert.ok(phase === "frame" ? slot.raf : slot.followTimer);
           assert.strictEqual(phase === "frame" ? slot.followTimer : slot.raf, null);
@@ -6387,7 +6436,7 @@ describe("renderer pet accessory wardrobe", () => {
 
     it("cancels both follow frames and pauses the mouth document when hidden", (t) => {
       const requestFrame = t.mock.method(harness.context, "requestAnimationFrame");
-      const frames = Object.values(harness.api.accessorySlots).map((slot) => slot.raf);
+      const frames = dressedSlots(harness).map((slot) => slot.raf);
       assert.ok(frames.every(Boolean));
       const pausesBefore = mouthSvg.root.pauseCalls;
       const callsBefore = { ...ctmCalls };
@@ -6404,7 +6453,7 @@ describe("renderer pet accessory wardrobe", () => {
       drainActiveTimers(harness, (timer) => timer.ms === 16, 5);
       assert.deepStrictEqual(ctmCalls, callsBefore);
       assert.strictEqual(requestFrame.mock.callCount(), 0);
-      assert.ok(Object.values(harness.api.accessorySlots).every((slot) => slot.raf === null));
+      assert.ok(dressedSlots(harness).every((slot) => slot.raf === null));
       assert.strictEqual(harness.electronCalls.some((call) => call.name === "setLowPowerIdlePaused"), false);
     });
 
@@ -6412,7 +6461,7 @@ describe("renderer pet accessory wardrobe", () => {
       harness.electronHandlers.onPetHiddenChange(true);
       const callsBefore = { ...ctmCalls };
       const unpausesBefore = mouthSvg.root.unpauseCalls;
-      const positionsBefore = Object.values(harness.api.accessorySlots).map((slot) => slot.lastLayout.matrix.e);
+      const positionsBefore = dressedSlots(harness).map((slot) => slot.lastLayout.matrix.e);
       matrix.e += 19;
 
       harness.api.swapToFile("working.svg", "working", true);
@@ -6435,7 +6484,7 @@ describe("renderer pet accessory wardrobe", () => {
     it("removes the hidden class and refreshes the current pose before resuming in the same task", () => {
       harness.electronHandlers.onPetHiddenChange(true);
       const callsBefore = { ...ctmCalls };
-      const positionsBefore = Object.values(harness.api.accessorySlots).map((slot) => slot.lastLayout.matrix.e);
+      const positionsBefore = dressedSlots(harness).map((slot) => slot.lastLayout.matrix.e);
       const unpausesBefore = mouthSvg.root.unpauseCalls;
       const hiddenDuringLayout = [];
       for (const slotName of ["head", "mouth"]) {
@@ -6485,7 +6534,7 @@ describe("renderer pet accessory wardrobe", () => {
 
       harness.api.setLowPowerSvgPaused(false);
 
-      assert.ok(Object.values(harness.api.accessorySlots).every((slot) => slot.raf && !slot.raf.cleared));
+      assert.ok(dressedSlots(harness).every((slot) => slot.raf && !slot.raf.cleared));
       assert.strictEqual(harness.api.accessorySlots.mouth.documentPaused, false);
       assert.strictEqual(mouthSvg.root.unpauseCalls, unpausesBefore + 1);
     });
@@ -6499,14 +6548,14 @@ describe("renderer pet accessory wardrobe", () => {
       harness.api.setLowPowerSvgPaused(false);
 
       assert.strictEqual(harness.api.lowPowerSvgPaused, false);
-      assert.ok(Object.values(harness.api.accessorySlots).every((slot) => slot.raf === null));
+      assert.ok(dressedSlots(harness).every((slot) => slot.raf === null));
       assert.strictEqual(harness.api.accessorySlots.mouth.documentPaused, true);
       assert.strictEqual(mouthSvg.root.unpauseCalls, unpausesBefore);
       assert.ok(mouthSvg.svgDoc.getElementById("clawd-low-power-pause-svg"));
 
       harness.electronHandlers.onPetHiddenChange(false);
 
-      assert.ok(Object.values(harness.api.accessorySlots).every((slot) => slot.raf && !slot.raf.cleared));
+      assert.ok(dressedSlots(harness).every((slot) => slot.raf && !slot.raf.cleared));
       assert.strictEqual(harness.api.accessorySlots.mouth.documentPaused, false);
       assert.strictEqual(mouthSvg.root.unpauseCalls, unpausesBefore + 1);
     });
@@ -6535,14 +6584,14 @@ describe("renderer pet accessory wardrobe", () => {
       assert.deepStrictEqual(pausesDuringLayout, [1]);
       assert.strictEqual(mouthSvg.root.pauseCalls, 1);
       assert.strictEqual(mouthSvg.root.unpauseCalls, 0);
-      assert.ok(Object.values(harness.api.accessorySlots).every((slot) => slot.raf === null));
+      assert.ok(dressedSlots(harness).every((slot) => slot.raf === null));
       assert.strictEqual(harness.api.accessorySlots.mouth.documentPaused, true);
 
       harness.electronHandlers.onPetHiddenChange(false);
 
       assert.strictEqual(mouthSvg.root.unpauseCalls, 1);
       assert.strictEqual(harness.api.accessorySlots.mouth.documentPaused, false);
-      assert.ok(Object.values(harness.api.accessorySlots).every((slot) => slot.raf && !slot.raf.cleared));
+      assert.ok(dressedSlots(harness).every((slot) => slot.raf && !slot.raf.cleared));
     });
 
     it("ignores duplicate hidden notifications including the initial false replay", (t) => {
@@ -6553,7 +6602,7 @@ describe("renderer pet accessory wardrobe", () => {
         const syncsBefore = syncPause.mock.callCount();
         const pausesBefore = mouthSvg.root.pauseCalls;
         const unpausesBefore = mouthSvg.root.unpauseCalls;
-        const framesBefore = Object.values(harness.api.accessorySlots).map((slot) => slot.raf);
+        const framesBefore = dressedSlots(harness).map((slot) => slot.raf);
 
         harness.electronHandlers.onPetHiddenChange(hidden);
 
@@ -6562,7 +6611,7 @@ describe("renderer pet accessory wardrobe", () => {
           assert.strictEqual(syncPause.mock.callCount(), syncsBefore);
           assert.strictEqual(mouthSvg.root.pauseCalls, pausesBefore);
           assert.strictEqual(mouthSvg.root.unpauseCalls, unpausesBefore);
-          assert.deepStrictEqual(Object.values(harness.api.accessorySlots).map((slot) => slot.raf), framesBefore);
+          assert.deepStrictEqual(dressedSlots(harness).map((slot) => slot.raf), framesBefore);
         }
         previousHidden = hidden;
       }

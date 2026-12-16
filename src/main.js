@@ -116,6 +116,8 @@ const {
   getPetAccessorySlotsSnapshot,
   preparePetAccessorySlotsDelivery,
 } = require("./pet-accessory-state");
+const { WEARABLE_SLOTS, buildWearablePayloads, getRewardFor, getWearablesForTheme } = require("./pet-wearables");
+const { newlyEarned } = require("./pet-wardrobe");
 const {
   getEffectivePetAccessoryIdForTheme,
   createHolidayAccessoryRuntime,
@@ -1168,6 +1170,10 @@ function getEffectivePetAccessoryPayloads(activeTheme = getActiveTheme()) {
   return {
     head: buildPetAccessoryPayload(headId, activeTheme),
     mouth: buildPetMouthAccessoryPayload(mouthId, activeTheme),
+    ...buildWearablePayloads(
+      getWearablesForTheme(snapshot.petWearables, activeTheme && activeTheme._id),
+      activeTheme
+    ),
   };
 }
 
@@ -2676,6 +2682,13 @@ function buildRendererThemeConfig(accessorySnapshot = null) {
           payload: canonical.payloads.mouth,
         },
       };
+      for (const slot of WEARABLE_SLOTS) {
+        cfg.accessorySlots[slot] = {
+          supported: !!cfg.wearableAttachments,
+          attachments: cfg.wearableAttachments ? cfg.wearableAttachments[slot] : null,
+          payload: canonical.payloads[slot],
+        };
+      }
     }
   }
   return cfg;
@@ -5243,10 +5256,26 @@ const companionMoodFeed = createCompanionMoodFeed({
   isOpen: () => settingsWindowRuntime.isRendererLoaded()
     && _settingsController.get("companionEnabled") === true,
 });
+// Wardrobe pieces that the memories have earned by now. Every nudge may have
+// moved a count; looking every few seconds is plenty.
+let nextEarnedCheckAt = 0;
+function syncEarnedPieces({ force = false } = {}) {
+  const at = Date.now();
+  if (!force && at < nextEarnedCheckAt && nextEarnedCheckAt - at < 10000) return;
+  nextEarnedCheckAt = at + 5000;
+  try {
+    const { memories } = _companion.getMoodSnapshot();
+    const ids = newlyEarned(memories, _settingsController.get("petWardrobeEarned"));
+    if (ids.length) void _settingsController.applyCommand("earnPetPieces", { ids });
+  } catch (err) {
+    console.warn("Clawd: wardrobe check failed:", err && err.message);
+  }
+}
 // Hooks wired above this point can only fire after init; the try still keeps
 // a mood-card nudge from ever breaking the companion call it wraps.
 function nudgeCompanionMood(result) {
   try { companionMoodFeed.notify(); } catch {}
+  syncEarnedPieces();
   return result;
 }
 const companionSettings = {
@@ -6888,8 +6917,18 @@ const _companion = require("./companion-runtime").createCompanionRuntime({
   },
   isGrounded: () => _gravity.isEnabled(),
   onMilestone: (milestone) => {
+    syncEarnedPieces({ force: true });
     nudgeCompanionMood();
-    require("./companion-milestone-bubble").showMilestoneBubble(milestone, { updateBubble: _updateBubble, t, lang });
+    require("./companion-milestone-bubble").showMilestoneBubble(milestone, {
+      updateBubble: _updateBubble,
+      t,
+      lang,
+      reward: getActiveTheme()?._capabilities?.wearables ? getRewardFor(milestone.kind, milestone.level) : null,
+      onWear: ({ slot, id }) => {
+        const theme = getActiveTheme();
+        void _settingsController.applyCommand("setPetLook", { themeId: theme && theme._id, look: { [slot]: id } });
+      },
+    });
   },
   store: require("./companion-store").createCompanionStore({
     filePath: path.join(app.getPath("userData"), "companion-state.json"),
@@ -6912,6 +6951,7 @@ function dropCompanionVisualsAfterDisable() {
   }
 }
 _companion.configure(readCompanionConfig());
+syncEarnedPieces({ force: true });
 syncPointerBridge();
 try {
   for (const key of COMPANION_PREF_KEYS) {

@@ -4,6 +4,7 @@ const {
   commitPetAccessoryPayload,
   createPetAccessorySlotsCandidate,
 } = require("./pet-accessory-state");
+const { HEAD_PIECES, buildWearablePayloads } = require("./pet-wearables");
 
 // Canonical catalogs for pet customization choices. Persisted settings store
 // stable ids only; renderer-facing values are resolved here so neither menus
@@ -46,6 +47,7 @@ const PET_ACCESSORY_CATALOG = Object.freeze([
   freezeAccessory({ id: "santa-hat", labelKey: "accessorySantaHat", file: "santa-hat.svg", viewBox: { x: 0, y: 0, width: 16, height: 9 }, offsetY: 0.2 }),
   freezeAccessory({ id: "pumpkin-hat", labelKey: "accessoryPumpkinHat", file: "pumpkin-hat.svg", viewBox: { x: 0, y: 0, width: 13, height: 9 }, widthScale: 0.85, offsetY: 0.4 }),
   freezeAccessory({ id: "halo", labelKey: "accessoryHalo", file: "halo.svg", viewBox: { x: 0, y: 0, width: 14, height: 5 }, widthScale: 1.15, offsetY: -1.4, themeWidthScales: { clawd: 0.9 } }),
+  ...HEAD_PIECES,
 ]);
 
 const PET_ACCESSORY_BY_ID = new Map(PET_ACCESSORY_CATALOG.map((entry) => [entry.id, entry]));
@@ -207,10 +209,11 @@ function listPetMouthAccessoryOptions() {
   return PET_MOUTH_ACCESSORY_CATALOG.map(({ id, labelKey }) => ({ id, labelKey }));
 }
 
-function buildPetAccessorySlotsCandidate({ headId, mouthId } = {}, theme = null) {
+function buildPetAccessorySlotsCandidate({ headId, mouthId, wearables } = {}, theme = null) {
   return createPetAccessorySlotsCandidate({
     head: buildPetAccessoryPayload(headId, theme),
     mouth: buildPetMouthAccessoryPayload(mouthId, theme),
+    ...buildWearablePayloads(wearables, theme),
   }, theme);
 }
 

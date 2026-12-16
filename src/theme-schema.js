@@ -1,5 +1,7 @@
 "use strict";
 
+const { normalizeWearableConfig } = require("./pet-wearables");
+
 // Defaults used when theme.json omits optional fields.
 
 const DEFAULT_SOUNDS = {
@@ -270,6 +272,7 @@ function validateTheme(cfg) {
         cfg
       );
       errors.push(...mouthAccessoryResult.errors);
+      errors.push(...normalizeWearableConfig(cfg.customization.wearables).errors);
     }
   }
 
@@ -1479,7 +1482,14 @@ function buildCapabilities(cfg, options = {}) {
     ),
     accessories: deriveAccessoryCapability(cfg),
     mouthAccessories: deriveMouthAccessoryCapability(cfg),
+    wearables: deriveWearablesCapability(cfg),
   };
+}
+
+// Wearables ride on the head slot's targets, so they need both.
+function deriveWearablesCapability(cfg) {
+  return normalizeWearableConfig(cfg && cfg.customization && cfg.customization.wearables).value !== null
+    && deriveAccessoryCapability(cfg);
 }
 
 // mirroredFiles: { "<file>": "<variant>" }. Whenever the runtime draws a file
@@ -1773,6 +1783,9 @@ function mergeDefaults(raw, themeId, isBuiltin) {
     ),
     accessories: null,
     mouthAccessories: null,
+    wearables: normalizeWearableConfig(
+      isPlainObject(raw.customization) ? raw.customization.wearables : undefined
+    ).value,
   };
 
   // objectScale
@@ -2017,6 +2030,7 @@ module.exports = {
   normalizeMouthAccessoryAttachments,
   deriveAccessoryCapability,
   deriveMouthAccessoryCapability,
+  deriveWearablesCapability,
   resolveEffectiveAccessoryAttachments,
   resolveEffectiveMouthAccessoryAttachments,
   collectRequiredAssetFiles,

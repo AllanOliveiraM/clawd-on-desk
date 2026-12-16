@@ -4,6 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { buildMilestoneBubble, showMilestoneBubble } = require("../src/companion-milestone-bubble");
 const { MILESTONE_KINDS } = require("../src/companion-memories");
+const { listUnlocks } = require("../src/pet-wearables");
 const { createTranslator, i18n } = require("../src/i18n");
 
 test("every kind has its words in every language", () => {
@@ -36,5 +37,32 @@ test("it never pushes an update prompt away, and closes after the cheer", async 
     assert.equal(showMilestoneBubble({ kind: "days", level: 7 }, options(visible)), true);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(calls, ["milestoneDaysTitle", "hide"]);
+  }
+});
+
+test("a milestone that earns a piece names it and offers to put it on", async () => {
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    for (const { id, kind, level } of listUnlocks()) {
+      const payload = buildMilestoneBubble({ kind, level }, { t, lang, reward: { slot: "head", id } });
+      assert.ok(!/milestone|\{\w+\}/.test(payload.message), `${lang} ${id}: ${payload.message}`);
+      assert.deepEqual(payload.actions.map((action) => action.id), ["wear", "dismiss"]);
+      assert.ok(payload.actions.every((action) => action.label && !action.label.startsWith("milestone")), lang);
+      assert.equal(payload.defaultAction, "dismiss", "closing the bubble dresses nobody");
+    }
+  }
+  const reward = { slot: "back", id: "balloon" };
+  for (const [answer, expected] of [["wear", [reward]], ["dismiss", []], [undefined, []]]) {
+    const worn = [];
+    showMilestoneBubble({ kind: "days", level: 30 }, {
+      updateBubble: {
+        getBubbleWindow: () => null,
+        showUpdateBubble: async () => (answer ? { action: answer, source: "user" } : undefined),
+        hideUpdateBubble() {},
+      },
+      t: (key) => key, lang: "en", reward, onWear: (piece) => worn.push(piece),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(worn, expected, String(answer));
   }
 });

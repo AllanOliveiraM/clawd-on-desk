@@ -93,6 +93,12 @@ test("settings preload exposes the companion reset on its dedicated IPC channel"
   assert.deepStrictEqual(invokes, [["settings:companion-reset"]]);
 });
 
+test("settings preload exposes the wardrobe listing", async () => {
+  const { exposed, invokes } = loadPreload();
+  await exposed.get("settingsAPI").getWardrobe();
+  assert.deepStrictEqual(invokes, [["settings:get-wardrobe"]]);
+});
+
 test("settings preload exposes the companion mood pull and push channels", async () => {
   const { exposed, invokes, ipcHandlers } = loadPreload();
   const settingsAPI = exposed.get("settingsAPI");

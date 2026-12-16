@@ -1613,6 +1613,7 @@ describe("settings tab split", () => {
     assert.deepStrictEqual(sidebarEntries.map((entry) => entry.id), [
       "general",
       "pet",
+      "wardrobe",
       "notifications",
       "sessions",
       "permissions",
@@ -1739,7 +1740,7 @@ describe("settings tab split", () => {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(applied)), [{ label: "content" }]);
   });
 
-  it("wires the deep-link receiver for sessions and recap only", () => {
+  it("wires the deep-link receiver for sessions, recap and the wardrobe only", () => {
     const source = fs.readFileSync(RENDERER, "utf8");
     const initStart = source.indexOf("globalThis.ClawdSettingsTabGeneral.init(core);");
     const wiringStart = source.indexOf("core.ops.restoreNavigationState();");
@@ -1824,6 +1825,9 @@ describe("settings tab split", () => {
 
     const recap = run("recap");
     assert.deepEqual(recap.selected, [["recap", { persist: false }]]);
+
+    const wardrobe = run("wardrobe");
+    assert.deepEqual(wardrobe.selected, [["wardrobe", { persist: false }]]);
 
     const agents = run("agents");
     assert.deepEqual(agents.selected, []);

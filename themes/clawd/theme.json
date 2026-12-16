@@ -3215,6 +3215,49 @@
           }
         }
       }
+    },
+    "wearables": {
+      "follow": {
+        "clawd-alive-fetch-box-left.svg": "torso",
+        "clawd-alive-fetch-box-right.svg": "torso",
+        "clawd-alive-fetch-bug-left.svg": "torso",
+        "clawd-alive-fetch-bug-right.svg": "torso",
+        "clawd-alive-fetch-cursor-left.svg": "torso",
+        "clawd-alive-fetch-cursor-right.svg": "torso",
+        "clawd-alive-fetch-duck-left.svg": "torso",
+        "clawd-alive-fetch-duck-right.svg": "torso",
+        "clawd-alive-fetch-enter-left.svg": "torso",
+        "clawd-alive-fetch-enter-right.svg": "torso",
+        "clawd-alive-fetch-exit-left.svg": "torso",
+        "clawd-alive-fetch-exit-right.svg": "torso",
+        "clawd-alive-fetch-sock-left.svg": "torso",
+        "clawd-alive-fetch-sock-right.svg": "torso",
+        "clawd-alive-juggle-chaos.svg": "torso",
+        "clawd-alive-land-cheer.svg": "torso",
+        "clawd-alive-party.svg": "torso",
+        "clawd-alive-work-chaos.svg": "torso",
+        "clawd-alive-work-trio.svg": "torso",
+        "clawd-coffee-head-flip.svg": "torso",
+        "clawd-headphones-groove.svg": "accessory-anchor",
+        "clawd-wake.svg": "accessory-anchor",
+        "clawd-working-building.svg": "accessory-anchor",
+        "clawd-working-carrying.svg": "accessory-anchor",
+        "clawd-working-wizard.svg": "torso"
+      },
+      "hide": {
+        "eyes": [
+          "clawd-sleeping.svg",
+          "clawd-alive-sleep-twitch.svg"
+        ],
+        "neck": [
+          "clawd-sleeping.svg",
+          "clawd-alive-sleep-twitch.svg"
+        ],
+        "hero-cape": [
+          "clawd-sleeping.svg",
+          "clawd-alive-sleep-twitch.svg"
+        ]
+      }
     }
   },
   "viewBox": {

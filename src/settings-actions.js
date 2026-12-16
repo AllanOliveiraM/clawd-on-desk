@@ -74,6 +74,11 @@ const {
   isPetAccessoryId,
   isPetMouthAccessoryId,
 } = require("./pet-customization-catalog");
+const { changeLook, deleteOutfit, isCleanWardrobePref, normalizeEarnedPieces, saveOutfit } = require("./pet-wardrobe");
+
+function requireCleanWardrobe(key, value) {
+  return isCleanWardrobePref(key, value) ? { status: "ok" } : { status: "error", message: `${key} holds something unknown` };
+}
 const { isValidDisplaySnapshot } = require("./work-area");
 const { PERSONALITY_IDS } = require("./companion-model");
 const {
@@ -425,6 +430,10 @@ const updateRegistry = {
     }
     return { status: "ok" };
   },
+  // The wardrobe commands own these three: they know which pieces are earned.
+  petWearables: { commandOnly: true, validate: (value) => requireCleanWardrobe("petWearables", value) },
+  petOutfits: { commandOnly: true, validate: (value) => requireCleanWardrobe("petOutfits", value) },
+  petWardrobeEarned: { commandOnly: true, validate: (value) => requireCleanWardrobe("petWardrobeEarned", value) },
   holidayAccessoryEnabled(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       return { status: "error", message: "holidayAccessoryEnabled must be a theme-to-boolean object" };
@@ -1350,6 +1359,11 @@ function buildThemeScopedPrefsCommit(themeId, snapshot) {
     const nextPetMouthAccessory = { ...current.petMouthAccessory };
     delete nextPetMouthAccessory[themeId];
     nextCommit.petMouthAccessory = nextPetMouthAccessory;
+  }
+  for (const key of ["petWearables", "petOutfits"]) {
+    if (!current[key] || current[key][themeId] === undefined) continue;
+    nextCommit[key] = { ...current[key] };
+    delete nextCommit[key][themeId];
   }
   if (current.holidayAccessoryEnabled && current.holidayAccessoryEnabled[themeId] !== undefined) {
     const nextHoliday = { ...current.holidayAccessoryEnabled };
@@ -2935,7 +2949,40 @@ function setQuotaRingProviderShown(payload, deps = {}) {
   return { status: "ok", commit: { quotaRingShownProviders: next } };
 }
 
+// Main only: a memory milestone was reached (src/pet-wardrobe.js newlyEarned).
+function earnPetPieces(payload, deps = {}) {
+  const current = normalizeEarnedPieces(deps.snapshot && deps.snapshot.petWardrobeEarned);
+  const next = normalizeEarnedPieces([...current, ...((payload && payload.ids) || [])]);
+  if (next.length === current.length) return { status: "ok", noop: true };
+  return { status: "ok", commit: { petWardrobeEarned: next } };
+}
+
+// The wardrobe (src/pet-wardrobe.js). One commit per look, so the pet changes
+// once and not slot by slot.
+function setPetLook(payload, deps = {}) {
+  const result = changeLook(deps.snapshot || {}, payload && payload.themeId, payload && payload.look);
+  if (!result.error) {
+    return Object.keys(result.commit).length ? { status: "ok", commit: result.commit } : { status: "ok", noop: true };
+  }
+  return { status: "error", message: result.error, ...(result.locked ? { locked: result.locked } : {}) };
+}
+
+function savePetOutfit(payload, deps = {}) {
+  const id = `look-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const result = saveOutfit(deps.snapshot || {}, payload && payload.themeId, payload && payload.name, id);
+  return result.error ? { status: "error", message: result.error } : { status: "ok", commit: result.commit };
+}
+
+function deletePetOutfit(payload, deps = {}) {
+  const result = deleteOutfit(deps.snapshot || {}, payload && payload.themeId, payload && payload.id);
+  return result.error ? { status: "error", message: result.error } : { status: "ok", commit: result.commit };
+}
+
 const commandRegistry = {
+  earnPetPieces,
+  setPetLook,
+  savePetOutfit,
+  deletePetOutfit,
   setQuotaRingProviderShown,
   addCustomApplication,
   removeTheme,

@@ -555,6 +555,12 @@ test("companion mood snapshot is normalized and limited to the trusted Settings 
   });
 });
 
+test("the wardrobe page gets its pieces as plain data", async () => {
+  const wardrobe = await createHarness().ipcMain.invoke("settings:get-wardrobe");
+  assert.deepStrictEqual(structuredClone(wardrobe), wardrobe);
+  assert.ok(wardrobe.pieces.some((piece) => piece.slot === "neck" && piece.id === "scarf"));
+});
+
 test("companion reset reports runtime errors", async () => {
   const throwing = createHarness({
     companionRuntime: { reset() { throw new Error("disk full"); } },

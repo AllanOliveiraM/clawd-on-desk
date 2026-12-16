@@ -15,6 +15,7 @@ const accessoryEl = document.getElementById("clawd-accessory");
 const mouthAccessoryEl = document.getElementById("clawd-mouth-accessory");
 const accessoryLayout = globalThis.petAccessoryLayout || null;
 const accessoryDescriptor = globalThis.petAccessoryDescriptor || null;
+const accessoryGaze = globalThis.petAccessoryGaze || null;
 const visualSwapPolicy = globalThis.petVisualSwapPolicy || {};
 let clawdEl = document.getElementById("clawd");
 let pendingNext = null;
@@ -90,7 +91,7 @@ let queuedSystemWakeReplayTimer = null;
 let _lowPowerStaticImageOverrides = {};
 let _petTintPayload = { id: "none", filter: "" };
 let _petTintSupported = false;
-const ACCESSORY_SLOT_NAMES = Object.freeze(["head", "mouth"]);
+const ACCESSORY_SLOT_NAMES = Object.freeze(["head", "mouth", "eyes", "neck", "back"]);
 const ACCESSORY_SMIL_RATE = 12;
 function createAccessorySlotRuntime(element, layer) {
   return {
@@ -118,6 +119,10 @@ function createAccessorySlotRuntime(element, layer) {
 const _accessorySlots = {
   head: createAccessorySlotRuntime(accessoryEl, accessoryLayer),
   mouth: createAccessorySlotRuntime(mouthAccessoryEl, mouthAccessoryLayer),
+  ...Object.fromEntries(["eyes", "neck", "back"].map((slotName) => [slotName, createAccessorySlotRuntime(
+    document.getElementById(`clawd-wear-${slotName}`),
+    document.getElementById(`pet-wear-${slotName}-layer`)
+  )])),
 };
 let _accessoryThemeId = null;
 let _lastAccessoryGeneration = 0;
@@ -1255,6 +1260,27 @@ function scaleCtmToPagePixels(matrix, svgDoc) {
   };
 }
 
+const eyesByDocument = new WeakMap();
+
+// The frame the glasses sit in, moved by where the eyes look right now.
+function followGaze(target, frame) {
+  if (!accessoryGaze) return frame;
+  try {
+    const doc = target.ownerDocument;
+    if (!eyesByDocument.has(doc)) eyesByDocument.set(doc, accessoryGaze.findEyes(doc));
+    const eyes = eyesByDocument.get(doc);
+    if (!eyes) return frame;
+    const offset = accessoryGaze.gazeOffset(eyes, frame, {
+      bodyMatrix: target.getCTM(),
+      leftMatrix: eyes.left.element.getCTM(),
+      rightMatrix: eyes.right.element.getCTM(),
+    });
+    return { ...frame, cx: frame.cx + offset.x, baseY: frame.baseY + offset.y };
+  } catch {
+    return frame;
+  }
+}
+
 function computeFollowAccessoryLayout(context) {
   if (!accessoryLayout || typeof accessoryLayout.computeDynamicAccessoryLayout !== "function") return null;
   const followTarget = context.descriptor.followTarget;
@@ -1278,7 +1304,7 @@ function computeFollowAccessoryLayout(context) {
   return accessoryLayout.computeDynamicAccessoryLayout({
     mediaOffset: { x: mediaBox.x, y: mediaBox.y },
     matrix,
-    frame: followTarget.frame,
+    frame: context.slotName === "eyes" ? followGaze(target, followTarget.frame) : followTarget.frame,
     accessory: context.slot.payload,
     normalizeReflection: followTarget.normalizeReflection,
     stageSize,
@@ -1649,8 +1675,12 @@ function refreshAccessorySlotLayout(slotName) {
     hideAccessory(slotName, { syncFront: false });
     return;
   }
-  // behindPet is a head-slot contract (the mouth layer stays above the pet).
-  setAccessoryLayerOrder(slotName, slotName === "head" && context.descriptor.behindPet === true);
+  // behindPet is a head-slot contract (the mouth layer stays above the pet);
+  // whatever he wears on his back is always behind him.
+  setAccessoryLayerOrder(
+    slotName,
+    slotName === "back" || (slotName === "head" && context.descriptor.behindPet === true)
+  );
   if (!ensureAccessoryAsset(slotName)) {
     // A pending <object> must remain mounted for Chromium to load its nested
     // document. It is already visibility:hidden, so there is no pre-layout

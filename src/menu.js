@@ -675,6 +675,18 @@ module.exports = function initMenu(ctx) {
     }
   }
 
+  // Dressing him starts from him: shown only for a theme that can wear things.
+  function buildWardrobeMenuItems() {
+    const caps = typeof ctx.getActiveThemeCapabilities === "function"
+      ? ctx.getActiveThemeCapabilities()
+      : null;
+    if (!caps || caps.wearables !== true) return [];
+    return [{
+      label: t("openWardrobe"),
+      click: () => ctx.openSettingsWindow({ tab: "wardrobe" }),
+    }];
+  }
+
   function buildContextMenu(options = null) {
     // Grouped as state / work / display / app / quit and joined with a single
     // separator between non-empty groups (see joinGroups). This replaced a flat
@@ -738,6 +750,7 @@ module.exports = function initMenu(ctx) {
     }
 
     const appGroup = [
+      ...buildWardrobeMenuItems(),
       {
         label: t("settings"),
         click: () => ctx.openSettingsWindow(),

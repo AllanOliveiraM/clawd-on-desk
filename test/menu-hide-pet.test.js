@@ -97,6 +97,33 @@ function buildBaseCtx(overrides = {}) {
   };
 }
 
+describe("context menu wardrobe entry", () => {
+  const build = (capabilities) => {
+    const opened = [];
+    const ctx = buildBaseCtx({
+      getActiveThemeCapabilities: () => capabilities,
+      openSettingsWindow: (options) => opened.push(options),
+    });
+    loadMenuWithElectron(fakeElectron())(ctx).buildContextMenu();
+    return { opened, template: ctx.contextMenu.template };
+  };
+
+  it("opens the wardrobe, just above Settings, for a theme that can wear things", () => {
+    const { opened, template } = build({ miniMode: true, petTint: true, wearables: true });
+    const index = template.findIndex((item) => item.label === "Wardrobe…");
+    assert.ok(index >= 0);
+    assert.match(template[index + 1].label, /^Settings/);
+    template[index].click();
+    assert.deepStrictEqual(opened, [{ tab: "wardrobe" }]);
+  });
+
+  it("is left out for the other themes", () => {
+    for (const capabilities of [{ miniMode: true, wearables: false }, {}, null]) {
+      assert.ok(!build(capabilities).template.some((item) => item.label === "Wardrobe…"));
+    }
+  });
+});
+
 describe("context menu hide pet action (#460)", () => {
   it("exposes a Hide Pet item right before Quit that changes visibility", () => {
     const initMenu = loadMenuWithElectron(fakeElectron());
