@@ -104,6 +104,8 @@ function companionHarness(prefs = {}) {
     isAnimating: () => false,
     socialChecks: 0,
     checkSocial: () => { runtime.socialChecks += 1; },
+    away: false,
+    isAway: () => runtime.away,
   };
   const ctx = {
     require: (id) => {
@@ -491,6 +493,14 @@ it("the runtime gets the test-mode gate reasons and the roam interrupt", () => {
     close(h.ctx);
     assert.equal(h.runtimeOptions.getDebugBlockReason(), expected);
   }
+  // Clawd Amigos: away after a throw, his box drops to the floor where he
+  // left the screen; that fall does not call him home (a drag still does).
+  const away = harness();
+  away.runtime.away = true;
+  away.ctx._gravity.isFalling = () => true;
+  assert.equal(away.runtimeOptions.getDebugBlockReason(), null);
+  away.ctx.petWindowRuntime.isDragLocked = () => true;
+  assert.equal(away.runtimeOptions.getDebugBlockReason(), "agent-busy");
   const h = harness();
   let cancels = 0;
   h.ctx._roam.cancelRoam = () => { cancels += 1; };

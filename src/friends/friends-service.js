@@ -120,7 +120,8 @@ function warn(message, error) {
 //     (src/friends/guest-window.js);
 //   canHost(guestHere) -> true, "off" or anything else (busy): guestHere is
 //     true once a visit is under way here, which then only checks for work;
-//   canTravel() -> boolean; personality() -> ours; hasArt(key) -> boolean;
+//   canTravel(mode) -> boolean ("box", or "thrown": asked while he is still
+//     in the air); personality() -> ours; hasArt(key) -> boolean;
 //   canWander() -> boolean: he may leave on his own (the idle mode is not
 //     "Stay put"); without it he never does;
 //   skit: a skit id every visit here plays after hello (tests only), or null.
@@ -581,7 +582,7 @@ function createFriendsService({
         pet: hooks.pet,
         openGuest,
         canHost: () => hooks.canHost(visitState().guest !== null),
-        canTravel: () => hooks.canTravel() === true,
+        canTravel: (mode) => hooks.canTravel(mode) === true,
         timers,
         now,
         random,
@@ -702,6 +703,33 @@ function createFriendsService({
       // ...but the visit is under way: no new one before it is over.
       underWay: !!(state.away || state.guest),
     };
+  }
+
+  // ── the throw between PCs (phase C, spec 7) ──
+
+  // A throw that will hit a side wall: at an outer edge (main judges it),
+  // the friend who comes first among those online and taking visits is
+  // asked (pickThrowTarget). True when the ask went out.
+  function noteThrow({ side, speed, etaMs, outer } = {}) {
+    if (!up() || !visits || outer !== true) return false;
+    const candidates = [];
+    for (const id of onlineIds()) {
+      const friend = store.get(id);
+      const profile = profiles.get(id);
+      if (friend && profile && profile.visits === true) {
+        candidates.push({ id, points: friend.points, lastVisitAt: friend.lastVisitAt });
+      }
+    }
+    const id = require("./friends-visit").pickThrowTarget(candidates);
+    if (!id) return false;
+    const result = visitsDo((v) => v.throwTo(id, { side, speed, etaMs }));
+    return !!result && result.ok === true;
+  }
+
+  // He reached the wall: true when he leaves through it.
+  function wallHit(info) {
+    if (!up() || !visits) return false;
+    return visitsDo((v) => v.wallHit(info)) === true;
   }
 
   // ── invitations ──
@@ -1189,7 +1217,7 @@ function createFriendsService({
 
   return {
     sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume,
-    noteMoment, noteBallRecord, on, send, dispose,
+    noteMoment, noteBallRecord, noteThrow, wallHit, on, send, dispose,
   };
 }
 

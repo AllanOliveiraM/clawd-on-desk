@@ -203,6 +203,7 @@ const createAgentRuntimeMain = require("./agent-runtime-main");
 const { loadCodexProfiles } = require("./codex-profiles");
 const createFloatingWindowRuntime = require("./floating-window-runtime");
 const createPetWindowRuntime = require("./pet-window-runtime");
+const { resolveHorizontalEdgeContext } = require("./display-edge");
 const { createWinDragWatchdog } = require("./win-drag-watchdog");
 const { createRendererConfigChannel } = require("./renderer-config-channel");
 const { collectRequiredAssetFiles } = require("./theme-schema");
@@ -6759,6 +6760,9 @@ const _gravity = require("./gravity")(_roamCtx, {
   enabled: _settingsController.get("gravity") === true,
   // A throw spins the drawing in the pet window.
   setRotation: (degrees) => sendToRenderer("gravity-rotation", degrees),
+  // Clawd Amigos: a strong throw at an outer edge can land him on a friend's screen.
+  onThrow: (info) => noteFriendsThrow(info),
+  onWallExit: (info) => friendsWallHit(info),
 });
 // #810: resolve the fence's initial status right away so the first roam
 // round doesn't have to hold on an UNKNOWN state (get() === null) when a
@@ -6907,14 +6911,19 @@ function isPetHoverReportsEnabled(snapshot) {
 // (runtime debugPlay re-checks this on every play). isPetFreeForIdle minus
 // the context menu (the item is clicked from it), the click-reaction pause
 // and the doze guard; agents, permissions, DND and mini always win, and the
-// runtime adds the sleep flow from the logical state.
-function getCompanionDebugBlockReason() {
+// runtime adds the sleep flow from the logical state. inFlight leaves out
+// the drag and the gravity fall (Clawd Amigos: a thrown trip asks mid-air);
+// away, the box dropping to the floor where he left the screen is no reason
+// to call him home either.
+function getCompanionDebugBlockReason({ inFlight = false } = {}) {
   if (doNotDisturb) return "dnd";
   if (_mini.getMiniMode() || _mini.getMiniTransitioning()) return "mini";
   if (_perm.hasVisiblePermissionBubbles()) return "permission";
   if (anySessionInProgress()) return "agent-busy";
   if (!win || win.isDestroyed() || (typeof win.isVisible === "function" && !win.isVisible())) return "agent-busy";
-  if (petWindowRuntime.isDragLocked() || _gravity.isFalling()) return "agent-busy";
+  if (!inFlight && (petWindowRuntime.isDragLocked() || (_gravity.isFalling() && !_companion.isAway()))) {
+    return "agent-busy";
+  }
   if (petWindowRuntime.isSettingsSizePreviewActive()) return "agent-busy";
   if (petWindowRuntime.isPetEffectivelyHidden() || _state.isSettingsPreviewVisual()) return "agent-busy";
   return null;
@@ -7114,9 +7123,9 @@ function ensureFriends() {
 }
 // A visit needs the clawd theme and a pet no work holds: no agent busy, no
 // permission, DND, mini, drag or hidden pet (getCompanionDebugBlockReason).
-function friendsVisitBlocked() {
+function friendsVisitBlocked(options) {
   const theme = getActiveTheme();
-  return !theme || theme._id !== "clawd" || getCompanionDebugBlockReason() !== null;
+  return !theme || theme._id !== "clawd" || getCompanionDebugBlockReason(options) !== null;
 }
 // Hosting: "off" while visits are switched off. A new guest also needs the pet
 // free for idle; once one is here only work sends him home (asked every
@@ -7127,8 +7136,55 @@ function canHostFriendsVisit(guestHere) {
   return guestHere === true || isPetFreeForIdle();
 }
 // Travelling: "Accept visits" is about hosting, so it is not asked here.
-function canTravelToFriend() {
+// Thrown (phase C), he is still in the air when the friend is asked and when
+// he leaves: the throw is no reason to stay home, work still is.
+function canTravelToFriend(mode) {
+  if (mode === "thrown") return !friendsVisitBlocked({ inFlight: true });
   return !friendsVisitBlocked() && isPetFreeForIdle();
+}
+// A throw leaves for a friend only through an outer edge of the screen, the
+// window rect `at` it reaches there: with another of our monitors beside it
+// the edge is a seam, and he bounces as always (src/display-edge.js, as
+// mini mode judges its seams). Unknown is not outer.
+function isOuterThrowEdge(side, at) {
+  if ((side !== "left" && side !== "right") || !at) return false;
+  try {
+    const cx = at.x + at.width / 2;
+    const cy = at.y + at.height / 2;
+    const edge = resolveHorizontalEdgeContext({
+      displays: screen.getAllDisplays(),
+      workArea: getNearestWorkArea(cx, cy),
+      yMid: cy,
+    });
+    return edge[side].isOuterWorkAreaEdge === true;
+  } catch {
+    return false;
+  }
+}
+// Gravity: a throw that will hit a side wall (the service asks a friend when
+// it is strong, at an outer edge, and someone online takes visits) ...
+function noteFriendsThrow(info) {
+  if (!_friends || !info) return;
+  try {
+    _friends.noteThrow({ ...info, outer: isOuterThrowEdge(info.side, info.at) });
+  } catch (err) {
+    console.warn("Clawd friends: a throw could not ask:", err && err.message);
+  }
+}
+// ... and the wall: true when he leaves through it for the friend's screen.
+// The flight ends there, in the air; right after, the box takes his place
+// (the visit's own 0 ms timer comes first) and drops to the floor. If the
+// trip fell through meanwhile, he drops instead.
+function friendsWallHit(info) {
+  if (!_friends) return false;
+  let exits = false;
+  try {
+    exits = _friends.wallHit(info) === true;
+  } catch {
+    exits = false;
+  }
+  if (exits) setTimeout(() => _gravity.startFall(), 0);
+  return exits;
 }
 // The host draws his guest with the clawd theme's own art.
 function friendsVisitHasArt(key) {

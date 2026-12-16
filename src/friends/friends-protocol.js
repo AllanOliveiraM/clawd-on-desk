@@ -62,6 +62,16 @@ function sanitizeProfile(raw) {
 const isId = (v) => typeof v === "string" && ID_RE.test(v);
 const isUnit = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
 const isCount = (v) => Number.isInteger(v) && v >= 1 && v <= 10000;
+const isSpeed = (v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 10000;
+
+// A thrown visit's flight (phase C): the wall he left by, his speeds there
+// (px/s) and his height (0 at the top, 1 on the floor). Anything else in it
+// drops the flight, not the message: he then comes in the box.
+function parseFly(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if ((raw.side !== "left" && raw.side !== "right") || !isSpeed(raw.vx) || !isSpeed(raw.vy) || !isUnit(raw.y)) return null;
+  return { side: raw.side, vx: raw.vx, vy: raw.vy, y: raw.y };
+}
 
 // Each parser gets the raw object and returns the clean message, or null.
 const none = () => ({});
@@ -76,7 +86,11 @@ const PARSERS = new Map([
   ["visit-yes", withVisitId],
   ["visit-no", (raw) => (isId(raw.visitId)
     ? { visitId: raw.visitId, reason: raw.reason === "off" ? "off" : "busy" } : null)],
-  ["visit-start", withVisitId],
+  ["visit-start", (raw) => {
+    if (!isId(raw.visitId)) return null;
+    const fly = parseFly(raw.fly);
+    return fly ? { visitId: raw.visitId, fly } : { visitId: raw.visitId };
+  }],
   ["visit-cancel", withVisitId],
   ["visit-recall", withVisitId],
   ["visit-home", (raw) => {

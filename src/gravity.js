@@ -11,6 +11,17 @@
 // The floor is the display's lowest resting spot, and the walls and top of a
 // throw its outermost ones, all from the rest clamp the pet already obeys.
 //
+// Clawd Amigos (phase C, throw between PCs), two optional callbacks; without
+// them nothing here changes:
+//   onThrow({ side, speed, etaMs, at }): once, at the release, for a throw
+//     that will hit a side wall before it lands. speed is the sideways speed
+//     (px/s), etaMs when the wall comes, at the window rect there.
+//   onWallExit({ side, vx, vy, y }) -> boolean: at each side wall hit, with
+//     the speeds then and y the height (0 at the top, 1 on the floor). true
+//     ends the flight right there with no bounce: upright, the window where
+//     he left the screen, and the end handler gets (true, null), a landing
+//     with nothing to react to.
+//
 // advanceThrow, the wall pose and the release rules of measureReleaseVelocity
 // are adapted from VS Code's chat pet (src/vs/workbench/contrib/chat/browser/widget/
 // chatPetWidget.ts @ 968fb17), Copyright (c) 2015 - present Microsoft
@@ -169,6 +180,8 @@ module.exports = function initGravity(ctx, options = {}) {
   const getCursorPoint = options.getCursorPoint || electronCursorPoint;
   // Spin in degrees to the pet window, which rotates the drawing.
   const setRotation = options.setRotation || (() => {});
+  const onThrow = typeof options.onThrow === "function" ? options.onThrow : null;
+  const onWallExit = typeof options.onWallExit === "function" ? options.onWallExit : null;
   // Starts from the `gravity` pref; main.js passes later changes to setEnabled.
   let enabled = options.enabled === true;
   let falling = false;
@@ -187,6 +200,16 @@ module.exports = function initGravity(ctx, options = {}) {
     if (rounded === shownRotation) return;
     shownRotation = rounded;
     setRotation(rounded);
+  }
+
+  // A friends callback never breaks the flight.
+  function tell(callback, info) {
+    try {
+      return callback(info);
+    } catch (err) {
+      console.warn("Clawd: gravity callback failed:", err && err.message);
+      return undefined;
+    }
   }
 
   function isWindowAlive() {
@@ -300,6 +323,24 @@ module.exports = function initGravity(ctx, options = {}) {
       return HARD_STOP_MS;
     }
 
+    // The first side wall the flight meets before it lands, within the 4 s
+    // it drifts sideways: { side, ms, x, y }, or null.
+    function predictWallHit() {
+      let m = motion;
+      for (let ms = FRAME_MS; ms <= THROW_MAX_DURATION_MS; ms += FRAME_MS) {
+        const n = advanceThrow(m, FRAME_MS, walls);
+        if (lands(n)) return null;
+        if (n.wall) return { side: n.wall, ms, x: n.x, y: n.y };
+        m = n;
+      }
+      return null;
+    }
+
+    // 0 at the top of the throw's room, 1 on the floor.
+    const heightAt = (y) => (floorY > walls.minY
+      ? Math.min(1, Math.max(0, (y - walls.minY) / (floorY - walls.minY)))
+      : 1);
+
     let spin = null;
     if (thrown) {
       const turnMs = Math.min(getSpinTurnMs(velocity), predictFlightMs() / SPIN_DONE_AT_LANDING);
@@ -368,6 +409,16 @@ module.exports = function initGravity(ctx, options = {}) {
         return;
       }
       motion = next;
+      if (next.wall && onWallExit) {
+        const exit = tell(onWallExit, { side: next.wall, vx: next.vx, vy: next.vy, y: heightAt(next.y) });
+        if (!falling) return; // the callback ended this flight itself
+        if (exit === true) {
+          // He left the screen here.
+          place(next.x, next.y, true);
+          finish(true, null);
+          return;
+        }
+      }
       if (next.wall) {
         // Like VS Code: the impact stops the turn, the pet faces the wall at
         // 90° and then rights itself at 720°/s while it falls.
@@ -391,6 +442,17 @@ module.exports = function initGravity(ctx, options = {}) {
 
     // The first step uses the regular frame interval too.
     fallTimer = setTimeout(step, FRAME_MS);
+    if (thrown && onThrow) {
+      const hit = predictWallHit();
+      if (hit) {
+        tell(onThrow, {
+          side: hit.side,
+          speed: Math.abs(motion.vx),
+          etaMs: hit.ms,
+          at: { x: Math.round(hit.x), y: Math.round(hit.y), width, height },
+        });
+      }
+    }
     return true;
   }
 
@@ -502,6 +564,19 @@ module.exports.getThrowVelocity = getThrowVelocity;
 module.exports.advanceThrow = advanceThrow;
 module.exports.getSpinTurnMs = getSpinTurnMs;
 module.exports.getSpinRotation = getSpinRotation;
+// What a friend's Clawd flying onto this screen needs to fly the same way
+// (src/friends/guest-window.js).
+module.exports.FLIGHT = Object.freeze({
+  frameMs: FRAME_MS,
+  maxFrameMs: MAX_FRAME_MS,
+  wallRestitution: THROW_WALL_RESTITUTION,
+  wallImpactMs: WALL_IMPACT_MS,
+  selfRightingSpeed: THROW_SELF_RIGHTING_SPEED,
+  maxDriftMs: THROW_MAX_DURATION_MS,
+  hardStopMs: HARD_STOP_MS,
+  spinMinTurnMs: SPIN_MIN_TURN_MS,
+  spinDoneAtLanding: SPIN_DONE_AT_LANDING,
+});
 
 /*
  * License of the parts adapted from VS Code (release rules, advanceThrow, wall pose):

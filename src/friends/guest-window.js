@@ -30,7 +30,12 @@
 //   side() -> "left" | "right": the side of the host he is on.
 //   wear(look): the whole outfit and his body color, as normalizeLook
 //     (src/pet-wardrobe.js) gives them.
-//   fly() -> Promise<false>: phase C.
+//   fly({ from, vx, vy, y }) -> Promise<boolean>: thrown from the friend's
+//     screen (phase C): he comes in beyond the `from` edge ("left" | "right")
+//     at height y (0 at the top, 1 on the host's floor line), flies and spins
+//     as a throw does on the pet's own screen (src/gravity.js), lands on the
+//     host's floor line, then plays landDizzy and landCheer. True once he
+//     landed; false when he could not fly (no art, no host, leaving, closed).
 //   leave({ quick }) -> Promise<void>: into the box, the box lifted away, the
 //     window closed. Quick cuts what he is doing and is over within 4 s.
 //   close(): the window goes now; every pending promise resolves false.
@@ -60,6 +65,7 @@ const { keepOutOfTaskbar: keepOutOfTaskbarDefault } = require("../taskbar");
 // His name as every friend's name is shown: cut after whole characters, with
 // what draws nothing taken out.
 const { cleanName } = require("../friends-name");
+const { advanceThrow, getSpinTurnMs, getSpinRotation, FLIGHT } = require("../gravity");
 
 const PAGE = path.join(__dirname, "..", "guest.html");
 const PRELOAD = path.join(__dirname, "..", "preload-guest.js");
@@ -93,6 +99,9 @@ const HOLD_KEYS = new Set(["boxIn", "boxAway", "boxDrop", "boxLift"]);
 const SLOTS = Object.freeze(["back", "neck", "eyes", "head", "mouth"]);
 const SAFE_SVG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}\.svg$/;
 const SAFE_PIECE = /^[a-z][a-z0-9-]{0,63}\.svg$/;
+// Thrown in, he always gets onto the screen, and no faster than a throw goes.
+const FLY_MIN_SPEED = 600;
+const FLY_MAX_SPEED = 3200;
 
 // `@` keys turned towards the other Clawd (spec 6.4).
 const SIDED = Object.freeze({
@@ -165,6 +174,85 @@ function spotFor(place, side, host, area, size) {
   const there = spotOn(place, otherSide(side), host, area, size);
   if (there && there.exact) return there;
   return here || there;
+}
+
+// The drag pose of the host's theme: he flies in as the pet flies when thrown.
+function dragFileOf(theme) {
+  const entry = theme && theme.reactions && theme.reactions.drag;
+  const file = entry && (entry.file || (Array.isArray(entry.files) ? entry.files[0] : null));
+  return typeof file === "string" ? file : null;
+}
+
+// One frame of his flight onto the host's screen, as src/gravity.js flies a
+// throw: he comes in from beyond the edge (no wall behind him and no floor
+// until he is in), the far wall holds him a moment and sends him back at
+// 20%, after 4 s he stops drifting, and he lands on the floor line.
+function flightStep(s, ms, walls, floorY) {
+  const flying = s.flying + ms;
+  let { vx, vy } = s;
+  if (s.holdMs > 0) {
+    if (s.holdMs > ms) return { ...s, flying, holdMs: s.holdMs - ms, wall: null };
+    vx = -vx * FLIGHT.wallRestitution;
+  }
+  if (flying >= FLIGHT.maxDriftMs && vx !== 0) {
+    vx = 0;
+    vy = Math.max(0, vy);
+  }
+  const room = s.entering ? { ...walls, minX: Math.min(walls.minX, s.x), maxX: Math.max(walls.maxX, s.x) } : walls;
+  const next = advanceThrow({ x: s.x, y: s.y, vx, vy }, ms, room);
+  const entering = s.entering && (next.x < walls.minX || next.x > walls.maxX);
+  let { y } = next;
+  let nextVy = next.vy;
+  if (entering && y > floorY) {
+    // Still coming in at the floor: he slides in along it.
+    y = floorY;
+    nextVy = 0;
+  }
+  const landed = !entering && ((nextVy >= 0 && y >= floorY) || flying >= FLIGHT.hardStopMs);
+  const wall = entering || landed ? null : next.wall;
+  return {
+    x: next.x, y: landed ? floorY : y, vx: next.vx, vy: nextVy, entering, flying,
+    holdMs: wall ? FLIGHT.wallImpactMs : 0, wall, landed,
+  };
+}
+
+// His whole flight: one turn as he comes in (src/gravity.js's pace, done by
+// the landing), 90° against the far wall and upright again as he falls.
+function createFlight(start, walls, floorY) {
+  let state = { ...start, entering: true, flying: 0, holdMs: 0, wall: null, landed: false };
+  let predicted = FLIGHT.hardStopMs;
+  for (let probe = state; probe.flying < FLIGHT.hardStopMs;) {
+    probe = flightStep(probe, FLIGHT.frameMs, walls, floorY);
+    if (probe.landed) {
+      predicted = probe.flying;
+      break;
+    }
+  }
+  const turnMs = Math.min(getSpinTurnMs({ x: start.vx, y: start.vy }), predicted / FLIGHT.spinDoneAtLanding);
+  let spin = turnMs >= FLIGHT.spinMinTurnMs ? { direction: start.vx < 0 ? -1 : 1, turnMs } : null;
+  let rotation = 0;
+  let righting = false;
+  return {
+    step(ms) {
+      state = flightStep(state, ms, walls, floorY);
+      if (state.landed) {
+        rotation = 0;
+      } else if (state.wall) {
+        spin = null;
+        righting = true;
+        rotation = state.wall === "left" ? -90 : 90;
+      } else if (spin) {
+        const progress = state.flying / spin.turnMs;
+        rotation = progress >= 1 ? 0 : getSpinRotation(spin.direction, progress);
+        if (progress >= 1) spin = null;
+      } else if (righting && state.holdMs <= 0) {
+        const correction = (FLIGHT.selfRightingSpeed * ms) / 1000;
+        rotation = Math.abs(rotation) <= correction ? 0 : rotation - Math.sign(rotation) * correction;
+        righting = rotation !== 0;
+      }
+      return { x: state.x, y: state.y, rotation, landed: state.landed };
+    },
+  };
 }
 
 function createGuestWindow({
@@ -642,6 +730,7 @@ function createGuestWindow({
   // doing. Not while the box is on or he is leaving, and one at a time.
   function react(clicked) {
     if (!alive() || !ready || reaction || leaving) return;
+    if (current && current.kind === "fly") return; // nothing to react with in the air
     const doing = current ? current.key : requested && requested.key;
     if (doing && BOX_KEYS.has(doing)) return;
     const theme = getTheme();
@@ -1119,8 +1208,86 @@ function createGuestWindow({
     teardown();
   }
 
-  function fly() {
-    return Promise.resolve(false);
+  // ---- thrown in (phase C) ----
+
+  let rotationSent = 0;
+  function sendRotation(degrees) {
+    const rounded = Math.round(degrees * 10) / 10;
+    if (rounded === rotationSent || !alive()) return;
+    rotationSent = rounded;
+    try {
+      win.webContents.send("guest:rotation", rounded);
+    } catch (err) {
+      warn("could not turn him", err);
+    }
+  }
+
+  function fly({ from, vx, vy, y } = {}) {
+    if (!alive() || !ready || leaving || (from !== "left" && from !== "right")) return Promise.resolve(false);
+    const host = readHost();
+    const area = host && readArea(host);
+    const theme = getTheme();
+    const file = dragFileOf(theme);
+    if (!host || !area || !file || area.width < host.width || area.height < host.height) return Promise.resolve(false);
+    const nextSize = { width: host.width, height: host.height };
+    size = nextSize;
+    const visual = visualOf(theme, file, false, "fly");
+    if (!visual) return Promise.resolve(false);
+    const body = visual.body || { left: 0, right: 1 };
+    // His body stops at the screen's edges, as the pet's does.
+    const walls = {
+      minX: area.x - body.left * nextSize.width,
+      maxX: area.x + area.width - body.right * nextSize.width,
+      minY: area.y,
+    };
+    const floorY = Math.max(walls.minY, host.y);
+    const inward = from === "left" ? 1 : -1;
+    const speed = Math.min(FLY_MAX_SPEED, Math.max(FLY_MIN_SPEED, Math.abs(Number(vx)) || 0));
+    const height = Number.isFinite(y) ? Math.min(1, Math.max(0, y)) : 0.5;
+    const start = {
+      // Just beyond the edge: his body out of sight, on its way in.
+      x: from === "left" ? area.x - body.right * nextSize.width : area.x + area.width - body.left * nextSize.width,
+      y: walls.minY + height * (floorY - walls.minY),
+      vx: inward * speed,
+      vy: Number.isFinite(vy) ? Math.min(FLY_MAX_SPEED, Math.max(-FLY_MAX_SPEED, vy)) : 0,
+    };
+    return new Promise((resolve) => {
+      const act = activity("fly", "fly", resolve);
+      const stop = act.stop;
+      // However it ends, he is upright again.
+      act.stop = () => {
+        stop();
+        sendRotation(0);
+      };
+      act.pause = act.stop;
+      act.run = () => {
+        const token = ++act.token;
+        moveTo(start.x, start.y, nextSize);
+        display(visual).then(() => {
+          if (act.done || act.token !== token) return;
+          const flight = createFlight(start, walls, floorY);
+          let last = now();
+          act.timer = timers.setInterval(() => {
+            if (act.done || act.token !== token) return;
+            const at = now();
+            const frame = flight.step(Math.min(FLIGHT.maxFrameMs, Math.max(0, at - last)));
+            last = at;
+            moveTo(frame.x, frame.y);
+            sendRotation(frame.rotation);
+            if (!frame.landed) return;
+            home = { place: home.place, side: side() };
+            act.end(true);
+            try { onGeometryChanged(); } catch (err) { warn("could not report a move", err); }
+          }, STEP_MS);
+        });
+      };
+      begin(act);
+    }).then(async (landed) => {
+      if (!landed) return false;
+      await startPlay("landDizzy", undefined, false);
+      await startPlay("landCheer", undefined, false);
+      return true;
+    });
   }
 
   return { open, play, walk, side, wear, fly, leave, close, windows };
