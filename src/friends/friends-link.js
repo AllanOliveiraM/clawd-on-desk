@@ -328,7 +328,12 @@ function createFriendsLink({
       const inv = incoming;
       incoming = null;
       cancel(inv.timer);
-      if (inv.inviteId) fire("invite-closed", { inviteId: inv.inviteId });
+      if (inv.inviteId) {
+        // Withdrawn once on screen (closed, or broken, by the inviter): that
+        // address waits as after a no. Not when we ended it for a crossing or a stop.
+        if (code !== CLOSE.CROSSED && code !== CLOSE.AWAY) coolDown(conn.ip);
+        fire("invite-closed", { inviteId: inv.inviteId });
+      }
     }
     if (conn.accepted) {
       // Accepted here, but the inviter never proved the key.
@@ -865,15 +870,17 @@ function createFriendsLink({
   }
 
   // "Block" on an invitation: a no like "Not now" (its address waits 10
-  // minutes), and the inviter's id is blocked, a friend's included. The id is
-  // known here since the reveal. Returns it, or null when that invitation is gone.
+  // minutes), and the inviter's id blocked, unless it is a friend's. The
+  // reveal only shows a public key, which every Clawd hands to anyone who
+  // asks; nothing proves the private key before Accept. So a friend is never
+  // blocked or removed from here: its own row, behind a proven line, can.
+  // False when that invitation is gone.
   function blockInvite(inviteId) {
-    if (!isAsking(inviteId)) return null;
+    if (!isAsking(inviteId)) return false;
     const { id } = incoming.peer;
     answerInvite(inviteId, false);
-    removeFriend(id);
-    store.block(id);
-    return id;
+    if (!store.get(id)) store.block(id);
+    return true;
   }
 
   // ── friends ──

@@ -128,10 +128,11 @@ function fakeLink(opts, hooks) {
     blockedInvites: [],
     blockInvite(inviteId) {
       link.blockedInvites.push(inviteId);
-      const id = link.inviters.get(inviteId) || null;
+      const id = link.inviters.get(inviteId);
+      if (!id) return false;
       link.inviters.delete(inviteId);
-      if (id) opts.store.block(id);
-      return id;
+      if (!opts.store.get(id)) opts.store.block(id); // like the link: never a friend from here
+      return true;
     },
     send(id, message) {
       if (!link.running || !link.onlineIds.has(id)) return false;
@@ -827,6 +828,16 @@ test("an invite can be blocked from the tab: its bubble goes and the inviter is 
   h.clock.advance(250);
   assert.ok(h.changes > changes, "the page hears of it");
   assert.deepEqual(await h.service.action({ op: "block-invite", inviteId: "b1" }), { status: "error", message: "gone" });
+
+  // An invitation that shows a friend's key: answered, the friend and what it told us stay.
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  h.link.emit("message", { id: bia.id, message: { t: "profile", name: "Bia", personality: "calm", mood: "tired", look: {}, visits: false } });
+  h.link.inviters.set("b3", bia.id);
+  h.link.emit("invite", { inviteId: "b3", name: "Spam Bot 3000", code: "222222" });
+  assert.deepEqual(await h.service.action({ op: "block-invite", inviteId: "b3" }), { status: "ok" });
+  assert.equal(h.store().isBlocked(bia.id), false);
+  assert.deepEqual(h.service.snapshot().friends.map((f) => [f.name, f.online, f.personality]), [["Bia", true, "calm"]]);
 
   // Gone in the link meanwhile (it ran out as the box was open): says so.
   h.link.emit("invite", { inviteId: "b2", name: "Eve", code: "111111" });

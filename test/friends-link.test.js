@@ -344,13 +344,15 @@ test("declined, expired after 90 s and unreachable say so", async (t) => {
 });
 
 test("answering an old invite id does nothing", async (t) => {
-  const { a, b } = await twoLinks(t);
+  const clock = makeClock();
+  const { a, b } = await twoLinks(t, { b: { clock } });
   a.link.invite({ address: HOST, port: b.port });
   const old = await b.next("invite");
   await a.next("invite-code");
   assert.equal(a.link.cancelInvite(), true);
   assert.deepEqual(await b.next("invite-closed"), { inviteId: old.inviteId });
   assert.equal(a.link.cancelInvite(), false);
+  clock.advance(600_000); // a withdrawn invitation makes that address wait too
 
   a.link.invite({ address: HOST, port: b.port });
   const fresh = await b.next("invite");
@@ -520,7 +522,7 @@ test("at most 3 invitations reach the screen per 10 minutes, from anyone", async
     guest.link.invite({ address: HOST, port: b.port });
     const asked = await b.next("invite");
     await guest.next("invite-code");
-    guest.link.cancelInvite(); // withdrawn, not declined: its address does not wait
+    guest.link.cancelInvite(); // withdrawn: that address waits too, each guest has its own
     assert.deepEqual(await b.next("invite-closed"), { inviteId: asked.inviteId });
   }
   const fourth = guests[3];
@@ -534,20 +536,18 @@ test("at most 3 invitations reach the screen per 10 minutes, from anyone", async
   assert.equal(b.count("invite"), 4);
 });
 
-test("blocking an invitation says no, blocks the inviter, a friend included, and its address waits", async (t) => {
+test("blocking an invitation from a stranger says no, blocks it, and its address waits", async (t) => {
   const clock = makeClock();
   const { a, b } = await twoLinks(t, { b: { clock } });
-  befriend(a, b); // a friend that asks again can be blocked too
   a.link.invite({ address: HOST, port: b.port });
   const asked = await b.next("invite");
   await a.next("invite-code");
-  assert.equal(b.link.blockInvite("0123456789abcdef"), null);
-  assert.equal(b.link.blockInvite(undefined), null);
-  assert.equal(b.link.blockInvite(asked.inviteId), a.id);
+  assert.equal(b.link.blockInvite("0123456789abcdef"), false);
+  assert.equal(b.link.blockInvite(undefined), false);
+  assert.equal(b.link.blockInvite(asked.inviteId), true);
   assert.deepEqual(await a.next("invite-result"), { status: "declined" }, "told like any no");
   assert.equal(b.store.isBlocked(a.id), true);
-  assert.equal(b.store.get(a.id), null);
-  assert.equal(b.link.blockInvite(asked.inviteId), null, "already answered");
+  assert.equal(b.link.blockInvite(asked.inviteId), false, "already answered");
   assert.equal(b.link.answerInvite(asked.inviteId, true), false);
 
   // Same address: closed at once, as after any no.
@@ -560,6 +560,74 @@ test("blocking an invitation says no, blocks the inviter, a friend included, and
   assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
   await sleep(50);
   assert.deepEqual([b.count("invite"), b.count("invite-closed"), b.count("friend-added")], [1, 0, 0]);
+});
+
+test("Block on an invitation never touches a friend: anyone can reveal a friend's public key", async (t) => {
+  const clock = makeClock();
+  const { a, b } = await twoLinks(t, { b: { clock } });
+  befriend(a, b);
+  await connect(a, b);
+  // Ana's public key is handed to anyone who sends a pair-request; nothing
+  // proves the private key before Accept. Mallory reveals it under another name.
+  const anaKey = a.store.identity().publicKey;
+  const mallory = raw(t, b.port, { localAddress: "127.0.0.4" });
+  await mallory.opened;
+  const r = randomNonce();
+  mallory.send({ t: "pair-request", v: 1, name: "Spam Bot 3000", commit: commitOf(anaKey, r) });
+  assert.equal(JSON.parse(await mallory.recv()).t, "pair-keys");
+  mallory.send({ t: "pair-reveal", pub: anaKey, r });
+  const asked = await b.next("invite");
+  assert.equal(asked.name, "Spam Bot 3000");
+  assert.ok(b.link.blockInvite(asked.inviteId), "the invitation is answered");
+  assert.deepEqual(JSON.parse(await mallory.recv()), { t: "pair-decline" });
+  await within(mallory.closed, 2000, "mallory is cut");
+  await sleep(50);
+  assert.equal(b.store.isBlocked(a.id), false, "the friend is not blocked");
+  assert.ok(b.store.get(a.id), "nor removed");
+  assert.deepEqual([a.link.online(), b.link.online()], [[b.id], [a.id]], "and the line stays");
+  assert.deepEqual([a.count("friend-removed"), b.count("offline")], [0, 0], "no unfriend went out");
+  assert.ok(a.store.get(b.id));
+
+  // The address that sent it still waits 10 minutes, like after any no.
+  const again = raw(t, b.port, { localAddress: "127.0.0.4" });
+  await again.opened;
+  again.send({ t: "pair-request", v: 1, name: "Spam Bot 3000", commit: commitOf(anaKey, randomNonce()) });
+  assert.equal(typeof await within(again.closed, 2000, "closed with no answer"), "number");
+});
+
+test("an invitation withdrawn after it reached the screen makes that address wait too", async (t) => {
+  const clock = makeClock();
+  const { a, b } = await twoLinks(t, { b: { clock } });
+  a.link.invite({ address: HOST, port: b.port });
+  const asked = await b.next("invite");
+  await a.next("invite-code");
+  a.link.cancelInvite();
+  assert.deepEqual(await b.next("invite-closed"), { inviteId: asked.inviteId });
+  a.link.invite({ address: HOST, port: b.port });
+  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" }, "closed with no answer");
+  assert.deepEqual([a.count("invite-code"), b.count("invite")], [1, 1]);
+
+  // Withdrawn by breaking the rules instead of closing: the same.
+  const c = await makeLink(t, { name: "Cid", WebSocketImpl: leavingFrom("127.0.0.3") });
+  const line = raw(t, b.port, { localAddress: "127.0.0.5" });
+  await line.opened;
+  const key = createIdentity().publicKey;
+  const r = randomNonce();
+  line.send({ t: "pair-request", v: 1, name: "Rude", commit: commitOf(key, r) });
+  assert.equal(JSON.parse(await line.recv()).t, "pair-keys");
+  line.send({ t: "pair-reveal", pub: key, r });
+  const rude = await b.next("invite");
+  line.ws.send(Buffer.from("binary"), { binary: true });
+  assert.deepEqual(await b.next("invite-closed"), { inviteId: rude.inviteId });
+  const retry = raw(t, b.port, { localAddress: "127.0.0.5" });
+  await retry.opened;
+  retry.send({ t: "pair-request", v: 1, name: "Rude", commit: commitOf(key, randomNonce()) });
+  assert.equal(typeof await within(retry.closed, 2000, "closed with no answer"), "number");
+
+  // Another address is not held back.
+  c.link.invite({ address: HOST, port: b.port });
+  await b.next("invite");
+  assert.equal(b.count("invite"), 3);
 });
 
 test("a stranger who claims a friend's id cannot talk", async (t) => {

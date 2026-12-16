@@ -724,14 +724,13 @@ function createFriendsService({
       case "answer-invite":
         return answerIncoming(payload.inviteId, payload.accept === true) ? OK : fail("gone");
       case "block-invite": {
-        // A no from the link itself, which also blocks the inviter's id (it
-        // knows it since the reveal) and makes that address wait.
+        // A no from the link itself: that address waits, and the inviter's id
+        // is blocked unless it is a friend's (the link knows it since the reveal).
         if (!incoming || incoming.inviteId !== payload.inviteId) return fail("gone");
         closeIncoming();
-        const blocked = link.blockInvite(payload.inviteId);
-        if (blocked) forget(blocked);
+        const answered = link.blockInvite(payload.inviteId) === true;
         changed();
-        return blocked ? OK : fail("gone");
+        return answered ? OK : fail("gone");
       }
       case "wave":
         return wave(id);
