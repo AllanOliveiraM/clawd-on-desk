@@ -1,0 +1,755 @@
+"use strict";
+
+// A visit (Clawd Amigos phase B, spec 6.3): a Clawd goes to a friend's screen
+// inside a cardboard box. Two state machines in one module, one for each end
+// of the trip:
+//
+//   traveler  home -> asking -> leaving -> away -> returning -> home
+//   host      free -> expecting -> playing -> leaving -> free
+//
+// The host's PC stages the whole visit: the guest window, the skits, both
+// Clawds' parts. The traveler's PC only climbs into the box, waits with the
+// closed box in his place, and climbs back out when the visit is over. The
+// messages of a whole visit, in order (spec 5.4):
+//
+//   traveler -> host   visit-ask { visitId, mode: "box" }
+//   host -> traveler   visit-yes { visitId }   (or visit-no { reason })
+//   traveler -> host   visit-start { visitId } (the box closed over him)
+//   host -> traveler   visit-home { visitId, skits, hat }  (the guest window is gone)
+//
+// Ending early: visit-cancel (either side, before visit-start) and
+// visit-recall (the traveler, after it). Either one makes the host's guest
+// climb into his box and float away at once; visit-home follows as usual.
+//
+// createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
+//   canTravel, timers, now, random, onChange, selfId, personality, hasArt })
+//
+//   send(friendId, message) -> boolean (false: not delivered).
+//   isOnline(friendId) -> boolean.
+//   getFriend(friendId) -> { name, look, personality, visits } | null.
+//   pet: { playSocial, stopSocial, setSocial, startAway, endAway }, the
+//     companion runtime (its contract is above playSocial there).
+//   openGuest({ friendId, onSendHome, onLost }) -> a guest window
+//     (src/friends/guest-window.js) built with these two callbacks.
+//   canHost() -> true, "off" (visits switched off) or anything else (busy:
+//     the host never says why). Asked for every visit-ask and visit-start,
+//     and every WATCH_MS while a guest is here: anything but true then sends
+//     him home (work always wins). So it must not depend on the visit itself.
+//   canTravel() -> boolean, asked by go() and again when the yes arrives.
+//   timers { setTimeout, clearTimeout }, now() (wall clock, ms), random()
+//     in [0, 1): the visit id, the skits and their roles.
+//   onChange(): state() may have changed.
+//   selfId: our own friend id (or a function giving it). Two Clawds asking
+//     each other at once: the ask of the lower id goes ahead. Without it
+//     both asks are refused, and nobody vanishes.
+//   personality() -> our own personality; hasArt(key) -> boolean, the
+//     host's theme has that animation (the guest is drawn with it too).
+//
+// -> { go(friendId): { ok, reason? }, recall(), sendGuestHome(),
+//      receive(friendId, message), friendOffline(friendId), state(), dispose() }
+//
+//   go() reasons: "busy" (a visit already under way, either side), "unknown",
+//     "offline", "no-visits" (he does not take them), "cannot" (canTravel),
+//     "off" (disposed).
+//   recall(): come home now (a click on the box, "Call back"): visit-recall,
+//     then out of the box at home. Before the box closed it takes the ask
+//     back (visit-cancel). True when it did something.
+//   sendGuestHome(): the host's guest leaves now (his menu, "Send home").
+//   receive(friendId, message): the visit-* messages, as parseMessage
+//     (src/friends/friends-protocol.js) gives them; anything else is ignored.
+//   state() -> { away: { friendId, phase } | null, guest: { friendId, phase } | null }
+//   dispose(): ends whatever is under way at once, telling the friend
+//     (visit-cancel, visit-recall or visit-home), and leaves no timer.
+
+const { planVisit, resolveSkit } = require("./friends-skits");
+const { facing } = require("./guest-window");
+
+// No answer to an ask, or no visit-start after a yes: give up.
+const ASK_MS = 10_000;
+const EXPECT_MS = 10_000;
+// Skits on the host: checked before each one, never in the middle.
+const SCENES_MAX_MS = 120_000;
+// From visit-start, a host never keeps a guest longer: the skits (120 s, plus
+// the last one) and the boxes fit well inside, and it ends before the
+// traveler's own 240 s in the box (AWAY_MAX_MS in src/companion-scenes.js).
+const HOST_MAX_MS = 200_000;
+// From the yes, the traveler's runtime comes out of the box on its own after
+// 240 s of boxAway (plus boxIn and boxOut); past this only a clock that
+// jumped, or a lost callback, can have kept him.
+const TRAVELER_MAX_MS = 270_000;
+// Out of the box (boxIn may still finish, then boxOut): this is plenty.
+const RETURN_MAX_MS = 10_000;
+// The guest's way out: the quick one cuts what he is doing (guest-window
+// takes at most 3.9 s); the normal one is boxIn and boxLift.
+const QUICK_LEAVE_MS = 4_000;
+const LEAVE_MAX_MS = 10_000;
+// How often a visit under way checks the clock and canHost().
+const WATCH_MS = 500;
+// A clock set back by more than this is a jump too.
+const CLOCK_BACK_MS = 2_000;
+const MAX_SKITS = 8;
+const VISIT_ID_RE = /^[a-z0-9-]{1,32}$/;
+const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+const ID_LENGTH = 12;
+
+function createVisits({
+  send,
+  isOnline = () => true,
+  getFriend = () => null,
+  pet,
+  openGuest,
+  canHost = () => false,
+  canTravel = () => false,
+  timers,
+  now = Date.now,
+  random,
+  onChange = () => {},
+  selfId = null,
+  personality = () => "balanced",
+  hasArt = () => true,
+} = {}) {
+  let trip = null; // the traveler's side: { friendId, visitId, phase, started, timer, leftAt, returnedAt }
+  let host = null; // the host's side: see onAsk
+  let disposed = false;
+  let watchTimer = null;
+
+  // ── small helpers ──
+
+  function warn(what, err) {
+    console.warn(`Clawd friends: a visit ${what}:`, err && err.message ? err.message : err);
+  }
+
+  function later(fn, ms) {
+    return timers.setTimeout(fn, ms);
+  }
+
+  function cancel(handle) {
+    if (handle !== null && handle !== undefined) timers.clearTimeout(handle);
+    return null;
+  }
+
+  function tell(friendId, message) {
+    try {
+      return send(friendId, message) === true;
+    } catch (err) {
+      warn(`could not send ${message.t}`, err);
+      return false;
+    }
+  }
+
+  function changed() {
+    try {
+      onChange();
+    } catch (err) {
+      warn("could not report a change", err);
+    }
+  }
+
+  function valueOf(fn) {
+    try {
+      return fn();
+    } catch {
+      return undefined;
+    }
+  }
+
+  const yes = (fn) => valueOf(fn) === true;
+
+  function petDoes(what, ...args) {
+    try {
+      return pet[what](...args);
+    } catch (err) {
+      warn(`could not ${what}`, err);
+      return undefined;
+    }
+  }
+
+  function friendOf(friendId) {
+    const friend = valueOf(() => getFriend(friendId));
+    return friend && typeof friend === "object" ? friend : null;
+  }
+
+  function ownId() {
+    const value = typeof selfId === "function" ? valueOf(selfId) : selfId;
+    return typeof value === "string" && value ? value : null;
+  }
+
+  function newVisitId() {
+    let id = "";
+    for (let i = 0; i < ID_LENGTH; i++) {
+      const roll = Number(random());
+      const index = Number.isFinite(roll) ? Math.floor(roll * ID_CHARS.length) : 0;
+      id += ID_CHARS[Math.min(ID_CHARS.length - 1, Math.max(0, index))];
+    }
+    return id;
+  }
+
+  // true, "off" or "busy".
+  function hostAnswer() {
+    const can = valueOf(canHost);
+    if (can === true) return true;
+    return can === "off" ? "off" : "busy";
+  }
+
+  const fail = (reason) => ({ ok: false, reason });
+  const ran = (since, at, max) => at - since > max || at < since - CLOCK_BACK_MS;
+  // A guest window promise that never rejects: true or false.
+  function settled(fn) {
+    try {
+      return Promise.resolve(fn()).then((ok) => ok === true, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
+  // ── the watch: the clock, and work on the host's PC ──
+
+  function watched() {
+    return !disposed && ((trip && trip.phase !== "asking") || (host && host.phase !== "expecting"));
+  }
+
+  function watchSoon() {
+    if (watchTimer === null && watched()) watchTimer = later(watch, WATCH_MS);
+  }
+
+  function unwatchIfIdle() {
+    if (!watched()) watchTimer = cancel(watchTimer);
+  }
+
+  function watch() {
+    watchTimer = null;
+    if (disposed) return;
+    const at = now();
+    const t = trip;
+    if (t && t.phase === "returning" && ran(t.returnedAt, at, RETURN_MAX_MS)) endTrip(t);
+    else if (t && (t.phase === "leaving" || t.phase === "away") && ran(t.leftAt, at, TRAVELER_MAX_MS)) comeHome(t, true);
+    const v = host;
+    if (v && (v.phase === "playing" || v.phase === "leaving")) {
+      if (ran(v.startedAt, at, HOST_MAX_MS) || hostAnswer() !== true) interrupt(v);
+    }
+    watchSoon();
+  }
+
+  // ── the traveler ──
+
+  function go(friendId) {
+    if (disposed) return fail("off");
+    if (trip || host) return fail("busy");
+    if (typeof friendId !== "string" || !friendId) return fail("unknown");
+    const friend = friendOf(friendId);
+    if (!friend) return fail("unknown");
+    if (!yes(() => isOnline(friendId))) return fail("offline");
+    if (friend.visits === false) return fail("no-visits");
+    if (!yes(canTravel)) return fail("cannot");
+    const t = { friendId, visitId: newVisitId(), phase: "asking", started: false, timer: null, leftAt: null, returnedAt: null };
+    trip = t;
+    t.timer = later(() => {
+      t.timer = null;
+      if (trip !== t || t.phase !== "asking") return;
+      tell(friendId, { t: "visit-cancel", visitId: t.visitId });
+      endTrip(t);
+    }, ASK_MS);
+    if (!tell(friendId, { t: "visit-ask", visitId: t.visitId, mode: "box" })) {
+      endTrip(t);
+      return fail("offline");
+    }
+    changed();
+    return { ok: true };
+  }
+
+  function endTrip(t) {
+    if (trip !== t) return;
+    trip = null;
+    t.timer = cancel(t.timer);
+    unwatchIfIdle();
+    changed();
+  }
+
+  // Out of the box, at home: boxIn finishes first if he is still climbing in.
+  // `tellHost`: the friend does not know yet (a recall, a jumped clock).
+  function comeHome(t, tellHost) {
+    if (trip !== t || (t.phase !== "leaving" && t.phase !== "away")) return;
+    if (tellHost) tell(t.friendId, { t: t.started ? "visit-recall" : "visit-cancel", visitId: t.visitId });
+    t.phase = "returning";
+    t.returnedAt = now();
+    t.timer = cancel(t.timer);
+    changed();
+    // The runtime may end the trip right here (onEnded) when he cannot climb out.
+    petDoes("endAway");
+    if (trip === t) watchSoon();
+  }
+
+  function onYes(friendId, visitId) {
+    const t = trip;
+    if (!t || t.friendId !== friendId || t.visitId !== visitId) {
+      // A yes to an ask we no longer make (it ran out, was taken back or gave
+      // way to a crossed one): the host can stop waiting.
+      tell(friendId, { t: "visit-cancel", visitId });
+      return;
+    }
+    if (t.phase !== "asking") return;
+    t.timer = cancel(t.timer);
+    if (!yes(canTravel)) {
+      tell(friendId, { t: "visit-cancel", visitId });
+      endTrip(t);
+      return;
+    }
+    // The state first: onAway, and onEnded for a refused send, may come
+    // before startAway returns.
+    t.phase = "leaving";
+    t.leftAt = now();
+    changed();
+    const started = petDoes("startAway", {
+      thrown: false,
+      onAway: () => tripAway(t),
+      onEnded: (reason) => tripEnded(t, reason),
+    }) === true;
+    if (trip !== t) return;
+    if (!started) {
+      tell(friendId, { t: "visit-cancel", visitId });
+      endTrip(t);
+      return;
+    }
+    watchSoon();
+  }
+
+  // The box closed over him: he is away, and the friend may open the window.
+  function tripAway(t) {
+    if (trip !== t || t.phase !== "leaving") return;
+    t.phase = "away";
+    t.started = true;
+    changed();
+    if (tell(t.friendId, { t: "visit-start", visitId: t.visitId })) return;
+    // Nobody to tell: out again, once the runtime is done starting this part.
+    t.timer = later(() => {
+      t.timer = null;
+      comeHome(t, false);
+    }, 0);
+  }
+
+  // The runtime's word that he is home: "home" (we asked), "timeout" (240 s
+  // in the box: nothing more to say) or "called" (work, a permission, a click
+  // took his screen: the host lets the guest go).
+  function tripEnded(t, reason) {
+    if (trip !== t) return;
+    if (reason === "called" && (t.phase === "leaving" || t.phase === "away")) {
+      tell(t.friendId, { t: t.started ? "visit-recall" : "visit-cancel", visitId: t.visitId });
+    }
+    endTrip(t);
+  }
+
+  function recall() {
+    const t = trip;
+    if (disposed || !t) return false;
+    if (t.phase === "asking") {
+      tell(t.friendId, { t: "visit-cancel", visitId: t.visitId });
+      endTrip(t);
+      return true;
+    }
+    if (t.phase !== "leaving" && t.phase !== "away") return false;
+    comeHome(t, true);
+    return true;
+  }
+
+  // ── the host ──
+
+  function onAsk(friendId, visitId, mode) {
+    const no = (reason) => tell(friendId, { t: "visit-no", visitId, reason });
+    const t = trip;
+    if (t && t.phase === "asking" && t.friendId === friendId) {
+      // Both asked at once: the ask of the lower id goes ahead.
+      const own = ownId();
+      if (!own || own < friendId) {
+        no("busy");
+        return;
+      }
+      endTrip(t); // ours gives way: the friend answers it busy
+    }
+    if (trip || host || !friendOf(friendId)) {
+      no("busy");
+      return;
+    }
+    const answer = hostAnswer();
+    if (answer !== true) {
+      no(answer);
+      return;
+    }
+    const v = {
+      friendId, visitId, mode, phase: "expecting", started: false, timer: null, guard: null, quick: false,
+      startedAt: null, guest: null, people: null, plan: [], skitIndex: 0, scenesAt: null, skits: [],
+      beats: [], beatIndex: 0, beat: 0, hostPart: null,
+    };
+    host = v;
+    petDoes("setSocial", true);
+    v.timer = later(() => {
+      v.timer = null;
+      if (host !== v || v.phase !== "expecting") return;
+      tell(friendId, { t: "visit-cancel", visitId });
+      endHost(v);
+    }, EXPECT_MS);
+    if (!tell(friendId, { t: "visit-yes", visitId })) {
+      endHost(v);
+      return;
+    }
+    changed();
+  }
+
+  function onStart(friendId, visitId) {
+    const v = host;
+    if (!v || v.friendId !== friendId || v.visitId !== visitId) {
+      // A traveler nobody here waits for (we gave up, or started over): back
+      // out of his box at home.
+      tell(friendId, { t: "visit-home", visitId, skits: [], hat: null });
+      return;
+    }
+    if (v.phase !== "expecting") return;
+    v.timer = cancel(v.timer);
+    v.phase = "playing";
+    v.started = true;
+    v.startedAt = now();
+    changed();
+    if (hostAnswer() !== true) {
+      endHost(v);
+      return;
+    }
+    watchSoon();
+    stage(v).catch((err) => {
+      warn("could not be staged", err);
+      endHost(v);
+    });
+  }
+
+  const live = (v) => !disposed && host === v && v.phase === "playing";
+
+  // The box drops, he climbs out, the skits, and the normal way out.
+  async function stage(v) {
+    const friend = friendOf(v.friendId) || {};
+    let guest = null;
+    try {
+      guest = openGuest({
+        friendId: v.friendId,
+        onSendHome: () => interrupt(v),
+        // The window went away on its own (no room beside the host, a crash).
+        onLost: () => endHost(v),
+      });
+    } catch (err) {
+      warn("could not open the guest window", err);
+    }
+    if (!guest || typeof guest.open !== "function") {
+      endHost(v);
+      return;
+    }
+    v.guest = guest;
+    const opened = await settled(() => guest.open({ look: friend.look || {}, name: friend.name }));
+    if (!live(v)) return;
+    if (!opened) {
+      endHost(v);
+      return;
+    }
+    await settled(() => guest.play("boxDrop"));
+    if (!live(v)) return;
+    await settled(() => guest.play("boxOut"));
+    if (!live(v)) return;
+    v.people = {
+      host: { personality: valueOf(personality) || "balanced" },
+      guest: { personality: friend.personality || "balanced" },
+    };
+    v.plan = plan(v);
+    nextSkit(v);
+  }
+
+  function plan(v) {
+    let skits = [];
+    try {
+      skits = planVisit({
+        ...v.people,
+        has: (key) => yes(() => hasArt(key)),
+        hour: new Date(now()).getHours(),
+        level: 0,
+        hostHat: null,
+        random,
+      });
+    } catch (err) {
+      warn("could not be planned", err);
+    }
+    return Array.isArray(skits) ? skits.slice(0, MAX_SKITS) : [];
+  }
+
+  function nextSkit(v) {
+    if (!live(v)) return;
+    const at = now();
+    if (v.scenesAt === null) v.scenesAt = at;
+    if (v.skitIndex >= v.plan.length || ran(v.scenesAt, at, SCENES_MAX_MS)) {
+      leave(v, false);
+      return;
+    }
+    const skit = v.plan[v.skitIndex++];
+    let beats = [];
+    try {
+      beats = resolveSkit(skit, { ...v.people, random });
+    } catch (err) {
+      warn("could not cast a skit", err);
+    }
+    v.skits.push(skit.id);
+    v.beats = Array.isArray(beats) ? beats : [];
+    v.beatIndex = 0;
+    nextBeat(v);
+  }
+
+  // Both parts of a beat start together; the next beat starts the moment the
+  // later one ends (no idle look of the host's theme in between).
+  function nextBeat(v) {
+    if (!live(v)) return;
+    if (v.beatIndex >= v.beats.length) {
+      nextSkit(v);
+      return;
+    }
+    const beat = v.beats[v.beatIndex++] || {};
+    const token = ++v.beat;
+    let open = 2;
+    const partEnded = () => {
+      if (!live(v) || v.beat !== token) return;
+      open -= 1;
+      if (open === 0) nextBeat(v);
+    };
+    hostPart(v, beat.host, partEnded);
+    if (!live(v) || v.beat !== token) return;
+    guestPart(v, beat.guest).then(partEnded).catch((err) => {
+      warn("lost its thread", err);
+      interrupt(v);
+    });
+  }
+
+  function guestSide(v) {
+    return valueOf(() => v.guest.side()) === "left" ? "left" : "right";
+  }
+
+  function hostPart(v, part, done) {
+    // He stands still: no part, or a walk (the host's pet keeps his place).
+    if (!part || typeof part.key !== "string") {
+      done();
+      return;
+    }
+    const key = facing(part.key, guestSide(v));
+    const spec = Number.isFinite(part.loopMs) ? { key, loopMs: part.loopMs } : { key, once: true };
+    const mine = { ended: false };
+    v.hostPart = mine;
+    const onEnd = (finished) => {
+      if (mine.ended) return;
+      mine.ended = true;
+      if (v.hostPart === mine) v.hostPart = null;
+      if (!live(v)) return;
+      if (finished) done();
+      // Cut short: work, a click, anything else took his screen.
+      else interrupt(v);
+    };
+    const accepted = petDoes("playSocial", [spec], { onEnd }) === true;
+    if (accepted || mine.ended) return;
+    mine.ended = true;
+    if (v.hostPart === mine) v.hostPart = null;
+    if (!live(v)) return;
+    // Refused: work (the guest goes), or a moment he cannot play, such as
+    // another friend's wave (he stands still for this beat).
+    if (hostAnswer() !== true) interrupt(v);
+    else done();
+  }
+
+  function guestPart(v, part) {
+    if (!part) return Promise.resolve(true);
+    const guest = v.guest;
+    if (part.walk) return settled(() => guest.walk(part.walk, part.to));
+    return settled(() => guest.play(part.key, Number.isFinite(part.loopMs) ? { loopMs: part.loopMs } : {}));
+  }
+
+  // Our own part only: never another friend's scene.
+  function stopHostPart(v) {
+    const part = v.hostPart;
+    if (!part) return;
+    v.hostPart = null;
+    part.ended = true;
+    petDoes("stopSocial");
+  }
+
+  // Into the box and away; endHost (and visit-home) once the window is gone.
+  function leave(v, quick) {
+    v.phase = "leaving";
+    v.beat += 1; // whatever still plays no longer moves the visit on
+    v.quick = quick;
+    stopHostPart(v);
+    changed();
+    const guest = v.guest;
+    if (!guest) {
+      endHost(v);
+      return;
+    }
+    v.guard = later(() => {
+      v.guard = null;
+      endHost(v);
+    }, quick ? QUICK_LEAVE_MS : LEAVE_MAX_MS);
+    settled(() => guest.leave({ quick })).then(() => endHost(v));
+  }
+
+  // Now: a recall, work, a friend gone, "Send home", a jumped clock.
+  function interrupt(v) {
+    if (disposed || host !== v) return;
+    if (v.phase === "playing") {
+      leave(v, true);
+      return;
+    }
+    if (v.phase !== "leaving" || v.quick) return;
+    v.quick = true;
+    v.guard = cancel(v.guard);
+    v.guard = later(() => {
+      v.guard = null;
+      endHost(v);
+    }, QUICK_LEAVE_MS);
+    settled(() => v.guest.leave({ quick: true }));
+  }
+
+  // Every way out of hosting: the window closed, the pet free again, and the
+  // traveler told (visit-home once he started, else `untilStart`).
+  function closeHost(v, untilStart = null) {
+    v.phase = "done";
+    v.beat += 1;
+    v.timer = cancel(v.timer);
+    v.guard = cancel(v.guard);
+    stopHostPart(v);
+    if (v.guest) {
+      try {
+        v.guest.close();
+      } catch (err) {
+        warn("could not close the guest window", err);
+      }
+    }
+    petDoes("setSocial", false);
+    if (v.started) {
+      tell(v.friendId, { t: "visit-home", visitId: v.visitId, skits: v.skits.slice(0, MAX_SKITS), hat: null });
+    } else if (untilStart) {
+      tell(v.friendId, { t: untilStart, visitId: v.visitId });
+    }
+  }
+
+  function endHost(v) {
+    if (host !== v) return;
+    host = null;
+    closeHost(v);
+    unwatchIfIdle();
+    changed();
+  }
+
+  function sendGuestHome() {
+    const v = host;
+    if (disposed || !v) return false;
+    if (v.phase === "expecting") {
+      tell(v.friendId, { t: "visit-cancel", visitId: v.visitId });
+      endHost(v);
+      return true;
+    }
+    if (v.phase === "leaving" && v.quick) return false;
+    interrupt(v);
+    return true;
+  }
+
+  // ── what friends tell us ──
+
+  // visit-cancel / visit-recall: whoever sent it is done with this visit.
+  function onEnding(friendId, visitId) {
+    const v = host;
+    if (v && v.friendId === friendId && v.visitId === visitId) {
+      if (v.phase === "expecting") endHost(v);
+      else interrupt(v);
+      return;
+    }
+    const t = trip;
+    if (!t || t.friendId !== friendId || t.visitId !== visitId) return;
+    if (t.phase === "asking") endTrip(t);
+    else comeHome(t, false);
+  }
+
+  function onHome(friendId, visitId) {
+    const t = trip;
+    if (t && t.friendId === friendId && t.visitId === visitId) comeHome(t, false);
+  }
+
+  function onNo(friendId, visitId) {
+    const t = trip;
+    if (t && t.friendId === friendId && t.visitId === visitId && t.phase === "asking") endTrip(t);
+  }
+
+  function receive(friendId, message) {
+    if (disposed || typeof friendId !== "string" || !friendId) return;
+    if (!message || typeof message !== "object") return;
+    const { visitId } = message;
+    if (typeof visitId !== "string" || !VISIT_ID_RE.test(visitId)) return;
+    switch (message.t) {
+      case "visit-ask":
+        if (message.mode === "box" || message.mode === "thrown") onAsk(friendId, visitId, message.mode);
+        return;
+      case "visit-yes":
+        onYes(friendId, visitId);
+        return;
+      case "visit-no":
+        onNo(friendId, visitId);
+        return;
+      case "visit-start":
+        onStart(friendId, visitId);
+        return;
+      case "visit-cancel":
+      case "visit-recall":
+        onEnding(friendId, visitId);
+        return;
+      case "visit-home":
+        onHome(friendId, visitId);
+        return;
+      default:
+    }
+  }
+
+  // The line to a friend is gone: no more news from him, either way.
+  function friendOffline(friendId) {
+    if (disposed) return;
+    const t = trip;
+    if (t && t.friendId === friendId) {
+      if (t.phase === "asking") endTrip(t);
+      else comeHome(t, false);
+    }
+    const v = host;
+    if (v && v.friendId === friendId) {
+      if (v.phase === "expecting") endHost(v);
+      else interrupt(v);
+    }
+  }
+
+  function state() {
+    return {
+      away: trip ? { friendId: trip.friendId, phase: trip.phase } : null,
+      guest: host ? { friendId: host.friendId, phase: host.phase } : null,
+    };
+  }
+
+  // Everything ends now, and the friend is told: the app quits, or the
+  // network is switched off.
+  function dispose() {
+    if (disposed) return;
+    const t = trip;
+    const v = host;
+    disposed = true;
+    trip = null;
+    host = null;
+    watchTimer = cancel(watchTimer);
+    if (t) {
+      t.timer = cancel(t.timer);
+      if (t.phase === "asking") tell(t.friendId, { t: "visit-cancel", visitId: t.visitId });
+      if (t.phase === "leaving" || t.phase === "away") {
+        tell(t.friendId, { t: t.started ? "visit-recall" : "visit-cancel", visitId: t.visitId });
+        petDoes("endAway");
+      }
+    }
+    if (v) closeHost(v, "visit-cancel");
+    if (t || v) changed();
+  }
+
+  return { go, recall, sendGuestHome, receive, friendOffline, state, dispose };
+}
+
+module.exports = { createVisits, ASK_MS, EXPECT_MS, SCENES_MAX_MS, HOST_MAX_MS, TRAVELER_MAX_MS, WATCH_MS };
