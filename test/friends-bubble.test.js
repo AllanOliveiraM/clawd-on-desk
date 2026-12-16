@@ -129,7 +129,7 @@ test("an invite never pushes an update prompt away: it waits, up to 90 s", async
   assert.deepEqual(answers, [true]);
 });
 
-test("an invite: decline, auto-close or a pushed-away bubble all say no; close() hides only our own", async () => {
+test("only a click answers an invite; a pushed-away one comes back; close() hides only our own", async () => {
   const clock = makeClock();
   const t = (k) => k;
   const run = async (finish) => {
@@ -140,24 +140,40 @@ test("an invite: decline, auto-close or a pushed-away bubble all say no; close()
     });
     finish(bubble, handle);
     await flush();
-    return { answers, bubble };
+    return { answers, bubble, handle };
   };
   assert.deepEqual((await run((b) => b.click("decline"))).answers, [false]);
-  assert.deepEqual((await run((b) => b.settle({ action: "decline", source: "autoClose" }))).answers, [false]);
-  assert.deepEqual((await run((b) => b.settle({ action: "accept", source: "closed" }))).answers, [false],
-    "only a click on Accept befriends");
+  assert.deepEqual((await run((b) => b.click("accept"))).answers, [true]);
+  // Auto-close and bubbles turned off are no answer: the invitation stays
+  // open for the Settings tab, and the bubble does not come back.
+  for (const source of ["autoClose", "policy"]) {
+    const ended = await run((b) => b.settle({ action: "decline", source }));
+    assert.deepEqual(ended.answers, [], source);
+    ended.bubble.visible = false;
+    clock.advance(10_000);
+    assert.equal(ended.bubble.shown.length, 1, source);
+  }
 
   // The invite closed (expired or cancelled): our bubble goes, no answer is sent.
   const closed = await run((b, h) => h.close());
   assert.deepEqual(closed.answers, []);
   assert.equal(closed.bubble.hides, 1);
 
+  // Pushed away by another prompt: no answer, and back once that one is gone.
+  const pushed = await run((b) => b.showUpdateBubble({ title: "update", defaultAction: "later" }));
+  assert.deepEqual(pushed.answers, []);
+  clock.advance(4000);
+  assert.equal(pushed.bubble.shown.length, 2, "it waits while the update is up");
+  pushed.bubble.click("later");
+  await flush();
+  clock.advance(2000);
+  assert.equal(pushed.bubble.shown.length, 3);
+  assert.equal(pushed.bubble.shown[2].title, "friendsInviteTitle");
+  pushed.bubble.click("accept");
+  await flush();
+  assert.deepEqual(pushed.answers, [true]);
+
   // Someone else's prompt replaced ours: close() leaves it alone.
-  const replaced = await run((b, h) => {
-    b.showUpdateBubble({ title: "update", defaultAction: "later" });
-    return h;
-  });
-  assert.deepEqual(replaced.answers, [false]);
   const bubble = fakeUpdateBubble();
   const handle = showInviteBubble({ name: "Bia", code: "482913" }, {
     updateBubble: bubble, t, lang: "en", onAnswer() {}, timers: clock.timers, now: clock.now,
@@ -167,6 +183,7 @@ test("an invite: decline, auto-close or a pushed-away bubble all say no; close()
   handle.close();
   assert.equal(bubble.hides, 0);
   assert.equal(bubble.visible, true);
+  assert.equal(clock.pending(), 0, "and its turn to come back is cancelled");
 
   // Closed while it waits for a free bubble: the retry is gone.
   const busy = fakeUpdateBubble();
@@ -209,7 +226,7 @@ test("a wave bubble shows only on a free bubble and closes itself", async () => 
   await flush();
 });
 
-test("a bubble that fails to show declines the invite and breaks nothing", async () => {
+test("a bubble that fails to show leaves the invite unanswered and breaks nothing", async () => {
   const clock = makeClock();
   const answers = [];
   const broken = { getBubbleWindow: () => null, showUpdateBubble() { throw new Error("no window"); }, hideUpdateBubble() {} };
@@ -218,7 +235,7 @@ test("a bubble that fails to show declines the invite and breaks nothing", async
   });
   assert.ok(handle);
   await flush();
-  assert.deepEqual(answers, [false]);
+  assert.deepEqual(answers, [], "the Settings tab can still answer it");
   const thrower = fakeUpdateBubble();
   showInviteBubble({ name: "Bia", code: "482913" }, {
     updateBubble: thrower, t: (k) => k, lang: "en", onAnswer: () => { throw new Error("boom"); }, timers: clock.timers, now: clock.now,

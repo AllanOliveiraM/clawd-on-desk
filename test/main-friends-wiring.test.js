@@ -215,4 +215,6 @@ it("quitting waits for the friends to hear bye, and a failed dispose never block
   await drain;
 
   await load({ dispose: () => Promise.reject(Object.assign(new Error("x"), { code: "EX" })) })();
+  // A dispose that throws at once never blocks the quit either.
+  await load({ dispose: () => { throw new Error("sync"); } })();
 });

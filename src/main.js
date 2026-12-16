@@ -4356,7 +4356,13 @@ function drainRemoteSshAndFeishuBeforeQuit() {
   ));
   // Clawd Amigos: says bye to every friend; settles within 500 ms.
   if (_friends) {
-    drains.push(Promise.resolve(_friends.dispose())
+    let disposing = null;
+    try {
+      disposing = _friends.dispose();
+    } catch (err) {
+      console.warn("Clawd friends: dispose failed:", err && err.code);
+    }
+    drains.push(Promise.resolve(disposing)
       .catch((err) => console.warn("Clawd friends: dispose failed:", err && err.code)));
   }
   return Promise.allSettled(drains);

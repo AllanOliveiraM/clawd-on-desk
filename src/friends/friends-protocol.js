@@ -6,6 +6,7 @@
 const { PERSONALITY_IDS } = require("../companion-model");
 const { normalizeLook } = require("../pet-wardrobe");
 const { isPetAccessoryId } = require("../pet-customization-catalog");
+const { DEFAULT_NAME, cleanName } = require("../friends-name");
 
 const PROTOCOL_VERSION = 1;
 const MULTICAST = Object.freeze({ group: "239.255.71.77", port: 23395 });
@@ -14,8 +15,6 @@ const WS_PATH = "/clawd-friends";
 const MAX_MESSAGE_BYTES = 4096;
 const MAX_ANNOUNCEMENT_BYTES = 300;
 const MAX_INCOMING_ANNOUNCEMENT_BYTES = 512;
-const MAX_NAME_CODE_POINTS = 24;
-const DEFAULT_NAME = "Clawd";
 
 // Same list as LABELS in src/companion-model.js (not exported there).
 const MOOD_LABELS = ["tired", "grumpy", "content", "neutral"];
@@ -23,19 +22,6 @@ const MOOD_LABELS = ["tired", "grumpy", "content", "neutral"];
 const ID_RE = /^[a-z0-9-]{1,32}$/;
 const SKIT_RE = /^[a-z][a-zA-Z0-9]{0,31}$/;
 const PEER_ID_RE = /^[0-9a-f]{16}$/;
-// C0/C1 controls, then bidi and other invisible format marks.
-const CONTROLS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
-const FORMAT_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
-
-function cleanName(value) {
-  if (typeof value !== "string") return DEFAULT_NAME;
-  // Whitespace (tab, newline, NEL...) is a space; other controls and marks vanish.
-  const text = value.replace(FORMAT_RE, "").replace(/[\s\u0085]+/g, " ").replace(CONTROLS_RE, "")
-    .replace(/ +/g, " ").trim();
-  const name = Array.from(text).slice(0, MAX_NAME_CODE_POINTS).join("").trim();
-  return name || DEFAULT_NAME;
-}
-
 function buildAnnouncement(info) {
   if (info.bye) {
     return Buffer.from(JSON.stringify({ clawd: PROTOCOL_VERSION, id: info.id, bye: true }));

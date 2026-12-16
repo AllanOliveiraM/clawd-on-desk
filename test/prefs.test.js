@@ -2724,7 +2724,8 @@ describe("Clawd Amigos prefs", () => {
     }
     // 24 code points at most (an emoji is one), and only a string.
     assert.strictEqual(prefs.validate({ lanFriendsName: "🦀".repeat(24) }).lanFriendsName, "🦀".repeat(24));
-    for (const bad of ["x".repeat(25), 7, null, ["Ana"]]) {
+    // A hand-edited name that is not already clean falls back to the default.
+    for (const bad of ["x".repeat(25), " Ana", "A\u202eB", "A\nB", 7, null, ["Ana"]]) {
       assert.strictEqual(prefs.validate({ lanFriendsName: bad }).lanFriendsName, "", String(bad));
     }
   });

@@ -3885,6 +3885,21 @@ describe("Clawd Amigos validators", () => {
     }
   });
 
+  it("setLanFriendsName takes any text up to 64 characters and stores it cleaned", () => {
+    const set = (value) => commandRegistry.setLanFriendsName(value, { snapshot: {} });
+    assert.deepStrictEqual(set("  Bo  linha \u202e "), { status: "ok", commit: { lanFriendsName: "Bo linha" } });
+    assert.deepStrictEqual(set(""), { status: "ok", commit: { lanFriendsName: "" } });
+    assert.deepStrictEqual(set("   "), { status: "ok", commit: { lanFriendsName: "" } }, "blank means the default");
+    assert.deepStrictEqual(set("x".repeat(64)), { status: "ok", commit: { lanFriendsName: "x".repeat(24) } });
+    for (const bad of ["x".repeat(65), 7, null, undefined, {}]) {
+      assert.strictEqual(set(bad).status, "error", JSON.stringify(bad));
+    }
+    // What it commits always passes the field's own check.
+    for (const raw of ["  Bo  linha ", "🦀".repeat(30), "a\nb", ""]) {
+      assert.strictEqual(updateRegistry.lanFriendsName(set(raw).commit.lanFriendsName).status, "ok", raw);
+    }
+  });
+
   it("the name is empty or already clean, 24 characters at most", () => {
     for (const good of ["", "Bolinha", "Clawd", "Seu Zé 🦀", "🦀".repeat(24)]) {
       assert.strictEqual(updateRegistry.lanFriendsName(good).status, "ok", good);

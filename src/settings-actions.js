@@ -81,6 +81,7 @@ function requireCleanWardrobe(key, value) {
 }
 const { isValidDisplaySnapshot } = require("./work-area");
 const { PERSONALITY_IDS } = require("./companion-model");
+const { cleanNameText } = require("./friends-name");
 const {
   MAX_AUTO_CLOSE_SECONDS,
   buildAggregateHideCommit,
@@ -659,15 +660,11 @@ const updateRegistry = {
   // Clawd Amigos. Plain values: main.js turns the network on and off.
   lanFriendsEnabled: requireBoolean("lanFriendsEnabled"),
   lanFriendsVisits: requireBoolean("lanFriendsVisits"),
+  // Stored already cleaned; setLanFriendsName cleans what the user typed.
   lanFriendsName(value) {
-    if (typeof value !== "string") return { status: "error", message: "lanFriendsName must be a string" };
-    if (value === "") return { status: "ok" };
-    // Required only for a real name, so nothing under friends/ loads while
-    // the feature is off and no name was ever set.
-    const { cleanName } = require("./friends/friends-protocol");
-    return cleanName(value) === value
+    return typeof value === "string" && cleanNameText(value) === value
       ? { status: "ok" }
-      : { status: "error", message: "lanFriendsName must be a clean name of up to 24 characters" };
+      : { status: "error", message: "lanFriendsName must be a clean name; use setLanFriendsName" };
   },
   keepSizeAcrossDisplays: {
     validate: requireBoolean("keepSizeAcrossDisplays"),
@@ -2991,7 +2988,18 @@ function deletePetOutfit(payload, deps = {}) {
   return result.error ? { status: "error", message: result.error } : { status: "ok", commit: result.commit };
 }
 
+// Clawd Amigos: any text the user typed (up to 64 characters), stored as the
+// cleaned name other Clawds will see; blank means the default name.
+const MAX_LAN_FRIENDS_NAME_INPUT = 64;
+function setLanFriendsName(value) {
+  if (typeof value !== "string" || Array.from(value).length > MAX_LAN_FRIENDS_NAME_INPUT) {
+    return { status: "error", message: `setLanFriendsName: a text of up to ${MAX_LAN_FRIENDS_NAME_INPUT} characters is required` };
+  }
+  return { status: "ok", commit: { lanFriendsName: cleanNameText(value) } };
+}
+
 const commandRegistry = {
+  setLanFriendsName,
   earnPetPieces,
   setPetLook,
   savePetOutfit,

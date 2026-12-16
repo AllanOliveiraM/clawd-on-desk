@@ -57,8 +57,10 @@ function fakeUpdateBubble() {
     hides: 0,
     resolve: null,
     getBubbleWindow: () => ({ isDestroyed: () => false, isVisible: () => b.visible }),
+    policyOff: false,
     showUpdateBubble(payload) {
       if (b.resolve) b.settle({ action: payload.defaultAction, source: "closed" });
+      if (b.policyOff) return Promise.resolve({ action: payload.defaultAction, source: "policy" });
       b.shown.push(payload);
       b.visible = true;
       return new Promise((resolve) => { b.resolve = resolve; });
@@ -191,9 +193,10 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
     filePath: h.filePath,
     getConfig: () => ({ ...h.config }),
     getProfile: () => ({ ...h.profile }),
-    playSocial: (parts) => {
+    playSocial: (parts, opts) => {
       h.plays.push(parts);
       if (h.playError) throw h.playError;
+      if (h.playResult) h.onEnd = opts && opts.onEnd;
       return h.playResult;
     },
     bubble: { updateBubble: h.bubble, t: createTranslator(() => lang), getLang: () => lang },
@@ -210,15 +213,22 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
         h.discovery = fakeDiscovery(o, hooks);
         return h.discovery;
       },
-      networkInterfaces: () => ({
-        lo: [{ family: "IPv4", internal: true, address: "127.0.0.1" }],
-        eth0: [
-          { family: "IPv4", internal: false, address: "192.168.0.5" },
-          { family: "IPv6", internal: false, address: "fe80::5" },
-        ],
-      }),
+      networkInterfaces: () => h.interfaces,
     },
   });
+  h.interfaces = {
+    lo: [{ family: "IPv4", internal: true, address: "127.0.0.1" }],
+    eth0: [
+      { family: "IPv4", internal: false, address: "192.168.0.5" },
+      { family: "IPv6", internal: false, address: "fe80::5" },
+    ],
+  };
+  // The friend's scene ran to its end.
+  h.endScene = () => {
+    const onEnd = h.onEnd;
+    h.onEnd = null;
+    if (onEnd) onEnd(true);
+  };
   h.store = () => h.link.opts.store;
   h.selfId = () => h.store().identity().id;
   t.after(() => h.service.dispose());
@@ -245,7 +255,7 @@ const peer = (id, name, address = "192.168.0.40", port = 23390) => ({ id, name, 
 test("off by default: nothing loads, the snapshot is empty", (t) => {
   const h = setup(t, { enabled: false });
   assert.deepEqual(h.service.snapshot(), {
-    enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, error: null,
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, incoming: null, error: null,
   });
   assert.equal(h.link, null);
 });
@@ -306,6 +316,7 @@ test("nearby shows neither friends, blocked ids nor ourselves; the snapshot hold
     peer(blocked, "Bad"),
     peer(stranger, "Cid", "10.8.8.8", 23392),
   ]);
+  h.clock.advance(250);
   assert.ok(h.changes > changes, "a change in the neighborhood is told");
   const snap = h.service.snapshot();
   assert.deepEqual(snap.nearby, [{ id: stranger, name: "Cid" }]);
@@ -373,15 +384,18 @@ test("a wave received plays greet and shows '{name} waved', one bubble per frien
   assert.equal(h.bubble.shown.length, 1);
   assert.ok(h.bubble.shown[0].title.includes("Bia"), h.bubble.shown[0].title);
   assert.deepEqual(h.bubble.shown[0].actions, []);
+  h.endScene();
   h.clock.advance(10_000);
   assert.equal(h.bubble.visible, false, "it closes itself");
 
   wave(); // 10 s after the first
   assert.equal(h.plays.length, 2, "he greets again");
   assert.equal(h.bubble.shown.length, 1, "but no second bubble yet");
+  h.endScene();
   h.clock.advance(20_000);
   wave();
   assert.equal(h.bubble.shown.length, 2);
+  h.endScene();
   h.clock.advance(10_000);
 
   // The scene was refused (he is working): nothing else happens.
@@ -392,6 +406,44 @@ test("a wave received plays greet and shows '{name} waved', one bubble per frien
   assert.equal(h.bubble.shown.length, 2);
 });
 
+test("waves stay calm: one greet per friend per 10 s, never over a scene already playing", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  const cid = befriend(h, "Cid");
+  h.link.up(bia.id);
+  h.link.up(cid.id);
+  const send = (id, type) => h.link.emit("message", { id, message: { t: type } });
+
+  send(bia.id, "wave");
+  assert.equal(h.plays.length, 1);
+  for (let i = 0; i < 20; i += 1) send(bia.id, "wave"); // a burst while greet plays
+  send(cid.id, "wave");
+  send(cid.id, "party");
+  assert.equal(h.plays.length, 1, "the scene playing is never cut");
+  h.endScene();
+
+  h.clock.advance(5000);
+  send(bia.id, "wave");
+  assert.equal(h.plays.length, 1, "Bia waved less than 10 s ago");
+  send(cid.id, "wave");
+  assert.equal(h.plays.length, 2, "Cid's wave counts apart, and was not used up while the scene played");
+  h.endScene();
+  h.clock.advance(5000);
+  send(bia.id, "wave");
+  assert.equal(h.plays.length, 3);
+  h.endScene();
+  send(cid.id, "party");
+  assert.equal(h.plays.length, 4, "a party that was skipped is not used up either");
+  assert.deepEqual(h.plays[3], [{ key: "party" }]);
+
+  // A scene whose end never comes does not silence friends forever.
+  h.onEnd = null;
+  h.clock.advance(60_000);
+  send(bia.id, "wave");
+  assert.equal(h.plays.length, 5);
+});
+
 test("waving at a friend sends a wave, or says offline", async (t) => {
   const h = setup(t);
   await h.service.sync();
@@ -400,6 +452,16 @@ test("waving at a friend sends a wave, or says offline", async (t) => {
   h.link.up(bia.id);
   assert.deepEqual(await h.service.action({ op: "wave", id: bia.id }), { status: "ok" });
   assert.deepEqual(h.link.messages("wave").map((s) => s.id), [bia.id]);
+
+  // A double click sends one wave: at most one every 3 s per friend.
+  const cid = befriend(h, "Cid");
+  h.link.up(cid.id);
+  h.clock.advance(1000);
+  assert.deepEqual(await h.service.action({ op: "wave", id: bia.id }), { status: "error", message: "too-soon" });
+  assert.deepEqual(await h.service.action({ op: "wave", id: cid.id }), { status: "ok" }, "another friend counts apart");
+  h.clock.advance(2000);
+  assert.deepEqual(await h.service.action({ op: "wave", id: bia.id }), { status: "ok" });
+  assert.equal(h.link.messages("wave").length, 3);
 });
 
 test("noteParty sends party to everyone online; a party received plays at most once a minute per friend", async (t) => {
@@ -416,11 +478,13 @@ test("noteParty sends party to everyone online; a party received plays at most o
   const party = (id) => h.link.emit("message", { id, message: { t: "party" } });
   party(bia.id);
   assert.deepEqual(h.plays, [[{ key: "party" }]]);
+  h.endScene();
   h.clock.advance(30_000);
   party(bia.id);
   assert.equal(h.plays.length, 1, "not twice in a minute");
   party(cid.id);
   assert.equal(h.plays.length, 2, "another friend counts apart");
+  h.endScene();
   h.clock.advance(30_000);
   party(bia.id);
   assert.equal(h.plays.length, 3);
@@ -519,16 +583,20 @@ test("someone invites us: the bubble asks, it waits for a busy bubble, and a clo
   h.link.emit("invite", { inviteId: "i1", name: "Bia", code: "482913" });
   assert.equal(h.bubble.shown.length, 1);
   assert.ok(h.bubble.shown[0].message.includes("482 913"));
+  assert.deepEqual(h.service.snapshot().incoming, { inviteId: "i1", name: "Bia", code: "482913" });
   h.bubble.click("accept");
   await flush();
   assert.deepEqual(h.link.answers, [["i1", true]]);
+  assert.equal(h.service.snapshot().incoming, null);
 
   // An update prompt is up: the invite waits, and goes when it is closed.
   h.bubble.visible = true;
   h.link.emit("invite", { inviteId: "i2", name: "Bia", code: "111111" });
   h.clock.advance(4000);
   assert.equal(h.bubble.shown.length, 1);
+  assert.equal(h.service.snapshot().incoming.inviteId, "i2", "waiting, but already in the Settings tab");
   h.link.emit("invite-closed", { inviteId: "i2" });
+  assert.equal(h.service.snapshot().incoming, null);
   h.bubble.visible = false;
   h.clock.advance(4000);
   assert.equal(h.bubble.shown.length, 1, "never shown after it closed");
@@ -626,6 +694,154 @@ test("other message types reach on() handlers, and send() goes through the link"
   assert.equal(got.length, 1);
   assert.equal(h.service.send(bia.id, { t: "visit-yes", visitId: "v1" }), true);
   assert.deepEqual(h.link.messages("visit-yes").map((s) => s.id), [bia.id]);
+});
+
+test("an invite is never lost: bubbles off, pushed away, auto-closed, or answered from the tab", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+
+  // Update bubbles turned off: no answer, it waits for the tab.
+  h.bubble.policyOff = true;
+  h.link.emit("invite", { inviteId: "p1", name: "Bia", code: "111111" });
+  await flush();
+  assert.deepEqual(h.link.answers, []);
+  assert.deepEqual(h.service.snapshot().incoming, { inviteId: "p1", name: "Bia", code: "111111" });
+  assert.deepEqual(await h.service.action({ op: "answer-invite", inviteId: "p1", accept: true }), { status: "ok" });
+  assert.deepEqual(h.link.answers, [["p1", true]]);
+  assert.equal(h.service.snapshot().incoming, null);
+  assert.deepEqual(await h.service.action({ op: "answer-invite", inviteId: "p1", accept: true }), { status: "error", message: "gone" });
+  assert.deepEqual(await h.service.action({ op: "answer-invite", inviteId: "zz", accept: false }), { status: "error", message: "gone" });
+  h.bubble.policyOff = false;
+
+  // Pushed away by an update prompt: no answer, and back once the bubble is free.
+  h.link.emit("invite", { inviteId: "p2", name: "Bia", code: "222222" });
+  assert.equal(h.bubble.shown.length, 1);
+  h.bubble.showUpdateBubble({ title: "update", defaultAction: "later" });
+  await flush();
+  assert.deepEqual(h.link.answers, [["p1", true]]);
+  assert.equal(h.service.snapshot().incoming.inviteId, "p2");
+  h.clock.advance(4000);
+  assert.equal(h.bubble.shown.length, 2, "still busy with the update");
+  h.bubble.click("later");
+  await flush();
+  h.clock.advance(2000);
+  assert.equal(h.bubble.shown.length, 3);
+  assert.ok(h.bubble.shown[2].message.includes("222 222"), "the invite came back");
+
+  // Answered from the tab while the bubble shows it: the bubble goes.
+  const hides = h.bubble.hides;
+  assert.deepEqual(await h.service.action({ op: "answer-invite", inviteId: "p2", accept: false }), { status: "ok" });
+  await flush();
+  assert.equal(h.bubble.hides, hides + 1);
+  assert.equal(h.bubble.visible, false);
+  assert.deepEqual(h.link.answers, [["p1", true], ["p2", false]]);
+
+  // Auto-closed by the bubble policy: still no answer, until the link closes it.
+  h.link.emit("invite", { inviteId: "p3", name: "Bia", code: "333333" });
+  h.bubble.settle({ action: "decline", source: "autoClose" });
+  await flush();
+  h.clock.advance(10_000);
+  assert.deepEqual(h.link.answers, [["p1", true], ["p2", false]]);
+  assert.equal(h.service.snapshot().incoming.inviteId, "p3");
+  h.link.emit("invite-closed", { inviteId: "p3" });
+  assert.equal(h.service.snapshot().incoming, null);
+});
+
+test("a friend that comes back is dialed again, at most once each time", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const hi = befriend(h, "Hi", { side: "above", address: "192.168.0.31:23391" });
+  const dials = () => h.link.dials.filter((d) => d.id === hi.id).length;
+  const seen = (address = "192.168.0.31") => h.discovery.see([peer(hi.id, "Hi", address, 23391)]);
+  seen();
+  assert.equal(dials(), 1);
+  h.link.up(hi.id);
+  h.link.down(hi.id);
+  assert.equal(dials(), 2, "dropped: dialed again");
+
+  // It leaves and comes back at its stored address.
+  h.discovery.see([]);
+  h.clock.advance(15_000);
+  assert.equal(dials(), 2, "the stored address is the one already asked for");
+  seen();
+  assert.equal(dials(), 3, "seen again: dialed again");
+  h.clock.advance(60_000);
+  assert.equal(dials(), 3, "once is enough, the link keeps trying");
+
+  // A new address while still seen.
+  seen("192.168.0.32");
+  assert.equal(dials(), 4);
+  assert.deepEqual(h.link.dials[h.link.dials.length - 1], { id: hi.id, address: "192.168.0.32", port: 23391 });
+  seen("192.168.0.32");
+  assert.equal(dials(), 4);
+});
+
+test("a friend asleep for an hour, with no stored address, is dialed when it shows up again", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const hi = befriend(h, "Hi", { side: "above" });
+  const dials = () => h.link.dials.filter((d) => d.id === hi.id).length;
+  const seen = () => h.discovery.see([peer(hi.id, "Hi", "192.168.0.31", 23391)]);
+  seen();
+  h.link.up(hi.id);
+  h.link.down(hi.id); // asleep: the line times out
+  assert.equal(dials(), 2);
+  h.discovery.see([]); // 95 s later the search forgets it
+  h.clock.advance(3_600_000);
+  assert.equal(dials(), 2, "nothing to dial while it is away");
+  seen();
+  assert.equal(dials(), 3);
+});
+
+test("the menus hear of a change only when the snapshot changes, at most every 250 ms", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  h.clock.advance(1000);
+  const base = h.changes;
+  const profile = (mood) => h.link.emit("message", {
+    id: bia.id, message: { t: "profile", name: "Bia", personality: "calm", mood, look: {}, visits: true },
+  });
+  profile("content");
+  assert.equal(h.changes, base + 1, "the first change is told at once");
+  for (let i = 0; i < 5; i += 1) profile("content");
+  h.clock.advance(300);
+  assert.equal(h.changes, base + 1, "the same profile again changes nothing");
+  profile("tired");
+  assert.equal(h.changes, base + 2);
+  profile("grumpy");
+  profile("neutral");
+  assert.equal(h.changes, base + 2, "a burst waits");
+  h.clock.advance(250);
+  assert.equal(h.changes, base + 3, "and is told once");
+  assert.equal(h.service.snapshot().friends[0].mood, "neutral");
+});
+
+test("an offline friend shows no mood and no visits; addresses leave virtual networks out", async (t) => {
+  const h = setup(t);
+  h.interfaces = {
+    docker0: [{ family: "IPv4", internal: false, address: "172.17.0.1" }],
+    "br-1a2b": [{ family: "IPv4", internal: false, address: "172.18.0.1" }],
+    veth9: [{ family: "IPv4", internal: false, address: "10.200.0.1" }],
+    virbr0: [{ family: "IPv4", internal: false, address: "192.168.122.1" }],
+    lo: [{ family: "IPv4", internal: true, address: "127.0.0.1" }],
+    zt0: [{ family: "IPv4", internal: false, address: "10.147.0.3" }],
+    tailscale0: [{ family: "IPv4", internal: false, address: "100.101.1.2" }],
+    weird: [{ family: "IPv4", internal: false, address: "172.17.5.5" }],
+    wlp2s0: [{ family: "IPv4", internal: false, address: "192.168.1.9" }],
+    eth0: [{ family: "IPv4", internal: false, address: "192.168.0.5" }],
+  };
+  await h.service.sync();
+  assert.deepEqual(h.service.snapshot().addresses, ["192.168.1.9", "192.168.0.5", "100.101.1.2", "10.147.0.3"]);
+
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  h.link.emit("message", { id: bia.id, message: { t: "profile", name: "Bia", personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true } });
+  h.link.down(bia.id);
+  assert.deepEqual(h.service.snapshot().friends, [
+    { id: bia.id, name: "Bia", online: false, personality: "calm", mood: null, look: { head: "party-hat" }, visits: false },
+  ]);
 });
 
 test("a file that must not be touched keeps the network off", async (t) => {

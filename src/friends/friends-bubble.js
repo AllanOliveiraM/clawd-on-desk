@@ -88,7 +88,8 @@ function present(updateBubble, payload, onSettle) {
 }
 
 // Waits for a free bubble (never pushes an update prompt away), at most as
-// long as the invitation lives. Only a click on Accept says yes.
+// long as the invitation lives. Only a click on Accept or Not now answers:
+// anything else leaves the invitation open for the Settings tab.
 function showInviteBubble(invite, {
   updateBubble, t, lang, onAnswer = () => {}, timers = { setTimeout, clearTimeout }, now = Date.now,
 } = {}) {
@@ -99,17 +100,30 @@ function showInviteBubble(invite, {
   let shown = null;
   let done = false;
 
+  function tryLater() {
+    if (now() - startedAt + RETRY_MS <= INVITE_WAIT_MS) retry = timers.setTimeout(attempt, RETRY_MS);
+    else done = true; // the invitation expires on the other side
+  }
+
   function attempt() {
     retry = null;
     if (done) return;
     if (isBusy(updateBubble)) {
-      if (now() - startedAt + RETRY_MS <= INVITE_WAIT_MS) retry = timers.setTimeout(attempt, RETRY_MS);
-      else done = true; // the invitation expires on the other side
+      tryLater();
       return;
     }
     shown = present(updateBubble, payload, (answer) => {
-      done = true;
-      onAnswer(!!answer && answer.source === "user" && answer.action === "accept");
+      shown = null;
+      if (done) return;
+      const action = answer && answer.source === "user" ? answer.action : null;
+      if (action === "accept" || action === "decline") {
+        done = true;
+        onAnswer(action === "accept");
+      } else if (answer && answer.source === "closed") {
+        tryLater(); // another prompt took the bubble: ours comes back after it
+      } else {
+        done = true; // auto-closed or bubbles off: the tab still can answer
+      }
     });
   }
 

@@ -35,6 +35,7 @@ const {
   COMPANION_FILE_NAME_MAX,
 } = require("./companion-override-slots");
 const { normalizeShortcuts, getDefaultShortcuts } = require("./shortcut-actions");
+const { cleanNameText } = require("./friends-name");
 const {
   DEFAULT_TIMEOUT_MS: PERMISSION_REVIEW_DEFAULT_TIMEOUT_MS,
   MIN_TIMEOUT_MS: PERMISSION_REVIEW_MIN_TIMEOUT_MS,
@@ -425,9 +426,10 @@ const SCHEMA = {
   companionMemory: { type: "boolean", default: true },
   // Clawd Amigos: Clawds on the same network become friends. Off by default;
   // effective only with companionEnabled. The name is what other Clawds see
-  // ("" means "Clawd"), at most 24 characters (code points, an emoji is one).
+  // ("" means "Clawd"), stored already cleaned: at most 24 code points, no
+  // control or invisible marks (src/friends-name.js, shared with the network).
   lanFriendsEnabled: { type: "boolean", default: false },
-  lanFriendsName: { type: "string", default: "", validate: (v) => Array.from(v).length <= 24 },
+  lanFriendsName: { type: "string", default: "", validate: (v) => cleanNameText(v) === v },
   lanFriendsVisits: { type: "boolean", default: true },
   // #562: Windows-only. When ON, the pet floats ON TOP of a foreground
   // fullscreen app (e.g. a borderless game) and stays draggable, instead of

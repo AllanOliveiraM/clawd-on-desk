@@ -13,15 +13,23 @@ const { showInviteBubble, showWaveBubble } = require("./friends-bubble");
 const PROFILE_QUIET_MS = 2000;
 const CHECK_MS = 15_000;
 const UNSEEN_MS = 10_000;
+const GREET_GAP_MS = 10_000; // a received wave greets at most this often per friend
+const WAVE_SEND_GAP_MS = 3000; // we wave at a friend at most this often
 const WAVE_BUBBLE_GAP_MS = 30_000;
 const PARTY_GAP_MS = 60_000;
+const SCENE_MAX_MS = 30_000; // a scene whose end never came is over by then
 const RESULT_MS = 10_000;
+const NOTIFY_MS = 250; // at most one change told per 250 ms
 const DISPOSE_MS = 400; // the quit drain gives us 500 ms
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
-const OPS = new Set(["invite", "invite-address", "cancel-invite", "wave", "remove", "block"]);
+const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "wave", "remove", "block"]);
+// Interfaces nobody else can reach us on.
+const VIRTUAL_IF_RE = /^(docker|br-|veth|virbr|lo)/i;
+const LAN_IF_RE = /^(en|eth|wl|wi-?fi|ethernet)/i;
+const TAILSCALE_IF_RE = /^tailscale/i;
 
 const OK = Object.freeze({ status: "ok" });
 const fail = (message) => ({ status: "error", message });
@@ -52,6 +60,30 @@ function parseAddress(value) {
   if (!/^\d{1,5}$/.test(portText)) return null;
   const port = Number(portText);
   return port >= MIN_PORT && port <= MAX_PORT ? { host, port } : null;
+}
+
+// 100.64.0.0/10: the range Tailscale hands out.
+function isTailscaleAddress(address) {
+  const [a, b] = address.split(".").map(Number);
+  return a === 100 && b >= 64 && b <= 127;
+}
+
+// This machine's IPv4 addresses another person could type: Wi-Fi and
+// Ethernet first, then Tailscale, then the rest; Docker and other virtual
+// bridges left out.
+function listAddresses(interfaces) {
+  const found = [];
+  for (const [name, list] of Object.entries(interfaces || {})) {
+    if (VIRTUAL_IF_RE.test(name)) continue;
+    for (const item of list || []) {
+      if (!item || item.internal || !(item.family === "IPv4" || item.family === 4) || !item.address) continue;
+      if (item.address.startsWith("172.17.")) continue; // Docker's default bridge
+      if (found.some((f) => f.address === item.address)) continue;
+      const rank = LAN_IF_RE.test(name) ? 0 : TAILSCALE_IF_RE.test(name) || isTailscaleAddress(item.address) ? 1 : 2;
+      found.push({ address: item.address, rank, order: found.length });
+    }
+  }
+  return found.sort((a, b) => a.rank - b.rank || a.order - b.order).map((f) => f.address);
 }
 
 // Real time on purpose: an injected clock that nobody advances must never
@@ -106,28 +138,26 @@ function createFriendsService({
   let checkTimer = null;
   let profileTimer = null;
   let resultTimer = null;
+  let notifyTimer = null;
+  let lastNotifyAt = -Infinity;
+  let lastSnapshotKey = null;
   let invite = null; // our own invitation, once its code is known: { name, code }
   let inviteResult = null; // how the last one ended, for 10 s: { status, name? }
   let portTry = null; // an address without a port: { host, index } into PORTS
-  let incoming = null; // the invitation in the bubble: { inviteId, handle }
+  let incoming = null; // an invitation to us, until answered or closed: { inviteId, name, code, handle }
   let waveBubble = null;
+  let scene = null; // the friend scene we started, until its onEnd: { at }
   const profiles = new Map(); // friend id -> { personality, mood, look, visits }
   const asked = new Map(); // friend id -> the "host port" last handed to dial()
-  const unseenSince = new Map(); // friend id -> when it was last missing from the search
+  const unseenSince = new Map(); // friend id -> since when the search misses it
+  const seenAt = new Map(); // friend id -> the "host port" the search last gave
+  const lastGreet = new Map();
+  const lastWaveSent = new Map();
   const lastWaveBubble = new Map();
   const lastParty = new Map();
   const handlers = new Map(); // message type -> Set of handlers
 
   // ── small helpers ──
-
-  function changed() {
-    if (disposed) return;
-    try {
-      if (onChange) onChange();
-    } catch {
-      console.warn("Clawd friends: change handler failed");
-    }
-  }
 
   function later(fn, ms) {
     const handle = timers.setTimeout(fn, ms);
@@ -138,6 +168,37 @@ function createFriendsService({
   function cancel(handle) {
     if (handle) timers.clearTimeout(handle);
     return null;
+  }
+
+  // Tells main.js only when what the Settings page and the menu show really
+  // changed, and at most once per 250 ms (the menus are rebuilt each time).
+  function notify() {
+    notifyTimer = null;
+    if (disposed) return;
+    let key = null;
+    try {
+      key = JSON.stringify(snapshot());
+    } catch {}
+    if (key !== null && key === lastSnapshotKey) return;
+    lastSnapshotKey = key;
+    lastNotifyAt = now();
+    try {
+      if (onChange) onChange();
+    } catch {
+      console.warn("Clawd friends: change handler failed");
+    }
+  }
+
+  function changed() {
+    if (disposed || notifyTimer) return;
+    const wait = lastNotifyAt + NOTIFY_MS - now();
+    if (wait <= 0) notify();
+    else notifyTimer = later(notify, wait);
+  }
+
+  function changedNow() {
+    notifyTimer = cancel(notifyTimer);
+    notify();
   }
 
   function config() {
@@ -182,28 +243,33 @@ function createFriendsService({
     return peers().filter((p) => p.id !== selfId && !store.get(p.id) && !store.isBlocked(p.id));
   }
 
-  function externalAddresses() {
-    const out = [];
-    let all = {};
+  function addresses() {
     try {
-      all = networkInterfaces() || {};
-    } catch {}
-    for (const list of Object.values(all)) {
-      for (const item of list || []) {
-        if (item && !item.internal && (item.family === "IPv4" || item.family === 4)
-          && item.address && !out.includes(item.address)) out.push(item.address);
-      }
+      return listAddresses(networkInterfaces());
+    } catch {
+      return [];
     }
-    return out;
   }
 
+  // A friend's scene never takes over another one that is still playing.
   function play(parts) {
+    if (scene && now() - scene.at < SCENE_MAX_MS) return false;
+    const mine = { at: now() };
+    let ended = false;
+    let started = false;
     try {
-      return playSocial(parts) === true;
+      started = playSocial(parts, {
+        onEnd: () => {
+          ended = true;
+          if (scene === mine) scene = null;
+        },
+      }) === true;
     } catch {
       console.warn("Clawd friends: a scene failed to start");
       return false;
     }
+    if (started && !ended) scene = mine;
+    return started;
   }
 
   function profileMessage() {
@@ -229,6 +295,7 @@ function createFriendsService({
     profiles.delete(id);
     asked.delete(id);
     unseenSince.delete(id);
+    seenAt.delete(id);
   }
 
   // ── who dials ──
@@ -245,8 +312,8 @@ function createFriendsService({
     return parsed ? { address: parsed.host, port: parsed.port || PORTS[0] } : null;
   }
 
-  // The link keeps redialing on its own once asked; it is asked again only
-  // for a new address or after the friend went offline.
+  // The link keeps redialing on its own once asked. It is asked again after
+  // the friend went offline, came back into sight, or moved.
   function redial() {
     if (!up()) return;
     const t = now();
@@ -256,8 +323,15 @@ function createFriendsService({
     for (const friend of friends) {
       const { id } = friend;
       const peer = seen.get(id);
-      if (peer) unseenSince.delete(id);
-      else if (!unseenSince.has(id)) unseenSince.set(id, t);
+      if (peer) {
+        const where = `${peer.address} ${peer.port}`;
+        if (unseenSince.has(id) || (seenAt.has(id) && seenAt.get(id) !== where)) asked.delete(id);
+        unseenSince.delete(id);
+        seenAt.set(id, where);
+      } else {
+        seenAt.delete(id);
+        if (!unseenSince.has(id)) unseenSince.set(id, t);
+      }
       if (online.has(id)) continue;
       const where = target(friend, peer, t);
       if (!where) continue;
@@ -271,7 +345,7 @@ function createFriendsService({
       }
     }
     const ids = new Set(friends.map((f) => f.id));
-    for (const id of [...unseenSince.keys()]) if (!ids.has(id)) forget(id);
+    for (const id of [...unseenSince.keys(), ...seenAt.keys()]) if (!ids.has(id)) forget(id);
   }
 
   function scheduleCheck() {
@@ -301,10 +375,13 @@ function createFriendsService({
   }
 
   function onWave(id) {
-    if (!play([{ key: "greet" }])) return;
     const t = now();
-    const last = lastWaveBubble.get(id);
-    if (last !== undefined && t - last < WAVE_BUBBLE_GAP_MS) return;
+    const greeted = lastGreet.get(id);
+    if (greeted !== undefined && t - greeted < GREET_GAP_MS) return;
+    if (!play([{ key: "greet" }])) return;
+    lastGreet.set(id, t);
+    const shown = lastWaveBubble.get(id);
+    if (shown !== undefined && t - shown < WAVE_BUBBLE_GAP_MS) return;
     const friend = store.get(id);
     if (!friend || !bubble || !bubble.updateBubble) return;
     const handle = showWaveBubble(friend.name, { updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers });
@@ -349,25 +426,33 @@ function createFriendsService({
     if (handle) handle.close();
   }
 
+  // Answered only by a click, in the bubble or in the Settings tab; until
+  // then it waits for the link to close it (90 s), whatever the bubble did.
+  function answerIncoming(inviteId, accept) {
+    if (!incoming || incoming.inviteId !== inviteId) return false;
+    closeIncoming();
+    const answered = up() && link.answerInvite(inviteId, accept === true);
+    changed();
+    return answered;
+  }
+
   function onInvite({ inviteId, name, code }) {
     closeIncoming();
-    const entry = { inviteId, handle: null };
-    entry.handle = bubble && bubble.updateBubble ? showInviteBubble({ name, code }, {
-      updateBubble: bubble.updateBubble,
-      t: bubble.t,
-      lang: lang(),
-      timers,
-      now,
-      onAnswer: (accept) => {
-        if (incoming === entry) incoming = null;
-        if (up()) link.answerInvite(inviteId, accept);
-      },
-    }) : null;
-    if (!entry.handle) {
-      link.answerInvite(inviteId, false); // nowhere to ask
-      return;
-    }
+    const entry = { inviteId, name, code, handle: null };
     incoming = entry;
+    if (bubble && bubble.updateBubble) {
+      entry.handle = showInviteBubble({ name, code }, {
+        updateBubble: bubble.updateBubble,
+        t: bubble.t,
+        lang: lang(),
+        timers,
+        now,
+        onAnswer: (accept) => {
+          if (incoming === entry) answerIncoming(inviteId, accept);
+        },
+      });
+    }
+    changed();
   }
 
   function onInviteResult({ status, friend }) {
@@ -415,7 +500,10 @@ function createFriendsService({
         onInvite(payload);
         return;
       case "invite-closed":
-        if (incoming && incoming.inviteId === payload.inviteId) closeIncoming();
+        if (incoming && incoming.inviteId === payload.inviteId) {
+          closeIncoming();
+          changed();
+        }
         return;
       case "invite-code":
         portTry = null; // this port answered
@@ -455,15 +543,20 @@ function createFriendsService({
   function clearSession() {
     checkTimer = cancel(checkTimer);
     profileTimer = cancel(profileTimer);
+    notifyTimer = cancel(notifyTimer);
     setResult(null);
     closeIncoming();
     if (waveBubble) waveBubble.close();
     waveBubble = null;
     invite = null;
     portTry = null;
+    scene = null;
     profiles.clear();
     asked.clear();
     unseenSince.clear();
+    seenAt.clear();
+    lastGreet.clear();
+    lastWaveSent.clear();
     lastWaveBubble.clear();
     lastParty.clear();
   }
@@ -522,7 +615,7 @@ function createFriendsService({
         waits.push(Promise.resolve(part.stop()).catch(() => {}));
       } catch {}
     }
-    if (wasOn) changed();
+    if (wasOn) changedNow();
     return Promise.all(waits).then(() => undefined);
   }
 
@@ -555,28 +648,41 @@ function createFriendsService({
     const online = onlineIds();
     const byName = (a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1);
     const friends = store ? store.list().map((f) => {
+      const isOnline = online.has(f.id);
       const profile = on ? profiles.get(f.id) : null;
       return {
         id: f.id,
         name: f.name,
-        online: online.has(f.id),
+        online: isOnline,
         personality: profile ? profile.personality : null,
-        mood: profile ? profile.mood : null,
+        // How a friend feels and whether it can visit hold only while it is here.
+        mood: profile && isOnline ? profile.mood : null,
         look: profile ? { ...profile.look } : {},
-        visits: profile ? profile.visits : false,
+        visits: profile && isOnline ? profile.visits : false,
       };
     }) : [];
     friends.sort((a, b) => (b.online - a.online) || byName(a, b));
     return {
       enabled: on,
       port: on ? port : null,
-      addresses: on ? externalAddresses() : [],
+      addresses: on ? addresses() : [],
       nearby: on ? nearby().map((p) => ({ id: p.id, name: p.name })).sort(byName) : [],
       friends,
       invite: invite ? { ...invite } : null,
       inviteResult: inviteResult ? { ...inviteResult } : null,
+      incoming: incoming ? { inviteId: incoming.inviteId, name: incoming.name, code: incoming.code } : null,
       error,
     };
+  }
+
+  function wave(id) {
+    if (!isId(id)) return fail("offline");
+    const t = now();
+    const last = lastWaveSent.get(id);
+    if (last !== undefined && t - last < WAVE_SEND_GAP_MS) return fail("too-soon");
+    if (!link.send(id, { t: "wave" })) return fail("offline");
+    lastWaveSent.set(id, t);
+    return OK;
   }
 
   async function action(payload) {
@@ -599,8 +705,10 @@ function createFriendsService({
         link.cancelInvite();
         changed();
         return OK;
+      case "answer-invite":
+        return answerIncoming(payload.inviteId, payload.accept === true) ? OK : fail("gone");
       case "wave":
-        return isId(id) && link.send(id, { t: "wave" }) ? OK : fail("offline");
+        return wave(id);
       case "remove": {
         if (!isId(id)) return fail("unknown");
         const removed = link.removeFriend(id);
@@ -663,4 +771,4 @@ function createFriendsService({
   return { sync, snapshot, action, noteProfileChanged, noteParty, on, send, dispose };
 }
 
-module.exports = { createFriendsService, parseAddress };
+module.exports = { createFriendsService, parseAddress, listAddresses };
