@@ -13369,6 +13369,14 @@ describe("settings renderer browser environment", () => {
         assert.strictEqual(el.querySelector(".companion-mood-summary").textContent,
           en.companionMoodSummary.replace("{mood}", en.companionMoodLabelContent).replace("{personality}", "Playful"));
         assert.strictEqual(el.querySelector(".companion-mood-last").textContent, en.companionMoodLastNever);
+        const memories = () => card().querySelector(".companion-mood-memories").textContent;
+        assert.strictEqual(memories(), "", "no memories, no line");
+        harness.core.tabs.pet.applyCompanionMood({ ...SNAPSHOT, memories: { days: 43, tasks: 12, pets: 0, throws: 1, gifts: 0 } });
+        assert.strictEqual(memories(), "Days together: 43 · Tasks done: 12 · Flights: 1");
+        harness.core.tabs.pet.applyCompanionMood({ ...SNAPSHOT, memories: { days: 0 } });
+        assert.strictEqual(memories(), "Days together: 0");
+        harness.core.tabs.pet.applyCompanionMood({ ...SNAPSHOT });
+        assert.strictEqual(memories(), "");
         assert.strictEqual(harness.core.state.mountedControls.companion.moodCard.element, el);
       });
 

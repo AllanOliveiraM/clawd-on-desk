@@ -529,6 +529,7 @@ test("companion mood snapshot is normalized and limited to the trusted Settings 
       label: "content",
       personality: "shy",
       lastInteractionAt: 1700000000000,
+      memories: null,
     },
   });
 
@@ -544,7 +545,7 @@ test("companion mood snapshot is normalized and limited to the trusted Settings 
   });
   assert.deepStrictEqual(await older.ipcMain.invoke("settings:get-companion-mood"), {
     status: "ok",
-    snapshot: { mood: { energy: 10, contentment: 50, familiarity: 0 }, label: "tired", personality: null, lastInteractionAt: null },
+    snapshot: { mood: { energy: 10, contentment: 50, familiarity: 0 }, label: "tired", personality: null, lastInteractionAt: null, memories: null },
   });
 
   const missing = createHarness();

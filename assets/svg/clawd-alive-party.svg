@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500" shape-rendering="crispEdges">
+  <defs>
+    <style>
+      /* 4-Second Loop — Party: a milestone with you. Confetti bursts, he hops
+         twice with both arms up under a paper hat, leans over, blows the
+         candle out (it lights again for the next loop) and sways, pleased. */
+      .body-air { animation: pa-body-air 4s infinite; }
+      .legs-air { animation: pa-legs-air 4s infinite; }
+      .body-lean {
+        transform-origin: 7.5px 13px;
+        animation: pa-lean 4s infinite ease-in-out;
+      }
+      .shadow-anim {
+        transform-origin: 7.5px 15.5px;
+        animation: pa-shadow 4s infinite ease-in-out;
+      }
+      .arm-l { transform-origin: 2px 10px; animation: pa-arm-l 4s infinite ease-in-out; }
+      .arm-r { transform-origin: 13px 10px; animation: pa-arm-r 4s infinite ease-in-out; }
+      .hat { transform-origin: 7.5px 6px; animation: pa-hat 4s infinite ease-in-out; }
+      .eyes-open { animation: pa-eyes-open 4s infinite step-end; }
+      .eyes-happy { opacity: 0; animation: pa-eyes-happy 4s infinite step-end; }
+      .mouth-blow { opacity: 0; animation: pa-blow 4s infinite step-end; }
+      .puff { opacity: 0; animation: pa-puff 4s infinite linear; }
+      .flame { transform-origin: 20.5px 8px; animation: pa-flame 4s infinite step-end; }
+      .flame-flicker { transform-origin: 20.5px 8px; animation: pa-flicker 4s infinite step-end; }
+      .smoke { opacity: 0; animation: pa-smoke 4s infinite linear; }
+      .c { opacity: 0; animation: pa-confetti 4s infinite linear; }
+      .c rect { animation: pa-flip 4s infinite step-end; }
+
+      @keyframes pa-body-air {
+        0%, 5% { transform: translateY(0); animation-timing-function: cubic-bezier(0.2, 0.75, 0.4, 1); }
+        10% { transform: translateY(-4px); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+        15%, 18% { transform: translateY(0); animation-timing-function: cubic-bezier(0.2, 0.75, 0.4, 1); }
+        23% { transform: translateY(-3px); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+        28%, 100% { transform: translateY(0); }
+      }
+      @keyframes pa-legs-air {
+        0%, 6% { transform: translateY(0); animation-timing-function: cubic-bezier(0.2, 0.75, 0.4, 1); }
+        11% { transform: translateY(-3px); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+        15%, 19% { transform: translateY(0); animation-timing-function: cubic-bezier(0.2, 0.75, 0.4, 1); }
+        24% { transform: translateY(-2px); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+        28%, 100% { transform: translateY(0); }
+      }
+      /* Squash on the hops, lean in to the cake, draw breath, blow, sway */
+      @keyframes pa-lean {
+        0% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+        4% { transform: translate(0, 0) rotate(0deg) scale(1.1, 0.86); }
+        8% { transform: translate(0, 0) rotate(0deg) scale(0.93, 1.1); }
+        15% { transform: translate(0, 0) rotate(0deg) scale(1.12, 0.85); }
+        19% { transform: translate(0, 0) rotate(0deg) scale(0.94, 1.08); }
+        28% { transform: translate(0, 0) rotate(0deg) scale(1.1, 0.87); }
+        32%, 36% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+        43% { transform: translate(-0.5px, 0) rotate(-5deg) scale(1.05, 1.03); }
+        47%, 56% { transform: translate(1.5px, 0) rotate(9deg) scale(1, 0.98); }
+        62% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+        69% { transform: translate(-0.5px, 0) rotate(-4deg) scale(1, 1); }
+        77% { transform: translate(0.5px, 0) rotate(4deg) scale(1, 1); }
+        85% { transform: translate(-0.5px, 0) rotate(-4deg) scale(1, 1); }
+        93%, 100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+      }
+      @keyframes pa-shadow {
+        0%, 5%, 15%, 18%, 28%, 100% { transform: scaleX(1); opacity: 0.5; }
+        10% { transform: scaleX(0.68); opacity: 0.28; }
+        23% { transform: scaleX(0.76); opacity: 0.34; }
+      }
+      @keyframes pa-arm-l {
+        0%, 3% { transform: translate(0, 0) rotate(0deg); }
+        8%, 25% { transform: translate(-1px, -2.5px) rotate(85deg); }
+        32%, 60% { transform: translate(0, 0) rotate(0deg); }
+        69% { transform: translate(-0.5px, -1.5px) rotate(55deg); }
+        77% { transform: translate(0, 0) rotate(10deg); }
+        85% { transform: translate(-0.5px, -1.5px) rotate(55deg); }
+        93%, 100% { transform: translate(0, 0) rotate(0deg); }
+      }
+      @keyframes pa-arm-r {
+        0%, 3% { transform: translate(0, 0) rotate(0deg); }
+        8%, 25% { transform: translate(1px, -2.5px) rotate(-85deg); }
+        32%, 60% { transform: translate(0, 0) rotate(0deg); }
+        69% { transform: translate(0, 0) rotate(-10deg); }
+        77% { transform: translate(0.5px, -1.5px) rotate(-55deg); }
+        85% { transform: translate(0, 0) rotate(-10deg); }
+        93%, 100% { transform: translate(0, 0) rotate(0deg); }
+      }
+      /* The paper hat lags behind every hop */
+      @keyframes pa-hat {
+        0%, 5%, 17%, 30%, 100% { transform: translateY(0) rotate(0deg); }
+        12% { transform: translateY(-1px) rotate(4deg); }
+        25% { transform: translateY(-1px) rotate(-4deg); }
+      }
+      @keyframes pa-eyes-open {
+        0% { opacity: 1; }
+        5% { opacity: 0; }
+        31% { opacity: 1; }
+        62% { opacity: 0; }
+        95% { opacity: 1; }
+      }
+      @keyframes pa-eyes-happy {
+        0% { opacity: 0; }
+        5% { opacity: 1; }
+        31% { opacity: 0; }
+        62% { opacity: 1; }
+        95% { opacity: 0; }
+      }
+      @keyframes pa-blow {
+        0% { opacity: 0; }
+        46% { opacity: 1; }
+        57% { opacity: 0; }
+      }
+      @keyframes pa-puff {
+        0%, 46% { opacity: 0; transform: translateX(0); }
+        48% { opacity: 0.9; transform: translateX(0); }
+        55% { opacity: 0.6; transform: translateX(2.5px); }
+        57%, 100% { opacity: 0; transform: translateX(3px); }
+      }
+      @keyframes pa-flame {
+        0% { opacity: 1; }
+        51% { opacity: 0; }
+        94% { opacity: 1; }
+      }
+      @keyframes pa-flicker {
+        0%, 6.25%, 12.5%, 18.75%, 25%, 31.25%, 37.5%, 43.75%, 50%, 56.25%, 62.5%, 68.75%, 75%, 81.25%, 87.5%, 93.75% { transform: scale(1, 1); }
+        3.125%, 9.375%, 15.625%, 21.875%, 28.125%, 34.375%, 40.625%, 46.875%, 53.125%, 59.375%, 65.625%, 71.875%, 78.125%, 84.375%, 90.625%, 96.875% { transform: scale(1, 0.75); }
+      }
+      @keyframes pa-smoke {
+        0%, 51% { opacity: 0; transform: translateY(0); }
+        53% { opacity: 0.6; transform: translateY(-0.5px); }
+        68% { opacity: 0; transform: translateY(-4px); }
+        100% { opacity: 0; transform: translateY(-4px); }
+      }
+      /* Each piece: thrown up from the middle, then drifts down */
+      @keyframes pa-confetti {
+        0%, 4% { opacity: 0; transform: translate(0, 0); animation-timing-function: cubic-bezier(0.1, 0.7, 0.4, 1); }
+        5% { opacity: 1; }
+        18% { opacity: 1; transform: translate(var(--x), var(--y)); animation-timing-function: linear; }
+        44% { transform: translate(calc(var(--x) + var(--d)), calc(var(--y) * 0.45)); }
+        66% { opacity: 1; transform: translate(calc(var(--x) - var(--d)), 4px); }
+        76%, 100% { opacity: 0; transform: translate(var(--x), 7px); }
+      }
+      @keyframes pa-flip {
+        0%, 10%, 20%, 30%, 40%, 50%, 60%, 70%, 80%, 90% { transform: scaleY(1); }
+        5%, 15%, 25%, 35%, 45%, 55%, 65%, 75%, 85%, 95% { transform: scaleY(0.5); }
+      }
+    </style>
+  </defs>
+
+  <!-- Confetti behind him -->
+  <g transform="translate(7 6)">
+    <g class="c" style="--x: -14px; --y: -11px; --d: 1.5px"><rect width="1" height="1" fill="#F2C14E"/></g>
+    <g class="c" style="--x: -10px; --y: -17px; --d: -1.5px"><rect width="1" height="1" fill="#5BA4CF"/></g>
+    <g class="c" style="--x: -4px; --y: -20px; --d: 1.5px"><rect width="1" height="1" fill="#7BC47F"/></g>
+    <g class="c" style="--x: 3px; --y: -21px; --d: -1.5px"><rect width="1" height="1" fill="#E86A92"/></g>
+    <g class="c" style="--x: 10px; --y: -18px; --d: 1.5px"><rect width="1" height="1" fill="#F2C14E"/></g>
+    <g class="c" style="--x: 15px; --y: -12px; --d: -1.5px"><rect width="1" height="1" fill="#9B7EDE"/></g>
+  </g>
+
+  <!-- Ground Shadow -->
+  <rect id="ground-shadow" class="shadow-anim" x="3" y="15" width="9" height="1" fill="#000000" opacity="0.5"/>
+
+  <!-- Cake with one candle -->
+  <g id="cake">
+    <rect x="16" y="15" width="9" height="1" fill="#000000" opacity="0.35"/>
+    <rect x="17" y="12" width="7" height="3" fill="#B5764A"/>
+    <rect x="17" y="13" width="7" height="1" fill="#F7E3C8"/>
+    <rect x="17" y="11" width="7" height="1" fill="#F4A6B8"/>
+    <rect x="18" y="12" width="1" height="1" fill="#F4A6B8"/>
+    <rect x="21" y="12" width="1" height="1" fill="#F4A6B8"/>
+    <rect x="20" y="8" width="1" height="3" fill="#5BA4CF"/>
+    <g class="flame"><g class="flame-flicker">
+      <rect x="20" y="6" width="1" height="2" fill="#F2C14E"/>
+      <rect x="20" y="7" width="1" height="1" fill="#F08A3C"/>
+    </g></g>
+    <rect class="smoke" x="20" y="7" width="1" height="1" fill="#B8B8B8"/>
+  </g>
+
+  <!-- Legs -->
+  <g class="legs-air">
+    <g id="legs" fill="#DE886D">
+      <rect x="3" y="12" width="1" height="3"/>
+      <rect x="5" y="12" width="1" height="3"/>
+      <rect x="9" y="12" width="1" height="3"/>
+      <rect x="11" y="12" width="1" height="3"/>
+    </g>
+  </g>
+
+  <!-- Upper Body -->
+  <g class="body-air">
+    <g class="body-lean">
+      <rect id="torso" x="2" y="6" width="11" height="7" fill="#DE886D"/>
+      <g class="arm-l"><rect x="0" y="9" width="2" height="2" fill="#DE886D"/></g>
+      <g class="arm-r"><rect x="13" y="9" width="2" height="2" fill="#DE886D"/></g>
+
+      <g class="eyes-open" fill="#000000">
+        <rect x="4" y="8" width="1" height="2"/>
+        <rect x="10" y="8" width="1" height="2"/>
+      </g>
+      <g class="eyes-happy" fill="#000000">
+        <rect x="3" y="9" width="1" height="1"/>
+        <rect x="4" y="8" width="1" height="1"/>
+        <rect x="5" y="9" width="1" height="1"/>
+        <rect x="9" y="9" width="1" height="1"/>
+        <rect x="10" y="8" width="1" height="1"/>
+        <rect x="11" y="9" width="1" height="1"/>
+      </g>
+      <rect class="mouth-blow" x="12" y="10" width="1" height="1" fill="#8A4B38"/>
+
+      <!-- Paper hat -->
+      <g class="hat">
+        <rect x="5" y="5" width="5" height="1" fill="#5BA4CF"/>
+        <rect x="5" y="4" width="5" height="1" fill="#F2C14E"/>
+        <rect x="6" y="3" width="3" height="1" fill="#5BA4CF"/>
+        <rect x="6" y="2" width="3" height="1" fill="#F2C14E"/>
+        <rect x="7" y="1" width="1" height="1" fill="#5BA4CF"/>
+        <rect x="6" y="-1" width="3" height="2" fill="#E86A92"/>
+        <rect x="7" y="-2" width="1" height="1" fill="#E86A92"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Breath -->
+  <g class="puff" fill="#FFFFFF">
+    <rect x="15" y="8" width="1" height="1"/>
+    <rect x="17" y="7" width="1" height="1"/>
+  </g>
+
+  <!-- Confetti in front of him -->
+  <g transform="translate(7 6)">
+    <g class="c" style="--x: -17px; --y: -6px; --d: -1px"><rect width="1" height="1" fill="#E86A92"/></g>
+    <g class="c" style="--x: -7px; --y: -14px; --d: 2px"><rect width="1" height="1" fill="#F2C14E"/></g>
+    <g class="c" style="--x: 0px; --y: -16px; --d: -2px"><rect width="1" height="1" fill="#9B7EDE"/></g>
+    <g class="c" style="--x: 7px; --y: -14px; --d: 2px"><rect width="1" height="1" fill="#7BC47F"/></g>
+    <g class="c" style="--x: 18px; --y: -7px; --d: 1px"><rect width="1" height="1" fill="#5BA4CF"/></g>
+  </g>
+</svg>

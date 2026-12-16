@@ -17,8 +17,19 @@ function bar(value) {
   return Math.max(0, Math.min(100, Math.round(n)));
 }
 
+const MEMORY_KEYS = ["days", "tasks", "pets", "throws", "gifts"];
+
+function normalizeMemories(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return Object.fromEntries(MEMORY_KEYS.map((key) => {
+    const n = Number(raw[key]);
+    return [key, Number.isFinite(n) && n > 0 ? Math.floor(n) : 0];
+  }));
+}
+
 // Shape the renderer may rely on: { mood: {energy, contentment, familiarity}
-// (integers 0-100), label, personality|null, lastInteractionAt|null }.
+// (integers 0-100), label, personality|null, lastInteractionAt|null,
+// memories: {days, tasks, pets, throws, gifts}|null }.
 function normalizeMoodSnapshot(raw) {
   if (!raw || typeof raw !== "object" || !raw.mood || typeof raw.mood !== "object") return null;
   const at = Number(raw.lastInteractionAt);
@@ -31,6 +42,7 @@ function normalizeMoodSnapshot(raw) {
     label: MOOD_LABELS.has(raw.label) ? raw.label : "neutral",
     personality: PERSONALITIES.has(raw.personality) ? raw.personality : null,
     lastInteractionAt: raw.lastInteractionAt != null && Number.isFinite(at) && at > 0 ? at : null,
+    memories: normalizeMemories(raw.memories),
   };
 }
 

@@ -34,7 +34,7 @@ const SIT_EDGE_MAX_MS = 15000;
 
 // Reactive scenes answer the user (interactions switch); the rest are the
 // pet's own initiative (autonomy switch).
-const REACTIVE_SCENES = new Set(["catch", "pounce"]);
+const REACTIVE_SCENES = new Set(["catch", "pounce", "land"]);
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -151,7 +151,16 @@ function sceneSpec(id, opts, hasKey, random) {
       return { parts: [{ key: opts.variant === "reachCloseLeft" && hasKey("reachCloseLeft") ? "reachCloseLeft" : "reachClose" }] };
     case "welcome":
     case "stretchBack":
+    case "party":
       return { parts: [{ key: id }] };
+    case "land":
+      // After a throw: the stars (only a hard one), then how he liked it.
+      return {
+        parts: [
+          ...(opts.dizzy ? [{ key: "landDizzy", optional: true }] : []),
+          ...(typeof opts.after === "string" ? [{ key: opts.after, optional: true }] : []),
+        ],
+      };
     default:
       return null;
   }
@@ -180,7 +189,7 @@ function buildScene(id, opts, resolve, random) {
     return out;
   };
   const parts = toParts(spec.parts);
-  if (!parts) return null;
+  if (!parts || parts.length === 0) return null;
   const on = {};
   for (const [event, list] of Object.entries(spec.on || {})) {
     const resolved = toParts(list);

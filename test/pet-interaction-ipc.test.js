@@ -1611,7 +1611,7 @@ function gravityCompanionHarness(overrides = {}) {
   });
   return {
     ...h,
-    end: (landed) => { falling = false; finishGravityFall(landed, null); },
+    end: (landed, landing = null) => { falling = false; finishGravityFall(landed, landing); },
     spots: () => h.companion.filter((c) => c[0] === "dragEnd").map((c) => c[1]),
   };
 }
@@ -1629,6 +1629,23 @@ test("with gravity on, the rest spot is where the pet lands, not where it was le
   // is not a place the user chose.
   h.end(true);
   assert.equal(h.spots().length, 1);
+});
+
+test("every landing is reported once, with how hard it was and whether he was thrown", () => {
+  const landings = [];
+  const h = gravityCompanionHarness({ noteCompanionLanding: (landing) => landings.push(landing) });
+  h.ipcMain.send("drag-lock", true, "mouse", 1);
+  h.ipcMain.send("drag-end", true);
+  h.end(true);
+  assert.deepStrictEqual(landings, [], "a landing without details is nothing to react to");
+  h.ipcMain.send("drag-lock", true, "mouse", 2);
+  h.ipcMain.send("drag-end", true);
+  h.end(true, { intensity: 0.7, thrown: true });
+  assert.deepStrictEqual(landings, [{ intensity: 0.7, thrown: true }]);
+  const off = gravityCompanionHarness({ isCompanionEnabled: () => false, noteCompanionLanding: (landing) => landings.push(landing) });
+  off.ipcMain.send("drag-end", true);
+  off.end(true, { intensity: 0.7, thrown: true });
+  assert.equal(landings.length, 1);
 });
 
 test("a fall caught by a new drag records no rest spot for the first drop", () => {

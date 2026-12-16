@@ -22,6 +22,7 @@ describe("normalizeMoodSnapshot", () => {
       label: "content",
       personality: "playful",
       lastInteractionAt: 1234,
+      memories: null,
     });
   });
 
@@ -36,9 +37,22 @@ describe("normalizeMoodSnapshot", () => {
       label: "neutral",
       personality: null,
       lastInteractionAt: null,
+      memories: null,
     });
     assert.equal(normalizeMoodSnapshot(null), null);
     assert.equal(normalizeMoodSnapshot({ label: "content" }), null);
+  });
+});
+
+describe("memories in the mood snapshot", () => {
+  it("passes plain counts on and nothing else", () => {
+    const base = { mood: { energy: 1, contentment: 1, familiarity: 1 }, label: "neutral" };
+    assert.deepEqual(normalizeMoodSnapshot({
+      ...base, memories: { days: 43.9, tasks: "12", pets: -1, throws: NaN, last: { kind: "days" }, metAt: 5 },
+    }).memories, { days: 43, tasks: 12, pets: 0, throws: 0, gifts: 0 });
+    for (const memories of [null, undefined, 5, "x"]) {
+      assert.equal(normalizeMoodSnapshot({ ...base, memories }).memories, null);
+    }
   });
 });
 
@@ -48,12 +62,12 @@ describe("readMoodSnapshot", () => {
       getMoodSnapshot: () => ({ mood: { energy: 10, contentment: 20, familiarity: 30 }, label: "tired", personality: "calm", lastInteractionAt: 5 }),
       getMood: () => { throw new Error("must not be used"); },
     });
-    assert.deepEqual(snapshot, { mood: { energy: 10, contentment: 20, familiarity: 30 }, label: "tired", personality: "calm", lastInteractionAt: 5 });
+    assert.deepEqual(snapshot, { mood: { energy: 10, contentment: 20, familiarity: 30 }, label: "tired", personality: "calm", lastInteractionAt: 5, memories: null });
   });
 
   it("derives a snapshot from getMood() on an older runtime", () => {
     const snapshot = readMoodSnapshot({ getMood: () => ({ energy: 80, contentment: 90, familiarity: 4 }) });
-    assert.deepEqual(snapshot, { mood: { energy: 80, contentment: 90, familiarity: 4 }, label: "content", personality: null, lastInteractionAt: null });
+    assert.deepEqual(snapshot, { mood: { energy: 80, contentment: 90, familiarity: 4 }, label: "content", personality: null, lastInteractionAt: null, memories: null });
   });
 
   it("returns null without a usable runtime", () => {

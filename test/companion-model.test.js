@@ -23,7 +23,7 @@ function deepFreeze(obj) {
 test("exports expected constants", () => {
   assert.deepEqual(PERSONALITY_IDS, ["balanced", "playful", "curious", "calm", "shy"]);
   assert.ok(Object.isFrozen(PERSONALITY_TRAITS));
-  assert.equal(EVENT_KINDS.length, 8);
+  assert.equal(EVENT_KINDS.length, 10);
 });
 
 test("normalizePersonality rejects unknown ids", () => {

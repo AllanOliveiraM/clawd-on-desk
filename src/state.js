@@ -907,6 +907,8 @@ function playStateCue(state, options = {}) {
   if (state === "attention" || state === "mini-happy") {
     ctx.playSound("complete");
     if (ctx.flashTaskbar) ctx.flashTaskbar();
+    // Clawd Alive: something got finished while he was around.
+    if (typeof ctx.onTaskCelebrated === "function") ctx.onTaskCelebrated();
   } else if (logicalReminderState(state) === "notification" && !options.muteNotificationSound) {
     ctx.playSound("confirm");
   }

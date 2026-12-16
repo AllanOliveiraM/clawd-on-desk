@@ -136,6 +136,10 @@ function registerPetInteractionIpc(options = {}) {
   const handlePetGesture = typeof options.handlePetGesture === "function" ? options.handlePetGesture : null;
   const notePetHover = typeof options.notePetHover === "function" ? options.notePetHover : null;
   const noteCompanionEvent = typeof options.noteCompanionEvent === "function" ? options.noteCompanionEvent : null;
+  // noteCompanionLanding({ intensity, thrown }): a gravity fall touched down.
+  const noteCompanionLanding = typeof options.noteCompanionLanding === "function"
+    ? options.noteCompanionLanding
+    : null;
   const noteCompanionDragEnd = typeof options.noteCompanionDragEnd === "function"
     ? options.noteCompanionDragEnd
     : null;
@@ -176,7 +180,10 @@ function registerPetInteractionIpc(options = {}) {
       syncHitWin();
       syncDisplayedVisualGeometry();
       repositionFloatingBubbles();
-      if (restSpotAwaitsLanding && companionObserving()) observeCompanion(() => noteDragRestSpot(null));
+      if (companionObserving()) {
+        if (restSpotAwaitsLanding) observeCompanion(() => noteDragRestSpot(null));
+        if (noteCompanionLanding && landing) observeCompanion(() => noteCompanionLanding(landing));
+      }
     }
     restSpotAwaitsLanding = false;
     if (!dragReactionEndHeld) return;

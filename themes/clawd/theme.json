@@ -107,7 +107,9 @@
       "clawd-alive-fetch-box-right.svg",
       "clawd-alive-fetch-sock-left.svg",
       "clawd-alive-fetch-sock-right.svg",
-      "clawd-alive-search-mouse.svg"
+      "clawd-alive-search-mouse.svg",
+      "clawd-alive-party.svg",
+      "clawd-alive-land-cheer.svg"
     ],
     "discreteSampling": {
       "clawd-working-thinking.svg": 24,
@@ -210,7 +212,9 @@
       "clawd-alive-fetch-box-right.svg": 24,
       "clawd-alive-fetch-sock-left.svg": 24,
       "clawd-alive-fetch-sock-right.svg": 24,
-      "clawd-alive-search-mouse.svg": 24
+      "clawd-alive-search-mouse.svg": 24,
+      "clawd-alive-party.svg": 24,
+      "clawd-alive-land-cheer.svg": 24
     }
   },
   "customization": {
@@ -1617,6 +1621,12 @@
               "width": 16
             }
           }
+        },
+        "clawd-alive-party.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-land-cheer.svg": {
+          "visibility": "hidden"
         },
         "clawd-outlaw-bender.svg": {
           "visibility": "hidden"
@@ -3105,6 +3115,12 @@
             }
           }
         },
+        "clawd-alive-party.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-land-cheer.svg": {
+          "visibility": "hidden"
+        },
         "clawd-outlaw-bender.svg": {
           "visibility": "hidden"
         },
@@ -3777,6 +3793,18 @@
     "searchMouse": {
       "file": "clawd-alive-search-mouse.svg",
       "duration": 3000
+    },
+    "landDizzy": {
+      "file": "clawd-dizzy.svg",
+      "duration": 2600
+    },
+    "landCheer": {
+      "file": "clawd-alive-land-cheer.svg",
+      "duration": 2400
+    },
+    "party": {
+      "file": "clawd-alive-party.svg",
+      "duration": 4000
     }
   },
   "companionWorkTiers": {

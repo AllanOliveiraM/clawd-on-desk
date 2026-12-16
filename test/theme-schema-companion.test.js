@@ -43,7 +43,11 @@ describe("theme companionAnimations block", () => {
       ...schema.TRANSITION_ANIMATION_KEYS,
       ...schema.FETCH_ANIMATION_KEYS,
       ...schema.SEARCH_MOUSE_ANIMATION_KEYS,
+      ...schema.LANDING_ANIMATION_KEYS,
+      ...schema.MILESTONE_ANIMATION_KEYS,
     ]);
+    assert.deepStrictEqual(schema.LANDING_ANIMATION_KEYS, ["landDizzy", "landCheer"]);
+    assert.deepStrictEqual(schema.MILESTONE_ANIMATION_KEYS, ["party"]);
     assert.deepStrictEqual(schema.MISCHIEF_ANIMATION_KEYS, [
       "catch", "catchMiss", "pounceLeft", "pounceRight", "fakeNap", "boo",
       "pokeLeft", "pokeRight", "reachClose", "wallPushLeft", "wallPushRight",
@@ -61,7 +65,7 @@ describe("theme companionAnimations block", () => {
       "walkBouncy", "walkTired", "walkCurious",
       "sleepTwitch", "collapseSleepTwitch",
     ]);
-    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-41, -21), [...schema.POLISH_ANIMATION_KEYS]);
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-44, -24), [...schema.POLISH_ANIMATION_KEYS]);
     const block = {};
     for (const key of schema.POLISH_ANIMATION_KEYS) block[key] = { file: `../x/${key}.svg`, duration: 1400 };
     const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
@@ -75,7 +79,7 @@ describe("theme companionAnimations block", () => {
     assert.deepStrictEqual(schema.TRANSITION_ANIMATION_KEYS, [
       "sitDown", "standUp", "fakeNapIn", "fakeNapOut", "pettingIn", "pettingOut",
     ]);
-    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-21, -15), [...schema.TRANSITION_ANIMATION_KEYS]);
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-24, -18), [...schema.TRANSITION_ANIMATION_KEYS]);
     const block = {};
     for (const key of schema.TRANSITION_ANIMATION_KEYS) block[key] = { file: `../x/${key}.svg`, duration: 250 };
     const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
@@ -92,13 +96,13 @@ describe("theme companionAnimations block", () => {
       "fetchBoxLeft", "fetchBoxRight", "fetchSockLeft", "fetchSockRight",
     ]);
     assert.deepStrictEqual(schema.SEARCH_MOUSE_ANIMATION_KEYS, ["searchMouse"]);
-    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-15), [
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-18, -3), [
       ...schema.FETCH_ANIMATION_KEYS, ...schema.SEARCH_MOUSE_ANIMATION_KEYS,
     ]);
     const block = {};
-    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-15)) block[key] = { file: `../x/${key}.svg`, duration: 7000 };
+    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-18, -3)) block[key] = { file: `../x/${key}.svg`, duration: 7000 };
     const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
-    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-15)) {
+    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-18, -3)) {
       assert.deepStrictEqual(theme.companionAnimations[key], { files: [`${key}.svg`], duration: 7000 }, key);
     }
   });
@@ -274,6 +278,9 @@ describe("theme companionAnimations block", () => {
       fetchSockLeft: { files: ["clawd-alive-fetch-sock-left.svg"], duration: 8000 },
       fetchSockRight: { files: ["clawd-alive-fetch-sock-right.svg"], duration: 8000 },
       searchMouse: { files: ["clawd-alive-search-mouse.svg"], duration: 3000 },
+      landDizzy: { files: ["clawd-dizzy.svg"], duration: 2600 },
+      landCheer: { files: ["clawd-alive-land-cheer.svg"], duration: 2400 },
+      party: { files: ["clawd-alive-party.svg"], duration: 4000 },
     };
     assert.deepStrictEqual(theme.companionAnimations, base);
     const declared = Object.keys(theme.companionAnimations);
@@ -282,6 +289,8 @@ describe("theme companionAnimations block", () => {
     for (const key of declared) {
       const [file] = theme.companionAnimations[key].files;
       assert.ok(required.includes(file), `${file} required`);
+      // Borrowed from the dizzy state, which renders it its own way.
+      if (key === "landDizzy") continue;
       assert.ok(theme.rendering.objectChannelFiles.includes(file), `${file} objectChannel`);
       assert.strictEqual(theme.rendering.discreteSampling[file], 24, `${file} discreteSampling`);
       assert.ok(theme.customization.accessories.files[file], `${file} accessories`);

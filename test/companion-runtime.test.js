@@ -2682,7 +2682,7 @@ test("getMoodSnapshot reports mood, label, personality and the last interaction 
   env.clock.advance(5000);
   env.runtime.noteEvent("pet");
   const snap = env.runtime.getMoodSnapshot();
-  assert.deepEqual(Object.keys(snap).sort(), ["label", "lastInteractionAt", "mood", "personality"]);
+  assert.deepEqual(Object.keys(snap).sort(), ["label", "lastInteractionAt", "memories", "mood", "personality"]);
   assert.equal(snap.personality, "curious");
   assert.equal(snap.lastInteractionAt, 5000);
   assert.ok(["tired", "grumpy", "content", "neutral"].includes(snap.label));

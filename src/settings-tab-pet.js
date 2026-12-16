@@ -664,6 +664,25 @@
     return t("companionMoodLastDays").replace("{n}", String(Math.floor(hours / 24)));
   }
 
+  const COMPANION_MEMORIES = [
+    ["days", "companionMemoryDays"],
+    ["tasks", "companionMemoryTasks"],
+    ["pets", "companionMemoryPets"],
+    ["throws", "companionMemoryThrows"],
+    ["gifts", "companionMemoryGifts"],
+  ];
+
+  // "Days together: 43 · Tasks done: 12": the first is always there, the rest
+  // once there is something to tell.
+  function formatCompanionMemories(memories) {
+    if (!memories || typeof memories !== "object") return "";
+    return COMPANION_MEMORIES
+      .map(([key, labelKey]) => [key, labelKey, Math.max(0, Math.floor(Number(memories[key]) || 0))])
+      .filter(([key, , count]) => key === "days" || count > 0)
+      .map(([, labelKey, count]) => t(labelKey).replace("{n}", String(count)))
+      .join(" · ");
+  }
+
   function buildCompanionMoodCard(enabled) {
     const row = document.createElement("div");
     row.className = "row companion-mood-card";
@@ -715,6 +734,10 @@
     last.className = "row-desc companion-mood-last";
     last.textContent = "";
     text.appendChild(last);
+    const memoriesEl = document.createElement("span");
+    memoriesEl.className = "row-desc companion-mood-memories";
+    memoriesEl.textContent = "";
+    text.appendChild(memoriesEl);
     row.appendChild(text);
 
     let requestId = 0;
@@ -765,11 +788,13 @@
         .replace("{personality}", t(companionPersonalityLabelKey(personality)));
       lastAt = snapshot.lastInteractionAt;
       last.textContent = formatLastInteraction(lastAt);
+      memoriesEl.textContent = formatCompanionMemories(snapshot.memories);
       return true;
     }
     function showUnavailable() {
       summary.textContent = t("companionMoodUnavailable");
       last.textContent = "";
+      memoriesEl.textContent = "";
       lastAt = undefined;
     }
     async function refresh() {

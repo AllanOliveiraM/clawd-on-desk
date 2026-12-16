@@ -653,6 +653,10 @@ const FETCH_ANIMATION_KEYS = Object.freeze([
   ...FETCH_OBJECTS.flatMap((obj) => [`fetch${obj}Left`, `fetch${obj}Right`]),
 ]);
 const SEARCH_MOUSE_ANIMATION_KEYS = Object.freeze(["searchMouse"]);
+// After a throw (gravity on): still seeing stars, then "again!" from a pet that
+// loved it. And the party for a milestone the two of you reached.
+const LANDING_ANIMATION_KEYS = Object.freeze(["landDizzy", "landCheer"]);
+const MILESTONE_ANIMATION_KEYS = Object.freeze(["party"]);
 
 // Optional Clawd Alive visuals. Each known key maps to { files, duration };
 // unknown keys and entries without a usable file are dropped. Accepts both the
@@ -664,6 +668,8 @@ const COMPANION_ANIMATION_KEYS = Object.freeze([
   ...TRANSITION_ANIMATION_KEYS,
   ...FETCH_ANIMATION_KEYS,
   ...SEARCH_MOUSE_ANIMATION_KEYS,
+  ...LANDING_ANIMATION_KEYS,
+  ...MILESTONE_ANIMATION_KEYS,
 ]);
 
 function isUsableBasename(file) {
@@ -1970,6 +1976,8 @@ module.exports = {
   FETCH_OBJECTS,
   FETCH_ANIMATION_KEYS,
   SEARCH_MOUSE_ANIMATION_KEYS,
+  LANDING_ANIMATION_KEYS,
+  MILESTONE_ANIMATION_KEYS,
   TRANSITION_ANIMATION_KEYS,
   normalizeCompanionAnimations,
   normalizeCompanionWorkTiers,

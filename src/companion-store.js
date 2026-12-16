@@ -1,12 +1,14 @@
 "use strict";
 
 // Bounded, atomic persistence for the opt-in companion ("Clawd Alive").
-// Stores only the mood state and a preferred rest spot. No electron dependency.
+// Stores only the mood state, a preferred rest spot and the memories (counts).
+// No electron dependency.
 
 const nodeFs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { createInitialState, sanitizeState } = require("./companion-model");
+const { createMemories, sanitizeMemories } = require("./companion-memories");
 
 const FILE_VERSION = 1;
 
@@ -35,6 +37,8 @@ function createCompanionStore(options = {}) {
     clearTimeout: clearTimer = clearTimeout,
     debounceMs = 30000,
     maxBytes = 16384,
+    // When this pet moved in, for files written before there were memories.
+    getFirstSeenAt = () => null,
   } = options;
 
   let pending = null;
@@ -53,8 +57,12 @@ function createCompanionStore(options = {}) {
     }
   }
 
+  function firstSeenAt() {
+    try { return getFirstSeenAt(); } catch { return null; }
+  }
+
   function initial() {
-    return { state: createInitialState(), restSpot: null };
+    return { state: createInitialState(), restSpot: null, memories: createMemories(now(), firstSeenAt()) };
   }
 
   function load() {
@@ -95,7 +103,11 @@ function createCompanionStore(options = {}) {
       lastAdvanceAt: raw.lastAdvanceAt,
       lastInteractionAt: raw.lastInteractionAt,
     }, now());
-    return { state, restSpot: sanitizeRestSpot(raw.restSpot) };
+    return {
+      state,
+      restSpot: sanitizeRestSpot(raw.restSpot),
+      memories: sanitizeMemories(raw.memories, now(), firstSeenAt()),
+    };
   }
 
   function clearTimer_() {
@@ -119,6 +131,7 @@ function createCompanionStore(options = {}) {
       lastAdvanceAt: state.lastAdvanceAt,
       lastInteractionAt: state.lastInteractionAt,
       restSpot: sanitizeRestSpot(payload.restSpot),
+      ...(payload.memories ? { memories: sanitizeMemories(payload.memories, now()) } : {}),
     });
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     try {
@@ -133,7 +146,7 @@ function createCompanionStore(options = {}) {
 
   function schedule(payload) {
     if (!filePath || !payload || !payload.state) return;
-    pending = { state: payload.state, restSpot: payload.restSpot || null };
+    pending = { state: payload.state, restSpot: payload.restSpot || null, memories: payload.memories || null };
     if (readOnly || timer) return;
     timer = setTimer(() => {
       timer = null;

@@ -14,7 +14,7 @@ const PERSONALITY_TRAITS = Object.freeze({
 });
 
 const DEFAULT_MOOD = Object.freeze({ energy: 70, contentment: 55, familiarity: 0 });
-const EVENT_KINDS = ["pet", "click", "clickBurst", "drag", "dragLong", "walk", "beat", "hoverGreet"];
+const EVENT_KINDS = ["pet", "click", "clickBurst", "drag", "dragLong", "walk", "beat", "hoverGreet", "thrown", "taskDone"];
 const LABELS = ["tired", "grumpy", "content", "neutral"];
 
 const MINUTE_MS = 60 * 1000;
@@ -26,7 +26,14 @@ const MIN_STREAK_FACTOR = 0.15;
 // Awake recovery toward the 70 baseline. advance() runs every few seconds while
 // the pet roams, so this (not the >=10 min rest branch) is what offsets walking.
 const AWAKE_ENERGY_RECOVERY_PER_HOUR = 40;
-const INTERACTION_KINDS = new Set(["pet", "click", "hoverGreet"]);
+const INTERACTION_KINDS = new Set(["pet", "click", "hoverGreet", "thrown"]);
+// Throws in one go that are fun; after that everyone has had enough.
+const THROWS_BEFORE_SICK = 4;
+
+// How much this personality enjoys flying: playful +0.6, balanced 0, shy -0.45.
+function thrill(traits) {
+  return traits.sociability + traits.activity - 1;
+}
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const clamp100 = (v) => clamp(v, 0, 100);
@@ -150,6 +157,13 @@ function applyEvent(state, event, traits, now) {
     case "walk": dE = -0.5 * r; break;
     case "beat": dE = -0.5; break;
     case "hoverGreet": dC = 0.5; dF = 0.2 * r; break;
+    case "thrown":
+      dE = -2;
+      dC = count > THROWS_BEFORE_SICK ? -4 * s : 8 * thrill(traits) * r;
+      dF = 0.2 * r;
+      break;
+    // A finished task: pride, and a bit of the day's tiredness.
+    case "taskDone": dC = 3 * r; dE = -1.5; break;
     default: break;
   }
 
@@ -179,4 +193,6 @@ module.exports = {
   applyEvent,
   advance,
   moodLabel,
+  thrill,
+  THROWS_BEFORE_SICK,
 };

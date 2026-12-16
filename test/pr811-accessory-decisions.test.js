@@ -118,6 +118,9 @@ const HIDDEN_MOUTH_FILES = Object.freeze([
   "clawd-alive-fetch-box-right.svg",
   "clawd-alive-fetch-sock-left.svg",
   "clawd-alive-fetch-sock-right.svg",
+  // The party has its own hat and blows a candle out; the cheer hops fast.
+  "clawd-alive-party.svg",
+  "clawd-alive-land-cheer.svg",
   "clawd-working-sweeping.svg",
   "clawd-error.svg",
   "clawd-happy.svg",
@@ -154,7 +157,7 @@ const OPTIONAL_LIBRARY_FILES = Object.freeze([
   "clawd-working-wizard.svg",
 ]);
 
-test("mouth policy covers the approved 116 stock sprites exactly", () => {
+test("mouth policy covers the approved 118 stock sprites exactly", () => {
   const theme = themeLoader.loadTheme("clawd", { strict: true });
   const files = theme.customization.mouthAccessories.files;
   const stockFiles = Object.fromEntries(
@@ -168,7 +171,7 @@ test("mouth policy covers the approved 116 stock sprites exactly", () => {
     new Set(Object.keys(stockFiles)),
     new Set([...VISIBLE_MOUTH_FILES, ...HIDDEN_MOUTH_FILES])
   );
-  assert.strictEqual(Object.keys(stockFiles).length, 116);
+  assert.strictEqual(Object.keys(stockFiles).length, 118);
   assert.deepStrictEqual(files["clawd-outlaw-bender.svg"], { visibility: "hidden" });
   assert.deepStrictEqual(
     files["clawd-working-typing-boss.svg"],
@@ -465,6 +468,8 @@ test("Clawd lists its long-lived animations as object-channel SVGs", () => {
     "clawd-alive-fetch-sock-left.svg",
     "clawd-alive-fetch-sock-right.svg",
     "clawd-alive-search-mouse.svg",
+    "clawd-alive-party.svg",
+    "clawd-alive-land-cheer.svg",
   ]);
 });
 
@@ -572,6 +577,8 @@ test("Clawd caps its long-lived object-channel animations to 24 discrete steps p
     "clawd-alive-fetch-sock-left.svg": 24,
     "clawd-alive-fetch-sock-right.svg": 24,
     "clawd-alive-search-mouse.svg": 24,
+    "clawd-alive-party.svg": 24,
+    "clawd-alive-land-cheer.svg": 24,
   });
 });
 

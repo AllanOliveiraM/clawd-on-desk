@@ -8821,3 +8821,28 @@ describe("Claude profile folder on sessions (#1250)", () => {
     assert.strictEqual(api.sessions.get("p2").claudeConfigDir, null);
   });
 });
+
+describe("Clawd Alive: finished tasks", () => {
+  it("are told once per celebration, with the same gates as its sound", () => {
+    mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+    let told = 0;
+    const ctx = makeCtx({ onTaskCelebrated: () => { told += 1; } });
+    const api = require("../src/state")(ctx);
+    try {
+      update(api, { id: "s1", state: "working" });
+      mock.timers.tick(2000);
+      assert.strictEqual(told, 0);
+      update(api, { id: "s1", state: "attention", event: "Stop" });
+      mock.timers.tick(2000);
+      assert.strictEqual(told, 1);
+      ctx.doNotDisturb = true;
+      mock.timers.tick(20000);
+      update(api, { id: "s1", state: "attention", event: "Stop" });
+      mock.timers.tick(2000);
+      assert.strictEqual(told, 1, "asleep, he saw nothing");
+    } finally {
+      api.cleanup();
+      mock.timers.reset();
+    }
+  });
+});

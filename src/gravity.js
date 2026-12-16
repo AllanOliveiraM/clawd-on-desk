@@ -257,7 +257,7 @@ module.exports = function initGravity(ctx, options = {}) {
   // in. Returns true when it left the ground. onEnd(landed, landing) runs once
   // at the end (defaults to the setFallEndHandler one); landed is false
   // (landing null) when the pet was caught mid-air or the flight was
-  // interrupted, otherwise landing = { intensity }.
+  // interrupted, otherwise landing = { intensity, thrown }.
   function startFall(onEnd, velocity) {
     suspended = false;
     if (!enabled || !isWindowAlive() || isMiniBusy()) return false;
@@ -364,7 +364,7 @@ module.exports = function initGravity(ctx, options = {}) {
           Math.sqrt(Math.max(0, motion.vy * motion.vy + 2 * GRAVITY_PX_PER_S2 * (floorY - previousY))),
         );
         place(next.x, floorY, true);
-        finish(true, { intensity: landingIntensity(impact) });
+        finish(true, { intensity: landingIntensity(impact), thrown });
         return;
       }
       motion = next;

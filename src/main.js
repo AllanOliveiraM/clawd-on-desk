@@ -2705,6 +2705,7 @@ const recapRuntime = createRecapRuntime({
 const codexProfiles = loadCodexProfiles({ logWarn: console.warn });
 const _stateCtx = {
   onCompanionActivityChanged: () => companionPets?.scheduleSync(),
+  onTaskCelebrated: () => nudgeCompanionMood(_companion.noteTaskDone()),
   get isAgentDisplayedOnMainPet() { return companionPets?.snapshot().enabled ? companionPets.isDisplayedOnMain : undefined; },
   get theme() { return getActiveTheme(); },
   get win() { return win; },
@@ -6321,6 +6322,7 @@ function createWindow() {
     ),
     noteCompanionEvent: (kind) => nudgeCompanionMood(_companion.noteEvent(kind)),
     noteCompanionDragEnd: (spot) => nudgeCompanionMood(_companion.noteDragEnd(spot)),
+    noteCompanionLanding: (landing) => nudgeCompanionMood(_companion.noteLanding(landing)),
     isCompanionEnabled: () => _settingsController.get("companionEnabled") === true,
     notePetHover: (over) => _cursorTrust.notePetHover(over),
     hitWebContents: () => (hitWin && !hitWin.isDestroyed() ? hitWin.webContents : null),
@@ -6884,8 +6886,14 @@ const _companion = require("./companion-runtime").createCompanionRuntime({
       return null;
     }
   },
+  onMilestone: (milestone) => {
+    nudgeCompanionMood();
+    require("./companion-milestone-bubble").showMilestoneBubble(milestone, { updateBubble: _updateBubble, t, lang });
+  },
   store: require("./companion-store").createCompanionStore({
     filePath: path.join(app.getPath("userData"), "companion-state.json"),
+    // He moved in when the app first created its folder.
+    getFirstSeenAt: () => fs.statSync(app.getPath("userData")).birthtimeMs,
   }),
 });
 // Alive off mid-sleep / mid-work: drop the dreamy sleep file and the work

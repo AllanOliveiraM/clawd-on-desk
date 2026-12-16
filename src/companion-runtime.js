@@ -23,7 +23,10 @@ const {
   sanitizeState,
   applyEvent,
   advance,
+  thrill,
+  THROWS_BEFORE_SICK,
 } = require("./companion-model");
+const { celebrate, createMemories, dueMilestone, remember, summarize } = require("./companion-memories");
 const {
   ANIMATION_KEY_BY_INTENT,
   chooseIntent,
@@ -97,6 +100,14 @@ const SLEEP_TWITCH_CHANCE = 0.35;
 const WORK_VARIANT_CHANCE = 0.35;
 const LONG_SLEEP_MS = 600000;
 const ART_CACHE_MAX = 8; // (theme, window size) helpers kept for the geometry
+// Landing after a throw: wait for the squash and the end of the drag pose, and
+// forget it when something else took over meanwhile.
+const LANDING_SETTLE_MS = 450;
+const LANDING_MAX_WAIT_MS = 3000;
+const LANDING_DIZZY_INTENSITY = 0.5;
+const MILESTONE_CHECK_MS = 15000;
+// Scenes that do not belong to mischief and play with it off.
+const OWN_SCENES = new Set(["land", "party"]);
 // Test mode (spec 2026-11-04 §2): what the "Test animations" menu lists.
 // Fixed English labels (developer tool). Single-key ids play one theme key
 // (the variant) once; the rest are scenes, walks or previews.
@@ -107,6 +118,8 @@ const DEBUG_SINGLE = {
     ["shy", "Shy"], ["shyRight", "Shy (looks right)"], ["greet", "Greet"], ["greetLeft", "Greet (left)"],
     ["petting", "Petting"],
   ],
+  landing: [["landDizzy", "Landing: dizzy"], ["landCheer", "Landing: again!"]],
+  party: [["party", "Milestone party"]],
   catch: [
     ["catch", "Catch"], ["catchHigh", "Catch: high"], ["catchBody", "Catch: body"], ["catchLow", "Catch: low"],
     ["catchLeft", "Catch: left"], ["catchRight", "Catch: right"],
@@ -130,7 +143,7 @@ const DEBUG_SINGLE = {
   ],
 };
 const DEBUG_GROUP = {
-  mood: "Moods", catch: "Catch", pounce: "Mischief", boo: "Mischief", dayRhythm: "Mischief", toy: "Mischief",
+  mood: "Moods", landing: "Moods", party: "Moods", catch: "Catch", pounce: "Mischief", boo: "Mischief", dayRhythm: "Mischief", toy: "Mischief",
   welcome: "Mischief", stretchBack: "Mischief", searchMouse: "Mischief", sleep: "Sleep", transition: "Transitions",
 };
 const DEBUG_ONCE = new Set(["transition"]);
@@ -182,6 +195,8 @@ function createCompanionRuntime(options = {}) {
     interruptRoam = () => {},
     // XWayland session (Ruling N1): searchMouse after 30 s, not 10 min.
     xwayland = false,
+    // Told { kind, level } when the party for a milestone starts.
+    onMilestone = () => {},
     store = null,
     random = Math.random,
     now: rawNow = Date.now,
@@ -211,6 +226,8 @@ function createCompanionRuntime(options = {}) {
     nextBeatAt = deadline(nextBeatAt);
     lastTrustedCursorAt = cap(lastTrustedCursorAt);
     hoverReadyAt = deadline(hoverReadyAt);
+    nextMilestoneCheckAt = deadline(nextMilestoneCheckAt);
+    if (landing) landing.at = cap(landing.at);
     for (const key of Object.keys(cooldownUntil)) cooldownUntil[key] = deadline(cooldownUntil[key]);
     const running = scenes.current();
     if (running && isNum(running.partStartedAt)) running.partStartedAt = cap(running.partStartedAt);
@@ -231,6 +248,9 @@ function createCompanionRuntime(options = {}) {
   let traits = getTraits(config.personality);
   let state = createInitialState();
   let restSpot = null;
+  let memories = createMemories(rawNow());
+  let landing = null; // { at, opts } a throw that just touched down
+  let nextMilestoneCheckAt = 0;
   let cooldownUntil = {};
   let nextBeatAt = null;
   let forcedIntent = null;
@@ -269,7 +289,12 @@ function createCompanionRuntime(options = {}) {
   const mischiefOn = () => config.enabled && config.mischief;
 
   function persist() {
-    if (memoryOn() && store) store.schedule({ state, restSpot });
+    if (memoryOn() && store) store.schedule({ state, restSpot, memories });
+  }
+
+  // The caller saves it: a moment nearly always comes with a mood event.
+  function rememberMoment(kind) {
+    if (memoryOn()) memories = remember(memories, kind);
   }
 
   function setMood(next) {
@@ -443,6 +468,10 @@ function createCompanionRuntime(options = {}) {
     now,
     onEnd: (scene) => {
       noteSceneEnded(scene);
+      if (scene.id === "fetch" && !scene.debug) {
+        rememberMoment("gifts");
+        persist();
+      }
       if (autonomous()) scheduleBeat();
     },
   });
@@ -464,9 +493,19 @@ function createCompanionRuntime(options = {}) {
     return true;
   }
 
+  // Scenes outside mischief: no cooldowns, no day windows.
+  function startOwnScene(id, opts) {
+    if (!sceneGateOpen()) return false;
+    const theme = getTheme();
+    const scene = buildScene(id, opts, (key) => animationFor(key, theme), random);
+    if (!scene) return false;
+    scenes.start(scene);
+    return true;
+  }
+
   function sceneAllowed(scene) {
     if (scene.debug) return config.enabled;
-    if (!mischiefOn()) return false;
+    if (!OWN_SCENES.has(scene.id) && !mischiefOn()) return false;
     return scene.requires === "interactions" ? config.interactions : config.autonomy;
   }
 
@@ -660,6 +699,7 @@ function createCompanionRuntime(options = {}) {
     if (disposed) return;
     if (debugWalkFile && getIdleMode() !== "roam") debugWalkFile = null;
     noteCursorTrust(cursor, info);
+    if (reactToLanding() || celebrateMilestone()) return;
     if (!mischiefOn()) tidyDebugWalks();
     if (mischiefOn() && mischiefTick(cursor)) return;
     if (!autonomous() || getIdleMode() !== "roam") return;
@@ -685,6 +725,39 @@ function createCompanionRuntime(options = {}) {
     }
     markIntentPlayed(intent);
     play("beat", anim.file, beatDuration(anim));
+  }
+
+  // ---- landing after a throw, and milestones ----
+
+  function reactToLanding() {
+    if (!landing) return false;
+    const waited = now() - landing.at;
+    if (waited < LANDING_SETTLE_MS) return false;
+    const { opts } = landing;
+    if (waited <= LANDING_MAX_WAIT_MS && config.enabled && config.interactions) {
+      if (startOwnScene("land", opts)) {
+        landing = null;
+        return true;
+      }
+      if (!sceneGateOpen()) return false; // still settling; try on the next tick
+    }
+    landing = null;
+    return false;
+  }
+
+  // The party waits for a free moment, however long that takes: a milestone
+  // stays due until it was really celebrated.
+  function celebrateMilestone() {
+    if (!memoryOn() || !config.autonomy || getIdleMode() === "none") return false;
+    const t = now();
+    if (t < nextMilestoneCheckAt) return false;
+    nextMilestoneCheckAt = t + MILESTONE_CHECK_MS;
+    const due = dueMilestone(memories, t);
+    if (!due || !startOwnScene("party")) return false;
+    memories = celebrate(memories, due, t);
+    persist();
+    onMilestone(due);
+    return true;
   }
 
   function chooseIdleActivity(args) {
@@ -1119,6 +1192,26 @@ function createCompanionRuntime(options = {}) {
     setMood(applyEvent(state, { kind }, traits, now()));
   }
 
+  // The agents finished something while he was around.
+  function noteTaskDone() {
+    if (disposed || !config.enabled) return;
+    rememberMoment("tasks");
+    noteEvent("taskDone");
+  }
+
+  // { intensity: 0..1, thrown } from the gravity fall that just touched down.
+  // A plain drop is already part of the drag; only a throw is an event.
+  function noteLanding(info) {
+    if (disposed || !config.enabled || !info || info.thrown !== true) return;
+    rememberMoment("throws");
+    noteEvent("thrown");
+    const inARow = state.streak && state.streak.kind === "thrown" ? state.streak.count : 1;
+    const fun = thrill(traits);
+    const after = inARow > THROWS_BEFORE_SICK ? "grumpy" : fun > 0.1 ? "landCheer" : fun < -0.3 ? "shy" : null;
+    const dizzy = inARow > 1 || (isNum(info.intensity) && info.intensity >= LANDING_DIZZY_INTENSITY);
+    landing = { at: now(), opts: { dizzy, after } };
+  }
+
   function noteDragEnd(spot) {
     if (disposed || !config.enabled || !spot) return;
     if (!isNum(spot.x) || !isNum(spot.y)) return;
@@ -1231,6 +1324,7 @@ function createCompanionRuntime(options = {}) {
       endPetSession();
       return;
     }
+    if (!petSession) rememberMoment("pets");
     noteEvent("pet");
     armPetTimer();
     petSession = true;
@@ -1274,6 +1368,7 @@ function createCompanionRuntime(options = {}) {
     if (disposed || !config.enabled) return false;
     if (isAnimating() || petSession) return true;
     const t = now();
+    if (landing && t - landing.at <= LANDING_MAX_WAIT_MS) return true;
     if (idleQueue && mischiefOn() && t - idleQueue.at <= IDLE_QUEUE_MAX_WAIT_MS) return true;
     return t < breatherUntil;
   }
@@ -1324,7 +1419,7 @@ function createCompanionRuntime(options = {}) {
       if (walking) row.walking = true;
       rows.push(row);
     };
-    for (const id of ["mood", "catch", "pounce"]) {
+    for (const id of ["mood", "landing", "party", "catch", "pounce"]) {
       for (const [key, label] of DEBUG_SINGLE[id]) if (has(key)) add(DEBUG_GROUP[id], id, label, key);
     }
     if (has("fakeNap")) add("Mischief", "fakeNap", "Fake nap");
@@ -1468,6 +1563,8 @@ function createCompanionRuntime(options = {}) {
       label: current.label,
       personality: config.personality,
       lastInteractionAt: isNum(current.lastInteractionAt) ? current.lastInteractionAt : null,
+      // Nothing to show while he is told not to remember.
+      memories: memoryOn() ? summarize(memories, now()) : null,
     };
   }
 
@@ -1481,6 +1578,7 @@ function createCompanionRuntime(options = {}) {
     playing = null;
     nextBeatAt = null;
     forcedIntent = null;
+    landing = null;
     clearMischiefWork();
   }
 
@@ -1488,6 +1586,7 @@ function createCompanionRuntime(options = {}) {
     debugWalkFile = null;
     debugVisualWalk = false;
     collapseTwitchHit = null;
+    landing = null;
     workPicks.clear();
     clearPetTimer();
     petSession = false;
@@ -1519,11 +1618,15 @@ function createCompanionRuntime(options = {}) {
         const loaded = store.load() || {};
         state = loaded.state ? sanitizeState(loaded.state, now()) : state;
         restSpot = loaded.restSpot || null;
+        memories = loaded.memories || createMemories(now());
       }
       advanceMood();
       nextBeatAt = null;
     }
-    if (!config.memory && (!prev.enabled || prev.memory) && store) store.remove();
+    if (!config.memory && (!prev.enabled || prev.memory)) {
+      memories = createMemories(now());
+      if (store) store.remove();
+    }
     if (config.memory && prev.enabled && !prev.memory) persist();
     if (!config.autonomy && playing && playing.kind === "beat") stopPlayback(true);
     if (!config.autonomy) {
@@ -1541,6 +1644,8 @@ function createCompanionRuntime(options = {}) {
     stopEverything();
     state = advance(createInitialState(), now(), traits);
     restSpot = null;
+    memories = createMemories(now());
+    nextMilestoneCheckAt = 0;
     cooldownUntil = {};
     hoverReadyAt = 0;
     grids = new Map();
@@ -1572,6 +1677,8 @@ function createCompanionRuntime(options = {}) {
     pickSleepVisual,
     pickWorkVisual,
     noteEvent,
+    noteTaskDone,
+    noteLanding,
     handleGesture,
     noteDragEnd,
     noteWalkFinished,
