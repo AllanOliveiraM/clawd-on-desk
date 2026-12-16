@@ -26,8 +26,9 @@ const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const OPS = new Set(["invite", "invite-address", "cancel-invite", "answer-invite", "wave", "remove", "block"]);
-// Interfaces nobody else can reach us on.
-const VIRTUAL_IF_RE = /^(docker|br-|veth|virbr|lo)/i;
+// Interfaces nobody else can reach us on. Loopback only by its exact Unix
+// names: a "lo" prefix would also drop Windows "Local Area Connection".
+const VIRTUAL_IF_RE = /^(docker|br-|veth|virbr)|^lo\d*$/i;
 const LAN_IF_RE = /^(en|eth|wl|wi-?fi|ethernet)/i;
 const TAILSCALE_IF_RE = /^tailscale/i;
 

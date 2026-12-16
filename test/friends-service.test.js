@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { createFriendsService } = require("../src/friends/friends-service");
+const { createFriendsService, listAddresses } = require("../src/friends/friends-service");
 const { createIdentity, identityId } = require("../src/friends/friends-channel");
 const { createFriendsLink } = require("../src/friends/friends-link");
 const { createTranslator } = require("../src/i18n");
@@ -842,6 +842,17 @@ test("an offline friend shows no mood and no visits; addresses leave virtual net
   assert.deepEqual(h.service.snapshot().friends, [
     { id: bia.id, name: "Bia", online: false, personality: "calm", mood: null, look: { head: "party-hat" }, visits: false },
   ]);
+});
+
+test("addresses keep Windows adapters whose names only start like loopback", () => {
+  assert.deepEqual(listAddresses({
+    "Local Area Connection": [{ family: "IPv4", internal: false, address: "192.168.0.20" }],
+    "Local Area Connection 2": [{ family: "IPv4", internal: false, address: "10.0.0.7" }],
+    "Loopback Pseudo-Interface 1": [{ family: "IPv4", internal: true, address: "127.0.0.1" }],
+    lo0: [{ family: "IPv4", internal: false, address: "127.94.0.1" }],
+    lo: [{ family: "IPv4", internal: false, address: "127.0.0.2" }],
+    "Wi-Fi": [{ family: "IPv4", internal: false, address: "192.168.0.21" }],
+  }), ["192.168.0.21", "192.168.0.20", "10.0.0.7"]);
 });
 
 test("a file that must not be touched keeps the network off", async (t) => {

@@ -660,11 +660,15 @@ const updateRegistry = {
   // Clawd Amigos. Plain values: main.js turns the network on and off.
   lanFriendsEnabled: requireBoolean("lanFriendsEnabled"),
   lanFriendsVisits: requireBoolean("lanFriendsVisits"),
-  // Stored already cleaned; setLanFriendsName cleans what the user typed.
-  lanFriendsName(value) {
-    return typeof value === "string" && cleanNameText(value) === value
-      ? { status: "ok" }
-      : { status: "error", message: "lanFriendsName must be a clean name; use setLanFriendsName" };
+  // Stored already cleaned: only setLanFriendsName, which cleans what the
+  // user typed, may write it.
+  lanFriendsName: {
+    commandOnly: true,
+    validate(value) {
+      return typeof value === "string" && cleanNameText(value) === value
+        ? { status: "ok" }
+        : { status: "error", message: "lanFriendsName must be a clean name; use setLanFriendsName" };
+    },
   },
   keepSizeAcrossDisplays: {
     validate: requireBoolean("keepSizeAcrossDisplays"),

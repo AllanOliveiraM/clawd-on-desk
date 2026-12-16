@@ -3896,17 +3896,26 @@ describe("Clawd Amigos validators", () => {
     }
     // What it commits always passes the field's own check.
     for (const raw of ["  Bo  linha ", "🦀".repeat(30), "a\nb", ""]) {
-      assert.strictEqual(updateRegistry.lanFriendsName(set(raw).commit.lanFriendsName).status, "ok", raw);
+      assert.strictEqual(updateRegistry.lanFriendsName.validate(set(raw).commit.lanFriendsName).status, "ok", raw);
     }
   });
 
   it("the name is empty or already clean, 24 characters at most", () => {
     for (const good of ["", "Bolinha", "Clawd", "Seu Zé 🦀", "🦀".repeat(24)]) {
-      assert.strictEqual(updateRegistry.lanFriendsName(good).status, "ok", good);
+      assert.strictEqual(updateRegistry.lanFriendsName.validate(good).status, "ok", good);
     }
     for (const bad of [" Bolinha", "Bolinha ", "Bo  linha", "Bo\nlinha", "Bo\u202elinha", "x".repeat(25), "   ", 7, null, undefined, {}]) {
-      assert.strictEqual(updateRegistry.lanFriendsName(bad).status, "error", JSON.stringify(bad));
+      assert.strictEqual(updateRegistry.lanFriendsName.validate(bad).status, "error", JSON.stringify(bad));
     }
+  });
+
+  it("only setLanFriendsName writes the name", async () => {
+    assert.strictEqual(updateRegistry.lanFriendsName.commandOnly, true);
+    const controller = require("../src/settings-controller").createSettingsController({ prefsPath: null, loadResult: { snapshot: prefs.getDefaults() } });
+    assert.match(controller.applyUpdate("lanFriendsName", "Bolinha").message, /command-only/);
+    assert.match(controller.applyBulk({ lanFriendsName: "Bolinha" }).message, /command-only/);
+    assert.strictEqual((await controller.applyCommand("setLanFriendsName", "  Bolinha ")).status, "ok");
+    assert.strictEqual(controller.get("lanFriendsName"), "Bolinha");
   });
 });
 

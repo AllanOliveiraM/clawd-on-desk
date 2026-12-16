@@ -97,7 +97,7 @@ test("the invite has its words in every language, with the name and the code as 
   assert.equal(buildInviteBubble({ name: "A", code: 482913 }, { t }), null);
   assert.equal(buildInviteBubble(null, { t }), null);
   // A name from the network is cleaned again before it is shown.
-  assert.ok(buildInviteBubble({ name: "A‮B\n", code: "482913" }, { t }).title.startsWith("AB"));
+  assert.ok(buildInviteBubble({ name: "A\u202eB\n", code: "482913" }, { t }).title.startsWith("AB"));
 });
 
 test("an invite never pushes an update prompt away: it waits, up to 90 s", async () => {

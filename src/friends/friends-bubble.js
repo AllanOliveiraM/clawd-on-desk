@@ -65,7 +65,7 @@ function present(updateBubble, payload, onSettle) {
   try {
     shown = updateBubble.showUpdateBubble(payload);
   } catch {
-    shown = null; // settles at once with no answer: an invite is declined
+    shown = null; // settles at once with no answer: an invite stays open for the Settings tab
   }
   Promise.resolve(shown)
     .then((answer) => {

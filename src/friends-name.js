@@ -8,7 +8,7 @@ const MAX_NAME_CODE_POINTS = 24;
 const DEFAULT_NAME = "Clawd";
 // C0/C1 controls, then bidi and other invisible format marks.
 const CONTROLS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
-const FORMAT_RE = /[​-‏‪-‮⁠-⁯﻿]/g;
+const FORMAT_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 
 // The cleaned text, "" when nothing is left (the preference keeps "" for
 // "the default name").
