@@ -3876,7 +3876,7 @@ it("issue #1316: a platform rebuild preserves the original source nonce and dead
 
 describe("Clawd Amigos validators", () => {
   it("friends switches require booleans", () => {
-    for (const key of ["lanFriendsEnabled", "lanFriendsVisits"]) {
+    for (const key of ["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsSpontaneous"]) {
       assert.strictEqual(updateRegistry[key](true).status, "ok", key);
       assert.strictEqual(updateRegistry[key](false).status, "ok", key);
       for (const bad of ["true", 1, 0, null, undefined]) {

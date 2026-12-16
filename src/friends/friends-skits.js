@@ -1,7 +1,8 @@
 "use strict";
 
-// The things two Clawds do together when a friend visits (spec 6.4, phase B).
-// Pure data plus three functions; the visit director plays the beats.
+// The things two Clawds do together when a friend visits (spec 6.4, phases B
+// and C). Pure data plus three functions; the visit director plays the beats.
+// A skit's level is how good friends the two must be (friends-friendship.js).
 //
 // A beat has a part for the host and one for the guest (null = stands still).
 // A part is { key, loopMs? } or { walk: "curious"|"bouncy"|"tired", to: place }.
@@ -98,13 +99,21 @@ const SKITS = {
       beat(k("landDizzy"), k("landCheer")),
     ],
   },
+  // Friends (level 2) and up.
+  hug: {
+    id: "hug", level: 2, swap: false,
+    beats: [
+      beat(null, go("bouncy", "close")),
+      beat(k("petting", 2600), k("petting", 2600)),
+    ],
+  },
 };
 
 // Personality -> skits it doubles / halves (spec 6.4).
 const LEANS = {
   playful: { double: ["pokeWar", "boo", "partyTwo"], half: ["napTwo"] },
   curious: { double: ["toys", "hideSeek", "copycat"], half: ["napTwo"] },
-  calm: { double: ["coffee", "napTwo"], half: ["pokeWar"] },
+  calm: { double: ["coffee", "napTwo", "hug"], half: ["pokeWar"] },
   shy: { double: ["coffee", "napTwo"], half: ["boo", "pokeWar", "partyTwo"] },
   balanced: { double: [], half: [] },
 };
@@ -134,14 +143,17 @@ function skitHasArt(skit, has) {
   return allBeats(skit).every((b) => partKeys(b.host).concat(partKeys(b.guest)).every(has));
 }
 
-function planVisit({ host, guest, has, hour, random }) {
+// `level`: the host's friendship level with the guest (0 when not given).
+function planVisit({ host, guest, has, hour, level = 0, random }) {
   const need = (keys) => keys.every(has);
   if (!need(SIDED.greet)) return [];
   let hello = SKITS.hello;
   const shyAround = host.personality === "shy" || guest.personality === "shy";
   if (shyAround && !need(SIDED.shy)) hello = { ...hello, plain: true };
 
-  const pool = Object.values(SKITS).filter((skit) => skit.id !== "hello" && skitHasArt(skit, has));
+  const friends = Number.isFinite(level) ? level : 0;
+  const pool = Object.values(SKITS)
+    .filter((skit) => skit.id !== "hello" && (skit.level || 0) <= friends && skitHasArt(skit, has));
   const night = hour >= 21 || hour < 6;
   const weight = (skit) => factor(host.personality, skit.id) * factor(guest.personality, skit.id)
     * (skit.id === "napTwo" && night ? 3 : 1);

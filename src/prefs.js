@@ -431,6 +431,8 @@ const SCHEMA = {
   lanFriendsEnabled: { type: "boolean", default: false },
   lanFriendsName: { type: "string", default: "", validate: (v) => cleanNameText(v) === v },
   lanFriendsVisits: { type: "boolean", default: true },
+  // Phase C: now and then he goes to see a friend on his own (spec 7).
+  lanFriendsSpontaneous: { type: "boolean", default: true },
   // #562: Windows-only. When ON, the pet floats ON TOP of a foreground
   // fullscreen app (e.g. a borderless game) and stays draggable, instead of
   // standing down below it (#538). Default ON — most users want to glance at

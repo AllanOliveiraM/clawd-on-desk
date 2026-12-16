@@ -2711,6 +2711,7 @@ describe("Clawd Amigos prefs", () => {
     assert.strictEqual(d.lanFriendsEnabled, false);
     assert.strictEqual(d.lanFriendsName, "");
     assert.strictEqual(d.lanFriendsVisits, true);
+    assert.strictEqual(d.lanFriendsSpontaneous, true, "and visiting friends on his own (spec 7)");
   });
 
   it("validates the three friends prefs", () => {
@@ -2721,7 +2722,9 @@ describe("Clawd Amigos prefs", () => {
     for (const bad of ["true", 1, null]) {
       assert.strictEqual(prefs.validate({ lanFriendsEnabled: bad }).lanFriendsEnabled, false);
       assert.strictEqual(prefs.validate({ lanFriendsVisits: bad }).lanFriendsVisits, true);
+      assert.strictEqual(prefs.validate({ lanFriendsSpontaneous: bad }).lanFriendsSpontaneous, true);
     }
+    assert.strictEqual(prefs.validate({ lanFriendsSpontaneous: false }).lanFriendsSpontaneous, false);
     // 24 code points at most (an emoji is one), and only a string.
     assert.strictEqual(prefs.validate({ lanFriendsName: "🦀".repeat(24) }).lanFriendsName, "🦀".repeat(24));
     // A hand-edited name that is not already clean falls back to the default.

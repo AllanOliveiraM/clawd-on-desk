@@ -36,9 +36,15 @@ const FULL = {
   addresses: ["192.168.0.12", "100.64.0.3"],
   nearby: [{ id: FORMIGA, name: "Dona Formiga" }, { id: JORGE, name: "Seu Jorge" }],
   friends: [
-    { id: BIA, name: "Bia", online: true, personality: "playful", mood: "happy", look: { head: "cowboy-hat", eyes: "sunglasses" }, visits: true },
-    { id: CAIO, name: "Caio & Cia", online: false, personality: "calm", mood: null, look: { neck: "scarf", tint: "midnight" }, visits: false },
-    { id: ZE, name: "Zé", online: false, personality: null, mood: null, look: {}, visits: false },
+    {
+      id: BIA, name: "Bia", online: true, personality: "playful", mood: "happy", look: { head: "cowboy-hat", eyes: "sunglasses" }, visits: true,
+      level: 2, counts: { visit: 9, wave: 14 }, recordBall: 0,
+    },
+    {
+      id: CAIO, name: "Caio & Cia", online: false, personality: "calm", mood: null, look: { neck: "scarf", tint: "midnight" }, visits: false,
+      level: 1, counts: { wave: 12 }, recordBall: 0,
+    },
+    { id: ZE, name: "Zé", online: false, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0 },
   ],
   blocked: [{ id: SPAM, name: "Spam Bot 3000" }],
   invite: null,
@@ -250,6 +256,13 @@ async function main() {
       blocked: page.names("blocked"),
       blockedButtons: page.$$("button", page.row("blocked", "4444444444444444")).map((node) => node.textContent),
       presence: [bia, caio].map((row) => page.$(".settings-status-text", row).textContent),
+      levels: page.$$(".friends-friend-row").map((row) => {
+        const line = page.$(".friends-level", row);
+        return line && page.shown(line) ? line.textContent : null;
+      }),
+      // The level sits under the name, above Online / Offline.
+      levelOrder: [...page.$(".friends-row-text", bia).children]
+        .map((node) => ["friends-row-name", "friends-level", "friends-presence"].find((name) => node.classList.contains(name))),
       wave: [bia, caio].map((row) => page.button(row, "friendsWave").disabled),
       visit: [bia, caio].map((row) => page.button(row, "friendsVisit").disabled),
       visitLabel: page.button(bia, "friendsVisit").getAttribute("aria-label"),
@@ -270,6 +283,18 @@ async function main() {
           text: row ? row.textContent : "",
         } : null;
       })(),
+      spontaneous: (() => {
+        const meta = page.switchOf("lanFriendsSpontaneous");
+        const row = meta && meta.element.closest(".row");
+        const visitsRow = page.switchOf("lanFriendsVisits").element.closest(".row");
+        return meta ? {
+          shown: page.shown(meta.element),
+          checked: meta.element.getAttribute("aria-checked"),
+          disabled: meta.element.getAttribute("aria-disabled"),
+          text: row ? row.textContent : "",
+          afterVisits: !!row && visitsRow.nextElementSibling === row,
+        } : null;
+      })(),
       visitLine: page.shown(page.$(".friends-visit")),
       myClawdRows: page.$$(".friends-name-row").length,
       here: page.$(".friends-here").textContent,
@@ -285,6 +310,8 @@ async function main() {
   assert.deepEqual(on.blocked, ["Spam Bot 3000"]);
   assert.deepEqual(on.blockedButtons, ["Unblock"]);
   assert.deepEqual(on.presence, ["Online", "Offline"]);
+  assert.deepEqual(on.levels, ["Friendship: Friends", "Friendship: Pals", "Friendship: Acquaintances"]);
+  assert.deepEqual(on.levelOrder, ["friends-row-name", "friends-level", "friends-presence"]);
   assert.deepEqual(on.wave, [false, true], "no waving at someone offline");
   assert.deepEqual(on.visit, [false, true], "a visit to someone online who takes visits, none to someone offline");
   assert.equal(on.visitLabel, "Visit \u2068Bia\u2069");
@@ -300,6 +327,11 @@ async function main() {
     "Accept visits, on by default, in My Clawd");
   assert.match(on.visits.text, /^Accept visits/);
   assert.match(on.visits.text, /box/);
+  assert.deepEqual(on.spontaneous, {
+    shown: true, checked: "true", disabled: "false", text: on.spontaneous && on.spontaneous.text, afterVisits: true,
+  }, "Visit friends on his own, on by default, right after Accept visits");
+  assert.match(on.spontaneous.text, /^Visit friends on his own/);
+  assert.match(on.spontaneous.text, /Stay put/);
   assert.equal(on.visitLine, false, "no visit under way: no visit line");
   assert.equal(on.myClawdRows, 1, "My Clawd keeps the name");
   assert.equal(on.here, "This computer: 192.168.0.12, 100.64.0.3");
@@ -629,17 +661,30 @@ async function main() {
       line: page.shown(page.$(".friends-visit")),
       visit: visit(),
     };
-    // The switch writes the preference, like the others.
+    // The switch writes the preference, like the others. Without "Accept
+    // visits" he never goes on his own either: that switch waits.
     const control = page.switchOf("lanFriendsVisits");
+    const spontaneous = page.switchOf("lanFriendsSpontaneous");
     control.element.click();
     await page.settle();
     seen.off = page.prefs().lanFriendsVisits;
+    seen.spontaneousOff = spontaneous.element.getAttribute("aria-disabled");
     control.element.click();
     await page.settle();
     seen.on = page.prefs().lanFriendsVisits;
+    seen.spontaneousOn = spontaneous.element.getAttribute("aria-disabled");
+    spontaneous.element.click();
+    await page.settle();
+    seen.spontaneous = [page.prefs().lanFriendsSpontaneous, spontaneous.element.getAttribute("aria-checked")];
+    spontaneous.element.click();
+    await page.settle();
+    seen.spontaneous.push(page.prefs().lanFriendsSpontaneous);
     return seen;
   });
-  assert.deepEqual(over, { returning: { line: false, visit: true }, line: false, visit: false, off: false, on: true });
+  assert.deepEqual(over, {
+    returning: { line: false, visit: true }, line: false, visit: false, off: false, on: true,
+    spontaneousOff: "true", spontaneousOn: "false", spontaneous: [false, "false", true],
+  });
 
   // Unblocking: asked of main, no box; the section goes when the list is empty.
   const unblock = await run(async () => {
@@ -847,12 +892,16 @@ async function main() {
       incoming: page.$(".friends-incoming .friends-card-title").textContent,
       incomingButtons: page.$$("button", page.$(".friends-incoming")).map((node) => node.textContent),
       buttons: page.$$("button", page.row("friend", "aaaaaaaaaaaaaaaa")).map((node) => node.textContent),
+      levels: page.$$(".friends-level").map((node) => node.textContent),
+      spontaneous: page.switchOf("lanFriendsSpontaneous").element.closest(".row").querySelector(".row-label").textContent,
     };
   }, FULL);
   assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Bloqueados", "Conectar por endereço"]);
   assert.equal(portuguese.incoming, "\u2068Nina\u2069 quer ser amigo do seu Clawd");
   assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
   assert.deepEqual(portuguese.buttons, ["Acenar", "Visitar", "Remover", "Bloquear"]);
+  assert.deepEqual(portuguese.levels, ["Amizade: Amigos", "Amizade: Colegas", "Amizade: Conhecidos"]);
+  assert.equal(portuguese.spontaneous, "Visitar amigos por conta própria");
   const fits = await run(measure);
   assert.ok(fits.sideways <= 1, `pt-BR scrolls sideways by ${fits.sideways}`);
   assert.deepEqual([fits.clipped, fits.outside], [[], []], "pt-BR at 800x640");

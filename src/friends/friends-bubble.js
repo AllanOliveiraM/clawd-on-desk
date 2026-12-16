@@ -2,7 +2,8 @@
 
 // The small bubbles of Clawd Amigos, in the update bubble next to the pet
 // (same style as src/companion-milestone-bubble.js): someone wants to be
-// friends, a friend waved, or a wave or a visit did not happen. Names come from the network: they are cleaned
+// friends, a friend waved, a friendship grew, or a wave or a visit did not
+// happen. Names come from the network: they are cleaned
 // here again, set apart from the sentence around them (isolateName), and the
 // bubble page only ever sets them as text.
 
@@ -13,6 +14,11 @@ const RETRY_MS = 2000;
 const WAVE_SHOW_MS = 6000;
 const WAVE_FAILED_SHOW_MS = 5000;
 const VISIT_REFUSED_SHOW_MS = 5000;
+const LEVEL_SHOW_MS = 7000;
+// A friendship that grew waits this long for a free bubble (the wave that
+// made it grow may still be showing), then lets it go.
+const LEVEL_WAIT_MS = 30_000;
+const LEVEL_KEYS = ["friendsLevel0", "friendsLevel1", "friendsLevel2", "friendsLevel3"];
 const CODE_RE = /^\d{6}$/;
 
 function formatCode(code) {
@@ -76,6 +82,23 @@ function buildVisitRefusedBubble(name, { t, lang = "en" } = {}) {
     mode: t("friendsBubbleMode"),
     title: "",
     message: t("friendsVisitRefused").replace("{name}", () => isolateName(name)),
+    detail: "",
+    version: "",
+    actions: [],
+    defaultAction: "dismiss",
+    lang,
+    requireAction: true, // held as a prompt, like a wave (see buildWaveBubble)
+  };
+}
+
+// A friendship grew: the friend and the new level (1 Pals ... 3 Best friends).
+function buildLevelUpBubble(name, level, { t, lang = "en" } = {}) {
+  if (!Number.isInteger(level) || level < 1 || level >= LEVEL_KEYS.length) return null;
+  const clean = isolateName(name);
+  return {
+    mode: t("friendsBubbleMode"),
+    title: t("friendsLevelUpTitle").replace("{name}", () => clean),
+    message: t("friendsLevelUpMsg").replace("{level}", () => t(LEVEL_KEYS[level])),
     detail: "",
     version: "",
     actions: [],
@@ -243,7 +266,53 @@ function showVisitRefusedBubble(name, { updateBubble, t, lang, timers } = {}) {
   return showBriefly(buildVisitRefusedBubble(name, { t, lang }), VISIT_REFUSED_SHOW_MS, { updateBubble, timers });
 }
 
+// Waits for a free bubble, a look every 2 s for at most 30 s, and gives up
+// at once if Do Not Disturb is on (isQuiet): news worth having, not worth
+// keeping. Then like a wave, for 7 s.
+function showLevelUpBubble(name, level, {
+  updateBubble, t, lang, timers = { setTimeout, clearTimeout }, isQuiet = null,
+} = {}) {
+  const payload = buildLevelUpBubble(name, level, { t, lang });
+  if (!payload || !updateBubble) return null;
+  let tries = Math.floor(LEVEL_WAIT_MS / RETRY_MS);
+  let retry = null;
+  let shown = null;
+  let done = false;
+  const quiet = () => {
+    try {
+      return typeof isQuiet === "function" && isQuiet() === true;
+    } catch {
+      return false;
+    }
+  };
+  function attempt() {
+    retry = null;
+    if (done) return;
+    if (quiet()) {
+      done = true;
+      return;
+    }
+    if (isBusy(updateBubble)) {
+      if (tries-- > 0) retry = timers.setTimeout(attempt, RETRY_MS);
+      else done = true;
+      return;
+    }
+    done = true;
+    shown = showBriefly(payload, LEVEL_SHOW_MS, { updateBubble, timers });
+  }
+  attempt();
+  return {
+    close() {
+      done = true;
+      if (retry) timers.clearTimeout(retry);
+      retry = null;
+      if (shown) shown.close();
+    },
+    isOpen: () => !!shown && shown.isOpen(),
+  };
+}
+
 module.exports = {
-  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble,
-  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble,
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble, buildLevelUpBubble,
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble,
 };

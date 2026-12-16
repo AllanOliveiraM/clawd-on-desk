@@ -383,3 +383,112 @@ test("isReadOnly is true only for a newer or unreadable file", (t) => {
   });
   assert.equal(createFriendsStore({ filePath: locked }).isReadOnly(), true, "unreadable");
 });
+
+// ── phase C: friendship fields ──
+
+test("today and the best rally are kept, and junk in them never costs a friend", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const f = makeFriend();
+  store.add(f);
+  assert.deepEqual([store.get(f.id).today, store.get(f.id).recordBall], [null, 0], "defaults");
+  assert.equal(store.update(f.id, { today: { day: "2026-12-16", points: 7 }, recordBall: 12 }), true);
+  store.flush();
+  const again = createFriendsStore({ filePath: file });
+  assert.deepEqual(again.get(f.id).today, { day: "2026-12-16", points: 7 });
+  assert.equal(again.get(f.id).recordBall, 12);
+  assert.deepEqual(again.list()[0].today, { day: "2026-12-16", points: 7 });
+
+  // Bad values are ignored by update, and read as the defaults from a file.
+  store.update(f.id, { today: { day: "yesterday", points: 1 }, recordBall: -3 });
+  assert.deepEqual([store.get(f.id).today, store.get(f.id).recordBall], [{ day: "2026-12-16", points: 7 }, 12]);
+  store.update(f.id, { today: null });
+  assert.equal(store.get(f.id).today, null);
+  const copy = store.get(f.id);
+  copy.counts.wave = 99;
+  assert.equal(store.get(f.id).counts.wave, undefined, "get hands out copies");
+
+  const junk = tmpFile(t);
+  fs.mkdirSync(path.dirname(junk), { recursive: true });
+  const g = makeFriend();
+  fs.writeFileSync(junk, JSON.stringify({
+    version: 1, identity: createIdentity(), blocked: [],
+    friends: [{ ...g, today: { day: 5, points: "x" }, recordBall: "lots" }],
+  }));
+  const read = createFriendsStore({ filePath: junk }).get(g.id);
+  assert.ok(read, "the friend is kept");
+  assert.deepEqual([read.today, read.recordBall], [null, 0]);
+});
+
+// The worst case: 24 friends with the longest names (lone surrogates, 6 bytes
+// each in JSON) and addresses, real pair keys, every friendship field full,
+// and 200 blocks, the newest 50 with such names.
+function worstCase(t) {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const NAME = "\ud800".repeat(24);
+  const ids = Array.from({ length: 200 }, (_, i) => i.toString(16).padStart(16, "0"));
+  for (const id of ids) store.block(id, NAME);
+  const friends = [];
+  for (let i = 0; i < 24; i++) {
+    const f = makeFriend({ name: NAME, address: "x".repeat(255), pairKey: require("crypto").randomBytes(32).toString("base64") });
+    assert.ok(store.add(f));
+    friends.push(f.id);
+  }
+  const BIG = 999_999_999;
+  for (const id of friends) {
+    store.update(id, {
+      points: BIG,
+      counts: { visit: BIG, party: BIG, hat: BIG, ball: BIG, wave: BIG },
+      lastVisitAt: Date.now(),
+      today: { day: "2026-12-16", points: 20 },
+      recordBall: 10_000,
+    });
+  }
+  return { file, store, ids, friends };
+}
+
+test("the worst case still fits in 32 KB, and the file reads back whole", (t) => {
+  const { file, store, friends } = worstCase(t);
+  store.flush();
+  const size = fs.statSync(file).size;
+  assert.ok(size <= 32 * 1024, `${size} bytes`);
+  const again = createFriendsStore({ filePath: file });
+  assert.equal(again.list().length, 24);
+  assert.equal(again.blockedList().length, 200);
+  assert.equal(again.get(friends[0]).recordBall, 10_000);
+  assert.equal(again.blockedList().filter((b) => b.name !== "Clawd").length, 50, "no name had to go");
+  assert.ok(fs.existsSync(file), "never quarantined");
+});
+
+test("a file that would pass 32 KB drops the names of the oldest blocks first, then is not written at all", (t) => {
+  const { file, store, ids, friends } = worstCase(t);
+  store.flush();
+  const warns = [];
+  t.mock.method(console, "warn", (...args) => warns.push(args.join(" ")));
+  // Counts of kinds a later build might add: 2.5 KB more than the worst case.
+  const extra = {};
+  for (let i = 0; i < 4; i++) extra[`kind${i}`.padEnd(20, "x")] = 999_999_999;
+  for (const id of friends) store.update(id, { counts: { ...store.get(id).counts, ...extra } });
+  store.flush();
+  const size = fs.statSync(file).size;
+  assert.ok(size <= 32 * 1024, `${size} bytes`);
+  const again = createFriendsStore({ filePath: file });
+  assert.equal(again.list().length, 24);
+  const named = again.blockedList().filter((b) => b.name !== "Clawd").map((b) => b.id);
+  assert.ok(named.length < 50 && named.length > 0, String(named.length));
+  assert.deepEqual(named, ids.slice(-named.length).reverse(), "the newest blocks keep their names");
+  assert.deepEqual(warns, []);
+
+  // Too big even with no names left: the file on disk stays as it was.
+  const before = fs.readFileSync(file, "utf8");
+  const huge = {};
+  for (let i = 0; i < 60; i++) huge[`k${i}`.padEnd(60, "y")] = 999_999_999;
+  for (const id of friends) store.update(id, { counts: huge });
+  store.flush();
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  assert.equal(warns.length, 1);
+  assert.doesNotMatch(warns[0], /\ud800|x{20}/, "nothing of the data in the warning");
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["friends.json"], "no temp file left");
+  assert.equal(createFriendsStore({ filePath: file }).list().length, 24);
+});

@@ -42,10 +42,11 @@ test("a visit opens with hello and has two or three more, never twice the same",
   }
 });
 
-test("phase B has exactly the ten level-0 skits", () => {
-  assert.deepEqual(Object.keys(SKITS).sort(), [
+test("phase B has exactly the ten level-0 skits; phase C adds hug at level 2", () => {
+  assert.deepEqual(Object.keys(SKITS).filter((id) => SKITS[id].level === 0).sort(), [
     "boo", "catchBall", "coffee", "copycat", "hello", "hideSeek", "napTwo", "partyTwo", "pokeWar", "toys",
   ]);
+  assert.equal(SKITS.hug.level, 2);
 });
 
 test("personalities and the hour lean the choice", () => {

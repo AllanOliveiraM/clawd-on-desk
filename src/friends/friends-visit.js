@@ -26,12 +26,13 @@
 // (ASK_REST_MS, ASKS_PER_WINDOW): those answers hold and open nothing.
 //
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
-//   canTravel, timers, now, random, onChange, onRefused, selfId, personality,
-//   hasArt, skit })
+//   canTravel, timers, now, random, onChange, onRefused, onVisited, selfId,
+//   personality, hasArt, skit })
 //
 //   send(friendId, message) -> boolean (false: not delivered).
 //   isOnline(friendId) -> boolean.
-//   getFriend(friendId) -> { name, look, personality, visits } | null.
+//   getFriend(friendId) -> { name, look, personality, visits, level } | null;
+//     level: our friendship level with him (0-3), for the skits he may play.
 //   pet: { playSocial, stopSocial, setSocial, startAway, endAway }, the
 //     companion runtime (its contract is above playSocial there).
 //   openGuest({ friendId, onSendHome, onLost }) -> a guest window
@@ -48,6 +49,9 @@
 //     ok, once per ask: the friend answered visit-no ("busy" or "off"), or
 //     nobody answered within ASK_MS ("timeout"). Taking the ask back, a
 //     crossed ask that gives way, or the friend going offline are no refusal.
+//   onVisited(friendId): a visit that really happened (the box closed over
+//     the traveler) is over, on either side, once per visit. dispose() is
+//     not a visit over: nothing is told then.
 //   selfId: our own friend id (or a function giving it). Two Clawds asking
 //     each other at once: the ask of the lower id goes ahead. Without it
 //     both asks are refused, and nobody vanishes.
@@ -129,6 +133,7 @@ function createVisits({
   random,
   onChange = () => {},
   onRefused = () => {},
+  onVisited = () => {},
   selfId = null,
   personality = () => "balanced",
   hasArt = () => true,
@@ -179,6 +184,14 @@ function createVisits({
       onRefused(friendId, reason);
     } catch (err) {
       warn("could not report a refusal", err);
+    }
+  }
+
+  function visited(friendId) {
+    try {
+      onVisited(friendId);
+    } catch (err) {
+      warn("could not report a visit", err);
     }
   }
 
@@ -301,6 +314,7 @@ function createVisits({
     t.timer = cancel(t.timer);
     unwatchIfIdle();
     changed();
+    if (t.started) visited(t.friendId);
   }
 
   // Out of the box, at home: boxIn finishes first if he is still climbing in.
@@ -520,6 +534,7 @@ function createVisits({
       host: { personality: valueOf(personality) || "balanced" },
       guest: { personality: friend.personality || "balanced" },
     };
+    v.level = Number.isInteger(friend.level) ? friend.level : 0;
     v.plan = plan(v);
     nextSkit(v);
   }
@@ -531,7 +546,7 @@ function createVisits({
         ...v.people,
         has: (key) => yes(() => hasArt(key)),
         hour: new Date(now()).getHours(),
-        level: 0,
+        level: v.level || 0,
         hostHat: null,
         random,
       });
@@ -704,6 +719,7 @@ function createVisits({
     closeHost(v);
     unwatchIfIdle();
     changed();
+    if (v.started) visited(v.friendId);
   }
 
   function sendGuestHome() {

@@ -1,8 +1,9 @@
 "use strict";
 
 // Settings → Friends (Clawd Amigos): turn the network on, name your Clawd,
-// answer and send invitations, wave at friends and visit them, call your
-// Clawd back or send a guest home. What the network knows comes
+// answer and send invitations, wave at friends and visit them, see how good
+// friends they are, let your Clawd visit them on his own, call him back or
+// send a guest home. What the network knows comes
 // from main as one snapshot (settings:friends-snapshot), pulled again each
 // time main says it changed (settings:friends-changed). Every action goes
 // through settings:friends-action; removing and blocking are confirmed there,
@@ -18,7 +19,9 @@
   const SHOW_VISITS = true;
   // The preferences this page shows. Anything else (his position while he
   // walks, say) must not touch it; only another language rebuilds it.
-  const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsName", "companionEnabled"]);
+  const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsSpontaneous", "lanFriendsName", "companionEnabled"]);
+  // Friendship levels (phase C): 0 Acquaintances ... 3 Best friends.
+  const LEVEL_KEYS = ["friendsLevel0", "friendsLevel1", "friendsLevel2", "friendsLevel3"];
   const OFF = Object.freeze({
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
@@ -89,6 +92,8 @@
   const aliveOn = () => !!state.snapshot && state.snapshot.companionEnabled === true;
   const wanted = () => !!state.snapshot && state.snapshot.lanFriendsEnabled === true;
   const readName = () => (state.snapshot && typeof state.snapshot.lanFriendsName === "string" ? state.snapshot.lanFriendsName : "");
+  const visitsOn = () => !!state.snapshot && state.snapshot.lanFriendsVisits === true;
+  const levelOf = (entry) => (Number.isInteger(entry.level) && entry.level > 0 && entry.level < LEVEL_KEYS.length ? entry.level : 0);
   const formatCode = (code) => String(code || "").replace(/^(\d{3})(\d{3})$/, "$1 $2");
   const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -305,6 +310,9 @@
     let doll = null;
     let shownLook = null;
     const { row, text, name, control } = buildRow("friend", friend.id);
+    // How good friends they are, under the name.
+    const level = el("span", "row-desc friends-level");
+    text.appendChild(level);
     const presence = helpers.buildStatusLine({ tone: "off", text: "" });
     presence.element.classList.add("friends-presence");
     text.appendChild(presence.element);
@@ -357,6 +365,7 @@
         current = next;
         const online = next.online === true;
         name.textContent = nameOf(next);
+        setText(level, fill("friendsLevelLine", { level: t(LEVEL_KEYS[levelOf(next)]) }));
         row.classList.toggle("offline", !online);
         presence.setStatus({ tone: online ? "ok" : "off", text: t(online ? "friendsOnline" : "friendsOffline") });
         helpers.setButtonState(wave, { disabled: !online });
@@ -603,6 +612,13 @@
         labelKey: "friendsVisits",
         descKey: "friendsVisitsDesc",
       }));
+      // Phase C: he goes on his own; never without Accept visits.
+      myClawd.push(helpers.buildSwitchRow({
+        key: "lanFriendsSpontaneous",
+        labelKey: "friendsSpontaneous",
+        descKey: "friendsSpontaneousDesc",
+        disabled: !visitsOn(),
+      }));
     }
     body.appendChild(helpers.buildSection(t("friendsMyClawd"), myClawd));
 
@@ -706,7 +722,10 @@
       const alive = aliveOn();
       const on = alive && wanted();
       syncSwitch("lanFriendsEnabled", !alive);
-      if (SHOW_VISITS) syncSwitch("lanFriendsVisits", false);
+      if (SHOW_VISITS) {
+        syncSwitch("lanFriendsVisits", false);
+        syncSwitch("lanFriendsSpontaneous", !visitsOn());
+      }
       if (alive && needsAlive.isConnected) needsAlive.remove();
       else if (!alive && !needsAlive.isConnected) masterRows.appendChild(needsAlive);
       body.hidden = !on;

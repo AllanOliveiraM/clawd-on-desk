@@ -21,7 +21,8 @@ const MAX_COUNTS = 64;
 const DEBOUNCE_MS = 5000;
 const ID_RE = /^[0-9a-f]{16}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const UPDATABLE = ["name", "address", "points", "counts", "lastVisitAt"];
+const UPDATABLE = ["name", "address", "points", "counts", "lastVisitAt", "today", "recordBall"];
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -47,6 +48,13 @@ function sanitizeCounts(value) {
   return out;
 }
 
+// Today's share of the daily points (src/friends/friends-friendship.js):
+// { day: "2026-12-16", points }. Anything else is no day at all.
+function sanitizeToday(value) {
+  if (!isObject(value) || typeof value.day !== "string" || !DAY_RE.test(value.day) || !isCount(value.points)) return null;
+  return { day: value.day, points: value.points };
+}
+
 function validId(id, publicKey) {
   if (typeof id !== "string" || !ID_RE.test(id)) return false;
   try { return identityId(publicKey) === id; } catch { return false; }
@@ -57,7 +65,8 @@ function validIdentity(raw) {
   try { identityId(raw.publicKey); return true; } catch { return false; }
 }
 
-// Returns a clean Friend, or null. Missing optional fields get their defaults.
+// Returns a clean Friend, or null. Missing optional fields get their defaults;
+// the phase C ones (today, recordBall) also replace junk, never drop a friend.
 function normalizeFriend(raw, nowMs) {
   if (!isObject(raw) || !isBase64(raw.publicKey) || !isBase64(raw.pairKey)) return null;
   if (!validId(raw.id, raw.publicKey)) return null;
@@ -79,12 +88,18 @@ function normalizeFriend(raw, nowMs) {
     points,
     counts,
     lastVisitAt,
+    today: sanitizeToday(raw.today),
+    recordBall: isCount(raw.recordBall) ? raw.recordBall : 0,
   };
 }
 
+function copyFriend(friend) {
+  return { ...friend, counts: { ...friend.counts }, today: friend.today ? { ...friend.today } : null };
+}
+
 function publicView(friend) {
-  const { pairKey, ...rest } = friend; // eslint-disable-line no-unused-vars
-  return { ...rest, counts: { ...friend.counts } };
+  const { pairKey, ...rest } = copyFriend(friend); // eslint-disable-line no-unused-vars
+  return rest;
 }
 
 function createFriendsStore(options = {}) {
@@ -192,6 +207,24 @@ function createFriendsStore(options = {}) {
     }
   }
 
+  function serialize() {
+    return JSON.stringify({ version: FILE_VERSION, identity, friends, blocked, blockedNames: Object.fromEntries(blockedNames) });
+  }
+
+  // load() quarantines a file over MAX_BYTES, so none is ever written: the
+  // names of the oldest blocks go first (they then show as "Clawd"), and if
+  // that is not enough, null: the file on disk stays as it was.
+  function fittingBody() {
+    let body = serialize();
+    if (Buffer.byteLength(body, "utf8") <= MAX_BYTES) return body;
+    for (const id of blocked) {
+      if (!blockedNames.delete(id)) continue;
+      body = serialize();
+      if (Buffer.byteLength(body, "utf8") <= MAX_BYTES) return body;
+    }
+    return null;
+  }
+
   function flush() {
     clearTimer_();
     if (!dirty || !filePath) return;
@@ -199,7 +232,12 @@ function createFriendsStore(options = {}) {
       dirty = false;
       return;
     }
-    const body = JSON.stringify({ version: FILE_VERSION, identity, friends, blocked, blockedNames: Object.fromEntries(blockedNames) });
+    const body = fittingBody();
+    if (body === null) {
+      // Still dirty: the next flush tries again, once something got smaller.
+      warn("Clawd: friends not saved, the file would be over 32 KB");
+      return;
+    }
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -241,7 +279,7 @@ function createFriendsStore(options = {}) {
 
   function get(id) {
     const friend = friends.find((f) => f.id === id);
-    return friend ? { ...friend, counts: { ...friend.counts } } : null;
+    return friend ? copyFriend(friend) : null;
   }
 
   function isBlocked(id) {
@@ -274,6 +312,8 @@ function createFriendsStore(options = {}) {
         const counts = sanitizeCounts(value);
         if (counts) friend.counts = counts;
       } else if (key === "lastVisitAt" && (value === null || isCount(value))) friend.lastVisitAt = value;
+      else if (key === "today" && (value === null || sanitizeToday(value))) friend.today = sanitizeToday(value);
+      else if (key === "recordBall" && isCount(value)) friend.recordBall = value;
     }
     saveLater();
     return true;

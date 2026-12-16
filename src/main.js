@@ -7076,6 +7076,8 @@ function readFriendsConfig(snapshot) {
     enabled: read("lanFriendsEnabled") === true && read("companionEnabled") === true,
     name: typeof name === "string" && name ? name : "Clawd",
     visits: read("lanFriendsVisits") === true,
+    // Read by the service's own 10-minute draw: no sync needed.
+    spontaneous: read("lanFriendsSpontaneous") === true,
   };
 }
 // Only the clawd theme has the wardrobe, and only it can host or travel.
@@ -7175,6 +7177,9 @@ function readFriendsVisitHooks() {
     canTravel: canTravelToFriend,
     personality: () => readCompanionConfig().personality,
     hasArt: friendsVisitHasArt,
+    // A visit nobody asked for needs an idle mode that lets him wander: roam
+    // or idle activities, never "Stay put".
+    canWander: () => _settingsController.get("freeRoam") === true || _settingsController.get("idleActivities") === true,
     // Every visit here plays hello and this one skit, to look at it (never
     // in the packaged app; an unknown id is ignored).
     skit: typeof skit === "string" && skit ? skit : null,

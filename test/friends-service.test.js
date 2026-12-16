@@ -512,9 +512,9 @@ test("a profile received is kept for the friend; a new name updates the stored f
   });
   assert.equal(h.store().get(cid.id).name, "Cido");
   assert.deepEqual(h.service.snapshot().friends, [
-    { id: cid.id, name: "Cido", online: true, personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true },
-    { id: ze.id, name: "Zé", online: true, personality: null, mood: null, look: {}, visits: false },
-    { id: bia.id, name: "Bia", online: false, personality: null, mood: null, look: {}, visits: false },
+    { id: cid.id, name: "Cido", online: true, personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true, level: 0, counts: {}, recordBall: 0 },
+    { id: ze.id, name: "Zé", online: true, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0 },
+    { id: bia.id, name: "Bia", online: false, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0 },
   ], "online first, then by name");
 });
 
@@ -1301,7 +1301,7 @@ test("an offline friend shows no mood and no visits; addresses leave virtual net
   h.link.emit("message", { id: bia.id, message: { t: "profile", name: "Bia", personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true } });
   h.link.down(bia.id);
   assert.deepEqual(h.service.snapshot().friends, [
-    { id: bia.id, name: "Bia", online: false, personality: "calm", mood: null, look: { head: "party-hat" }, visits: false },
+    { id: bia.id, name: "Bia", online: false, personality: "calm", mood: null, look: { head: "party-hat" }, visits: false, level: 0, counts: {}, recordBall: 0 },
   ]);
 });
 
@@ -1837,7 +1837,7 @@ test("two real Clawds: invite by address, become friends, swap profiles and wave
   const biaId = ana.service.snapshot().friends[0].id;
   const anaId = bia.service.snapshot().friends[0].id;
   assert.deepEqual(ana.service.snapshot().friends[0], {
-    id: biaId, name: "Bia", online: true, personality: "calm", mood: "content", look: { head: "party-hat" }, visits: true,
+    id: biaId, name: "Bia", online: true, personality: "calm", mood: "content", look: { head: "party-hat" }, visits: true, level: 0, counts: {}, recordBall: 0,
   });
 
   assert.deepEqual(await ana.service.action({ op: "wave", id: biaId }), { status: "ok" });

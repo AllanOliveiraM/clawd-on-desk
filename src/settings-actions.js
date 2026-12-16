@@ -660,6 +660,7 @@ const updateRegistry = {
   // Clawd Amigos. Plain values: main.js turns the network on and off.
   lanFriendsEnabled: requireBoolean("lanFriendsEnabled"),
   lanFriendsVisits: requireBoolean("lanFriendsVisits"),
+  lanFriendsSpontaneous: requireBoolean("lanFriendsSpontaneous"),
   // Stored already cleaned: only setLanFriendsName, which cleans what the
   // user typed, may write it.
   lanFriendsName: {

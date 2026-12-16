@@ -5,12 +5,18 @@
 // sends our profile, waves and parties, and asks about invitations in the
 // bubble next to the pet. With `visits` it also runs the visits of each
 // session (src/friends/friends-visit.js): they start with the line and end,
-// telling the friend, before it closes. Nothing here logs a name, address,
-// key, code or message body: only message types, counts and error codes.
+// telling the friend, before it closes. It counts the moments friends share
+// (src/friends/friends-friendship.js), says when a friendship grew, and every
+// 10 minutes may send our Clawd to a friend on his own. Nothing here logs a
+// name, address, key, code or message body: only message types, counts and
+// error codes.
 
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
-const { showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble } = require("./friends-bubble");
+const {
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble,
+} = require("./friends-bubble");
+const { POINTS, levelOf, addMoment, shouldVisit } = require("./friends-friendship");
 const { LAN_IF_RE, reachableIPv4 } = require("./friends-interfaces");
 
 const PROFILE_QUIET_MS = 2000;
@@ -25,6 +31,8 @@ const PARTY_GAP_MS = 60_000;
 const RESULT_MS = 10_000;
 const NOTIFY_MS = 250; // at most one change told per 250 ms
 const DISPOSE_MS = 400; // the quit drain gives us 500 ms
+const DRAW_MS = 10 * 60_000; // a visit nobody asked for: one draw this often
+const BALL_RECORD_MAX = 10_000; // as many touches as a ball message can carry
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const ID_RE = /^[0-9a-f]{16}$/;
@@ -113,7 +121,11 @@ function warn(message, error) {
 //   canHost(guestHere) -> true, "off" or anything else (busy): guestHere is
 //     true once a visit is under way here, which then only checks for work;
 //   canTravel() -> boolean; personality() -> ours; hasArt(key) -> boolean;
+//   canWander() -> boolean: he may leave on his own (the idle mode is not
+//     "Stay put"); without it he never does;
 //   skit: a skit id every visit here plays after hello (tests only), or null.
+// getConfig() -> { enabled, name, visits, spontaneous }: visits is "Accept
+//   visits", spontaneous "Visit friends on his own"; both on for the draw.
 function createFriendsService({
   filePath,
   getConfig,
@@ -166,6 +178,11 @@ function createFriendsService({
   let waveFailedBubble = null;
   let lastWaveFailedAt = -Infinity;
   let visitRefusedBubble = null;
+  const levelBubbles = new Set(); // "{name} and your Clawd got closer", waiting or shown
+  let drawTimer = null;
+  // The friend a visit nobody asked for went to, until the next ask: if it
+  // comes to nothing, he simply stays home and no bubble says so.
+  let spontaneousAsk = null;
   let visits = null; // this session's visits, while the line is up and main gave us visitHooks
   let guest = null; // { friendId, window }: the window the last visit here opened
   let closing = false; // dispose() ends the visits: nobody is told of that change
@@ -415,12 +432,19 @@ function createFriendsService({
     changed();
   }
 
+  // A wave he answered with a greet is a moment: counted after its own
+  // bubble, so news of a friendship that grew waits for that one.
   function onWave(id) {
     const t = now();
     const greeted = lastGreet.get(id);
     if (greeted !== undefined && t - greeted < GREET_GAP_MS) return;
     if (!play([{ key: "greet" }])) return;
     lastGreet.set(id, t);
+    showWaveBubbleFor(id, t);
+    moment(id, "wave");
+  }
+
+  function showWaveBubbleFor(id, t) {
     const shown = lastWaveBubble.get(id);
     if (shown !== undefined && t - shown < WAVE_BUBBLE_GAP_MS) return;
     const friend = store.get(id);
@@ -431,11 +455,48 @@ function createFriendsService({
     waveBubble = handle;
   }
 
+  // A party together: the friend's, and he joined in.
   function onParty(id) {
     const t = now();
     const last = lastParty.get(id);
     if (last !== undefined && t - last < PARTY_GAP_MS) return;
-    if (play([{ key: "party" }])) lastParty.set(id, t);
+    if (!play([{ key: "party" }])) return;
+    lastParty.set(id, t);
+    moment(id, "party");
+  }
+
+  // ── friendship ──
+
+  // One more moment with a friend (POINTS has the kinds), saved with the
+  // rest of `patch`. When the level goes up, the bubble says so, once.
+  function moment(id, kind, patch = {}) {
+    if (!up() || !Object.hasOwn(POINTS, kind)) return false;
+    const friend = store.get(id);
+    if (!friend) return false;
+    const next = addMoment(friend, kind, now());
+    store.update(id, { ...patch, points: next.points, counts: next.counts, today: next.today });
+    const level = levelOf(next.points);
+    if (level > levelOf(friend.points)) noteLevelUp(id, level);
+    changed();
+    return true;
+  }
+
+  // Never while closing, never during Do Not Disturb (it is not kept for
+  // later); it waits a little for a free bubble.
+  function noteLevelUp(id, level) {
+    if (closing || !bubble || !bubble.updateBubble || quiet()) return;
+    const friend = store.get(id);
+    if (!friend) return;
+    const handle = showLevelUpBubble(friend.name, level, {
+      updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers, isQuiet: quiet,
+    });
+    if (handle) levelBubbles.add(handle);
+  }
+
+  // A visit really happened (the box closed over the traveler), either way,
+  // and is over: a moment, and the 45 minutes before the next one start now.
+  function noteVisited(id) {
+    moment(id, "visit", { lastVisitAt: now() });
   }
 
   function dispatch(id, message) {
@@ -486,6 +547,7 @@ function createFriendsService({
       look: profile ? { ...profile.look } : {},
       personality: profile ? profile.personality : null,
       visits: !!profile && profile.visits === true && onlineIds().has(id),
+      level: levelOf(friend.points), // the skits two Clawds may play
     };
   }
 
@@ -525,6 +587,7 @@ function createFriendsService({
         random,
         onChange: () => changed(),
         onRefused: (id) => noteVisitRefused(id),
+        onVisited: (id) => noteVisited(id),
         selfId: () => selfId,
         personality: () => hooks.personality(),
         hasArt: (key) => hooks.hasArt(key) === true,
@@ -540,6 +603,9 @@ function createFriendsService({
   // answered): "{name} can't take a visit right now", once, in a free bubble
   // and never during Do Not Disturb, like the other friends lines.
   function noteVisitRefused(id) {
+    const unasked = spontaneousAsk === id;
+    spontaneousAsk = null;
+    if (unasked) return; // nobody asked for it: he simply stays home
     if (!up() || closing || !bubble || !bubble.updateBubble || quiet()) return;
     const friend = store.get(id);
     const handle = showVisitRefusedBubble(friend ? friend.name : "Clawd", {
@@ -567,6 +633,59 @@ function createFriendsService({
     } catch {
       return false;
     }
+  }
+
+  // ── visits nobody asked for ──
+
+  function hook(name) {
+    try {
+      return visitHooks && typeof visitHooks[name] === "function" ? visitHooks[name]() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function scheduleDraw() {
+    drawTimer = cancel(drawTimer);
+    if (!visitHooks) return;
+    drawTimer = later(() => {
+      drawTimer = null;
+      if (!up()) return;
+      draw();
+      scheduleDraw();
+    }, DRAW_MS);
+  }
+
+  // Every 10 minutes: both switches on ("Accept visits" and "Visit friends
+  // on his own"), an idle mode that lets him wander (never "Stay put"),
+  // nothing under way (a visit either way, an invitation), and a friend
+  // online who takes visits. Then the rules of friends-friendship.js; go()
+  // still asks whether the pet can leave now.
+  function draw() {
+    if (!visits || closing) return;
+    const { visits: hosting, spontaneous } = config();
+    if (hosting !== true || spontaneous !== true || hook("canWander") !== true) return;
+    if (inviting || invite || incoming) return;
+    const state = visitState();
+    if (state.away || state.guest) return;
+    const t = now();
+    const hour = new Date(t).getHours();
+    const personality = hook("personality");
+    const online = onlineIds();
+    const takesVisits = (id) => {
+      const profile = profiles.get(id);
+      return !!profile && profile.visits === true;
+    };
+    // Everything but the dice, for each friend; then one of them, and the dice.
+    const ready = store.list().filter((f) => online.has(f.id) && takesVisits(f.id)
+      && shouldVisit({ friend: f, personality, hour, now: t, random: () => 0 }));
+    if (!ready.length) return;
+    const roll = Number(random());
+    const pick = ready[Math.min(ready.length - 1, Math.max(0, Math.floor((Number.isFinite(roll) ? roll : 0) * ready.length)))];
+    if (!shouldVisit({ friend: pick, personality, hour, now: t, random })) return;
+    spontaneousAsk = pick.id;
+    const result = visitsDo((v) => v.go(pick.id));
+    if (!result || result.ok !== true) spontaneousAsk = null;
   }
 
   function visitSnapshot() {
@@ -735,6 +854,10 @@ function createFriendsService({
     waveFailedBubble = null;
     if (visitRefusedBubble) visitRefusedBubble.close();
     visitRefusedBubble = null;
+    for (const handle of levelBubbles) handle.close();
+    levelBubbles.clear();
+    drawTimer = cancel(drawTimer);
+    spontaneousAsk = null;
     inviting = null;
     invite = null;
     invitedName = null;
@@ -783,6 +906,7 @@ function createFriendsService({
     }
     if (!up()) return;
     scheduleCheck();
+    scheduleDraw();
     redial();
     changed();
   }
@@ -852,6 +976,10 @@ function createFriendsService({
         mood: profile && isOnline ? profile.mood : null,
         look: profile ? { ...profile.look } : {},
         visits: profile && isOnline ? profile.visits : false,
+        // Friendship, kept on this PC whether the friend is here or not.
+        level: levelOf(f.points),
+        counts: { ...f.counts },
+        recordBall: f.recordBall || 0,
       };
     }) : [];
     friends.sort((a, b) => (b.online - a.online) || byName(a, b));
@@ -878,6 +1006,7 @@ function createFriendsService({
     if (last !== undefined && t - last < WAVE_SEND_GAP_MS) return fail("too-soon");
     if (!link.send(id, { t: "wave" })) return fail("offline");
     lastWaveSent.set(id, t);
+    moment(id, "wave"); // it got there
     return OK;
   }
 
@@ -923,7 +1052,10 @@ function createFriendsService({
         if (!visits) return fail("off");
         if (!isId(id)) return fail("unknown");
         const result = visitsDo((v) => v.go(id));
-        if (result && result.ok === true) return OK;
+        if (result && result.ok === true) {
+          spontaneousAsk = null; // asked for: if it comes to nothing, the bubble says so
+          return OK;
+        }
         return fail(result && typeof result.reason === "string" ? result.reason : "busy");
       }
       // Done either way: nobody away (or here) any more is what was asked.
@@ -1015,6 +1147,25 @@ function createFriendsService({
     if (up()) redial();
   }
 
+  // Moments of later phases (a stolen hat, a ball rally): "hat", "ball", or
+  // any kind of POINTS. False for an unknown friend or kind, or with the
+  // network off.
+  function noteMoment(id, kind) {
+    return isId(id) && moment(id, kind);
+  }
+
+  // The longest rally with a friend (touches): it only ever goes up.
+  function noteBallRecord(id, n) {
+    if (!up() || !isId(id) || !Number.isInteger(n) || n < 1 || n > BALL_RECORD_MAX) return false;
+    const friend = store.get(id);
+    if (!friend) return false;
+    if (n > (friend.recordBall || 0)) {
+      store.update(id, { recordBall: n });
+      changed();
+    }
+    return true;
+  }
+
   // Messages for later phases (visits, the ball): handler(friendId, message).
   function on(type, handler) {
     if (typeof type !== "string" || typeof handler !== "function") return () => {};
@@ -1036,7 +1187,10 @@ function createFriendsService({
     }
   }
 
-  return { sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume, on, send, dispose };
+  return {
+    sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume,
+    noteMoment, noteBallRecord, on, send, dispose,
+  };
 }
 
 module.exports = { createFriendsService, parseAddress, listAddresses };

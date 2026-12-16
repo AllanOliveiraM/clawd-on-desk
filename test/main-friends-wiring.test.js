@@ -36,6 +36,7 @@ function harness(prefs = {}) {
     lanFriendsEnabled: false,
     lanFriendsName: "",
     lanFriendsVisits: true,
+    lanFriendsSpontaneous: true,
     petAccessory: { clawd: "cowboy-hat" },
     petTint: { clawd: "midnight" },
     ...prefs,
@@ -174,10 +175,12 @@ it("turning it on loads the service once, with its file, config, profile, scenes
   const o = h.options;
   assert.equal(o.filePath, path.join("/user-data", "lan-friends.json"));
 
-  assert.deepEqual({ ...o.getConfig() }, { enabled: true, name: "Clawd", visits: true });
+  assert.deepEqual({ ...o.getConfig() }, { enabled: true, name: "Clawd", visits: true, spontaneous: true });
   h.values.lanFriendsName = "Bolinha";
   h.values.lanFriendsVisits = false;
-  assert.deepEqual({ ...o.getConfig() }, { enabled: true, name: "Bolinha", visits: false });
+  h.values.lanFriendsSpontaneous = false;
+  assert.deepEqual({ ...o.getConfig() }, { enabled: true, name: "Bolinha", visits: false, spontaneous: false });
+  h.values.lanFriendsSpontaneous = true;
   h.values.companionEnabled = false;
   assert.equal(o.getConfig().enabled, false, "needs Clawd Alive");
   h.values.companionEnabled = true;
@@ -292,6 +295,17 @@ it("a visit gets the pet, our personality and the clawd art; one skit by name on
   h.values.theme = "calico";
   assert.equal(visits.hasArt("boxDrop"), false);
   assert.equal(visits.skit, null);
+
+  // He leaves on his own only when he may wander: roam or idle activities,
+  // never "Stay put". Read live.
+  assert.equal(visits.canWander(), false, "Stay put by default");
+  h.values.freeRoam = true;
+  assert.equal(visits.canWander(), true);
+  h.values.freeRoam = false;
+  h.values.idleActivities = true;
+  assert.equal(visits.canWander(), true);
+  h.values.idleActivities = false;
+  assert.equal(visits.canWander(), false);
 
   const dev = harness({ lanFriendsEnabled: true });
   dev.ctx.process.env.CLAWD_FRIENDS_SKIT = "coffee";

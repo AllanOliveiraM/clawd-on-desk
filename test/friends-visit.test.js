@@ -361,7 +361,7 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
   ids.forEach((id, index) => {
     const node = {
       id, can: { host: true, travel: true }, guests: [], changes: 0, personality: "balanced", deaf: false, noVisits: new Set(),
-      offline: new Set(), refused: [], refusedThrows: false,
+      offline: new Set(), refused: [], refusedThrows: false, levels: {}, visited: [],
     };
     nodes[id] = node;
     if (manual.includes(id)) return;
@@ -372,7 +372,10 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
       send: (to, message) => deliver(id, to, message),
       isOnline: (to) => !!nodes[to] && !down.has(pair(id, to)) && !node.offline.has(to),
       getFriend: (friendId) => (ids.includes(friendId) && friendId !== id
-        ? { id: friendId, name: `Clawd ${friendId.slice(0, 2)}`, look: { head: "beanie" }, personality: "balanced", visits: !node.noVisits.has(friendId) }
+        ? {
+          id: friendId, name: `Clawd ${friendId.slice(0, 2)}`, look: { head: "beanie" }, personality: "balanced",
+          visits: !node.noVisits.has(friendId), level: node.levels[friendId] || 0,
+        }
         : null),
       pet: node.pet,
       openGuest: (options) => {
@@ -390,6 +393,7 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
         node.refused.push([friendId, reason]);
         if (node.refusedThrows) throw new Error("bubble broke");
       },
+      onVisited: (friendId) => node.visited.push(friendId),
       personality: () => node.personality,
       hasArt: has,
       skit,
@@ -1552,4 +1556,57 @@ test("dispose() of a host that only expected a guest tells him not to come", asy
   assert.deepEqual(w.sent(B).map((m) => [m.t, m.visitId]), [["visit-yes", "v1"], ["visit-cancel", "v1"]]);
   assert.equal(w.nodes[B].pet.socialFlag, false);
   assert.equal(w.clock.count(B), 0);
+});
+
+// ── phase C: friendship ──
+
+test("a visit that really happened is told once on each side; one that never began is not", async () => {
+  const w = world();
+  const a = w.nodes[A];
+  const b = w.nodes[B];
+  assert.deepEqual(a.visits.go(B), { ok: true });
+  assert.ok(await until(w, () => idle(a) && idle(b)));
+  assert.deepEqual([a.visited, b.visited], [[B], [A]]);
+
+  // Refused, or taken back before the box closed: no visit.
+  b.can.host = false;
+  assert.deepEqual(a.visits.go(B), { ok: true });
+  assert.ok(await until(w, () => idle(a) && idle(b)));
+  b.can.host = true;
+  assert.deepEqual(a.visits.go(B), { ok: true });
+  await w.clock.advance(2 * LATENCY_MS);
+  assert.equal(a.visits.recall(), true);
+  assert.ok(await until(w, () => idle(a) && idle(b)));
+  assert.deepEqual([a.visited, b.visited], [[B], [A]]);
+
+  // Called back from inside the box: it happened, short as it was.
+  await midVisit(w);
+  assert.equal(a.visits.recall(), true);
+  assert.ok(await until(w, () => idle(a) && idle(b)));
+  assert.deepEqual([a.visited, b.visited], [[B, B], [A, A]]);
+
+  // dispose() is the app or the network going away: no visit to count.
+  await midVisit(w);
+  a.visits.dispose();
+  b.visits.dispose();
+  assert.deepEqual([a.visited, b.visited], [[B, B], [A, A]]);
+});
+
+test("the host plans with his own friendship level: hug from Friends (level 2) on", async () => {
+  // Art for hello and the hug only: the plan is hello, then hug if allowed.
+  const has = (key) => ["greet", "greetLeft", "walkCurious", "walkBouncy", "petting"].includes(key);
+  for (const [level, skits] of [[0, ["hello"]], [1, ["hello"]], [2, ["hello", "hug"]], [3, ["hello", "hug"]]]) {
+    const w = world({ has });
+    w.nodes[B].levels[A] = level; // the host's level decides; the traveler's is not asked
+    w.nodes[A].levels[B] = 3 - level;
+    assert.deepEqual(w.nodes[A].visits.go(B), { ok: true });
+    assert.ok(await until(w, () => idle(w.nodes[A]) && idle(w.nodes[B])));
+    assert.deepEqual(w.sent(B, "visit-home")[0].skits, skits, `level ${level}`);
+    if (level >= 2) {
+      const guest = w.nodes[B].guests[0];
+      assert.ok(guest.acts.some((act) => act.kind === "walk" && act.style === "bouncy" && act.place === "close"), "he comes close");
+      assert.ok(w.nodes[B].pet.plays.some((scene) => scene.key === "petting" && scene.loopMs === 2600));
+    }
+    assert.deepEqual(w.violations(), []);
+  }
 });
