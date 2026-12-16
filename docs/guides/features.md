@@ -13,6 +13,14 @@
 - **Drag from any state** — grab Clawd anytime (Pointer Capture prevents fast-flick drops), release to resume
 - **Mini mode** — drag to right edge or right-click "Mini Mode"; Clawd hides at screen edge with peek-on-hover, mini alerts/celebrations, and parabolic jump transitions
 
+## Wardrobe
+
+- **Dress Clawd** — right-click him → `Wardrobe…`, or `Settings…` → `Wardrobe`. Hats, glasses, things for the neck, capes and wings, a cigarette and body colors, one per category. Pointing at a piece tries it on in the preview; clicking puts it on, here and on the desktop, and clicking again takes it off
+- **Looks** — `Surprise me` picks something at random, `Take everything off` undoes it all, and up to 12 looks can be saved under a name and worn again with one click
+- **He takes care of his things** — the pieces follow his body in almost every animation, and the glasses follow his eyes. Glasses, scarf and cape come off when he sleeps, and everything comes off in a few special poses
+- **Earned pieces** — six of them start locked and say what they take, with the count so far: balloon (30 days together), crown (100 days), gold medal (100 finished tasks), hero cape (500), angel wings (100 petting sessions) and aviators (100 flights). Clawd Alive and its memory do the counting; the party bubble of that milestone offers to put the piece on. Once earned, a piece stays his, even after the memories are reset
+- **Only Clawd** — the other themes keep their hats and colors under `Settings…` → `Theme`
+
 ## Clawd Alive (opt-in)
 
 - **Off by default** — turn it on in `Settings…` → `Pet` → `Personality & behavior`. With it off, nothing is computed, read, or written

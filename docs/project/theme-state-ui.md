@@ -333,6 +333,14 @@ Mini 状态映射：
 - 原因不是 HTTP 缓存，而是 Chromium 会复用同 URL SVG 的文档与 CSS 动画时间线；`forwards` 的一次性动画第二次加载时会直接停在末帧
 - 相关 dedup 逻辑必须比较规范化后的文件名，而不是带 query 的最终 URL
 
+### 衣橱（Wardrobe，仅内置 Clawd）
+
+- 槽位共五个：`head` / `mouth`（原有）加 `eyes` / `neck` / `back`，同一个 `pet-accessory-slots-change` 快照原子下发（`src/pet-accessory-state.js` 的 `SLOT_NAMES`）。绘制顺序：back（永远在身后）→ 宠物 → neck → eyes → head → mouth
+- `src/pet-wearables.js` 是目录与几何的唯一来源：所有 Clawd 动画共用「身体坐标」，一件衣物画一次即可，附着点由 head 槽的 `followTarget` 推导（`deriveWearableAttachments`）；主题侧只需 `customization.wearables` 的 `follow` / `hide`
+- 眼镜除了跟随身体，还跟随视线：`src/pet-accessory-gaze.js` 在每个 SVG 里找到那对眼睛，取两眼中点相对身体的位移（眨眼不影响），留一点余量后平移 `eyes` 槽；找不到眼睛的画面保持在身体默认位置
+- `src/pet-wardrobe.js` 是纯逻辑（换装、保存的搭配、解锁）。`petWearables` / `petOutfits` / `petWardrobeEarned` 都是 `commandOnly`，只能经 `setPetLook` / `savePetOutfit` / `deletePetOutfit` / `earnPetPieces` 写入；一次换装一次 commit，只写真正变化的键
+- 解锁来自 Clawd Alive 记忆（`src/companion-memories.js` 的里程碑），main 在启动时、每次 mood nudge（最多 5 s 一次）和里程碑气泡之前检查；得到的衣物不会因重置记忆而收回
+
 ### Clawd Alive（陪伴系统，默认关闭）
 
 - 主进程里的 `companion-runtime`（arbiter）是唯一决定「陪伴意图」的地方：由现有 tick 在 idle 块里调用，没有新的 timer / 轮询；`companionEnabled=false` 时所有钩子直接回到原路径，不计算、不读写文件

@@ -1,4 +1,4 @@
-> **Este é o Clawd Alive, um fork de fã** do [rullerzhou-afk/clawd-on-desk](https://github.com/rullerzhou-afk/clawd-on-desk). Ele acompanha o app oficial e acrescenta um pet com humor, memórias e travessuras, além de algumas correções para Linux e GNOME.
+> **Este é o Clawd Alive, um fork de fã** do [rullerzhou-afk/clawd-on-desk](https://github.com/rullerzhou-afk/clawd-on-desk). Ele acompanha o app oficial e acrescenta um pet com humor, memórias, travessuras e guarda-roupa, além de algumas correções para Linux e GNOME.
 >
 > **Ubuntu / Debian (x64):** [baixe o `.deb` mais recente](https://github.com/AllanOliveiraM/clawd-on-desk/releases/latest/download/clawd-alive-amd64.deb) e rode `sudo apt install ./clawd-alive-amd64.deb`. Ele substitui o pacote oficial e mantém as suas configurações. Ligue a parte nova em `Configurações…` → `Pet` → `Personalidade e comportamento`. Para Windows e macOS, use o app oficial abaixo.
 
