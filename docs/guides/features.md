@@ -23,7 +23,10 @@
 - **Seeing the cursor on GNOME Wayland (optional)** — the app normally sees the cursor only over its own windows there. In `Settings…` → `Pet` → `Personality & behavior`, install the small GNOME extension with one click, log out and back in, and Clawd's eyes and mischief follow the cursor across the whole desktop. It shares the position over a private socket, only while Clawd Alive is on, and needs no other setup. Moving the mouse still doesn't stop his walks
 - **Going to a session on GNOME Wayland** — with the same extension, clicking a session in the pet, the HUD, the Dashboard or a permission bubble brings its window to the front, also from another workspace. An editor with several windows open gets the one whose title names the session's folder. It works with Clawd Alive off too
 - **Autonomy** — mood shapes which idle activities and Free Roam walks happen (the existing `When idle` mode still decides: `Stay put` keeps Clawd in place); Clawd learns a favorite resting spot from where you drop it after a drag
-- **Local and private** — only mood, familiarity, and the resting spot are saved, in `companion-state.json` under the app's data folder (never mouse history, code, prompts, or window titles). Agent work always takes priority over these moments
+- **Memories** — Clawd counts days together, finished tasks, petting sessions, flights and the gifts he dragged in. Round numbers (7, 30, 100 and 365 days; 10, 100, 500… of the rest) get a party with cake, once, at the next free moment, and the mood card shows the counts
+- **Feels the flight** — with `Gravity` on, throw him: he lands dizzy when it was a hard one, then shows what he thought of it. Playful and curious pets ask for more, shy ones do not, and after a few throws in a row everybody has had enough
+- **Shares your work** — a finished task makes him proud and a little tired, so a long day shows in his energy
+- **Local and private** — only mood, familiarity, the resting spot and those counts are saved, in `companion-state.json` under the app's data folder (never mouse history, code, prompts, window titles, or what a task was about). Agent work always takes priority over these moments
 - **Theme art** — themes add visuals through an optional [`companionAnimations`](guide-theme-creation.md#companion-animations-optional) block; themes without it work unchanged
 - **Mood card** — while Clawd Alive is on, `Settings…` → `Pet` → `Personality & behavior` shows energy, contentment and familiarity bars, the current mood, the personality and how long ago you last interacted. It only updates while Settings is open
 - **Test mode** — a `Test animations` submenu in the pet's right-click menu plays any Clawd Alive animation the theme has, on demand, with Clawd Alive on. Packaged builds show it on **Shift + right-click**; development builds always show it. A walking moment walks first; agent work, permissions, DND, mini mode and sleep still win, and the menu shows why an item is blocked
@@ -39,6 +42,7 @@ Part of Clawd Alive, with its own switch: `Settings…` → `Pet` → `Personali
 - **Reach close** — walks to the top corner where the window close button lives (top right, top left on macOS) and reaches for it
 - **Wall** — walks to the nearest side edge and pushes on it or peeks over it
 - **Sit on the edge** — walks to the bottom edge and sits on it for a while
+- **With gravity on** — he only walks along the floor, so poke, reach close and sit on the edge stay out; walls and fetch still happen at the height he stands on
 - **Day rhythm** — a morning stretch or coffee (06:00–10:00) and a sleepy yawn at night (23:00–03:00), once per window
 - **Toy** — plays with a ball, yo-yo, or paper plane
 - **Welcome back** — celebrates when you return after a sleep of 10 minutes or more

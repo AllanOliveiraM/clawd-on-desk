@@ -1,3 +1,7 @@
+> **This is Clawd Alive, a fan fork** of [rullerzhou-afk/clawd-on-desk](https://github.com/rullerzhou-afk/clawd-on-desk). It follows the official app and adds a pet with moods, memories and mischief, plus a few fixes for Linux and GNOME.
+>
+> **Ubuntu / Debian (x64):** [download the latest `.deb`](https://github.com/AllanOliveiraM/clawd-on-desk/releases/latest/download/clawd-alive-amd64.deb), then `sudo apt install ./clawd-alive-amd64.deb`. It replaces the official package and keeps your settings. Turn the new part on in `Settings…` → `Pet` → `Personality & behavior`. For Windows and macOS, use the official app below.
+
 <p align="center">
   <img src="assets/icon.png" width="128" alt="Clawd">
 </p>
