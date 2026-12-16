@@ -2163,6 +2163,24 @@ describe("tick companion coordination", () => {
     assert.deepStrictEqual(idleFiles(), ["clawd-idle-look.svg"]);
   });
 
+  it("a visit holds the idle look between its scenes: a guest here, or away in his box", () => {
+    let held = true;
+    ctx.companion.holdsIdleLook = () => held;
+    start();
+    advance(1000);
+    assert.deepStrictEqual(idleFiles(), [], "no idle look of his own while the visit is on");
+    held = false;
+    advance(500);
+    assert.deepStrictEqual(idleFiles(), ["clawd-idle-look.svg"], "it comes once the visit is over");
+  });
+
+  it("an idle look is played as before when the hold cannot be read", () => {
+    ctx.companion.holdsIdleLook = () => { throw new Error("broken"); };
+    start();
+    advance(500);
+    assert.deepStrictEqual(idleFiles(), ["clawd-idle-look.svg"]);
+  });
+
   it("notifies the companion of each real idle entry but not after a walk", () => {
     let entries = 0;
     ctx.companion.noteIdleEntered = () => { entries++; };

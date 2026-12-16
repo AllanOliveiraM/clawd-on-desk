@@ -600,6 +600,10 @@ function runMainTickOnce() {
         && !(ctx.idleActivity && guarded(() => ctx.idleActivity.isAnimating(), false, "idleActivity.isAnimating"))
         // Clawd Alive: a companion beat owns the visual the same way.
         && !(ctx.companion && guarded(() => ctx.companion.isAnimating(), false, "companion.isAnimating"))
+        // Clawd Amigos: so does a visit, between its scenes too (a guest
+        // here, or he is away in his box).
+        && !(ctx.companion && typeof ctx.companion.holdsIdleLook === "function"
+          && guarded(() => ctx.companion.holdsIdleLook() === true, false, "companion.holdsIdleLook"))
         && elapsed >= MOUSE_IDLE_TIMEOUT
       ) {
         const choice = typeof ctx.getIdleVisualChoice === "function" ? ctx.getIdleVisualChoice() : null;

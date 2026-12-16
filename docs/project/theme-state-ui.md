@@ -372,7 +372,7 @@ Mini 状态映射：
   - 好友的场景从不被另一个好友场景打断，本机的里程碑派对也不会：两者播放时 `playSocial` 返回 false；要替换先 `stopSocial()`。伴侣自己的其他场景（淘气、节拍、抚摸）会被切掉。被切场景的 `onEnd(false)` 运行期间 `playSocial` 也返回 false，想重试要放到计时器里
   - 工作、关闭的测试 gate 或任何别的视觉立刻结束社交场景：main 每登记一次视觉请求（状态变化、点击和拖拽反应、刷新）就在微任务里调用 `checkSocial()`，tick 在所有状态下兜底
 - 出门（`startAway({ thrown, onAway, onEnded })` / `endAway()` / `isAway()`）：同一类社交场景，`boxIn`（被扔出去时省略）→ `boxAway` 循环（最多 240 s）→ `boxOut`。箱子合上、发出第一帧 `boxAway` 时 `onAway()` 一次；`onEnded(reason)` 一次：`home`（`endAway()` 叫他出来）、`timeout`（240 s 到）、`called`（工作、权限、点击或拖拽、DND、mini、Alive 关闭、`stopSocial` 或发送失败抢走了屏幕：他立刻在家，不播 `boxOut`）。爬进去时 `endAway()` 会让 `boxIn` 播完再 `boxOut`。菜单打开不收起箱子。单击箱子 = 叫他回来（`visit-recall` 后 `boxOut`）；抚摸箱子、拖拽、点击反应 = `called`；悬停什么也不做
-- 出门在外或有客人时（`setSocial(true)`）他不打瞌睡（`sleepClockMs` 为 0）、不走动，也不开始自己的任何场景（派对、淘气、节拍、欢迎、闲置活动），到期的等拜访结束再说
+- 出门在外或有客人时（`setSocial(true)`）他不打瞌睡（`sleepClockMs` 为 0）、不走动，不播 tick 的 20 s 随机 idle 动画（`holdsIdleLook()`，场景之间的空拍也一样），也不开始自己的任何场景（派对、淘气、节拍、欢迎、闲置活动），到期的等拜访结束再说
 - 拜访（规格 6.3，六种消息，主人那边上演全部）：
   - 顺序：旅行者 `visit-ask { visitId, mode: "box" }` → 主人 `visit-yes`（或 `visit-no { reason: busy | off }`）→ 旅行者播 `boxIn`，箱子合上后 `visit-start` → 主人开客人窗口：`boxDrop`、`boxOut`、`hello`、2–3 个场景、`boxIn`、`boxLift`、关窗口 → `visit-home { visitId, skits, hat: null }` → 旅行者在家播 `boxOut`。提前结束：`visit-cancel`（任一方，`visit-start` 之前）、`visit-recall`（旅行者，之后）；主人收到后客人快速离开，照常发 `visit-home`
   - 谁能接待（main 的 `canHostFriendsVisit`）：`lanFriendsVisits` 关为 `off`；主题不是 clawd 或有调试阻挡原因（DND、mini、权限气泡、agent 工作、拖拽、隐藏）为 busy；还没有客人时还要 `isPetFreeForIdle()`（菜单开着、快打瞌睡也算 busy），客人来了以后每 500 ms 只检查工作，所以主人打开自己的菜单不会赶走客人。谁能出门（`canTravelToFriend`）：clawd 主题、无阻挡原因、`isPetFreeForIdle()`，不看「接受拜访」。一次一个：出门的不接待，接待的不出门；两边同时请求时 id 小的去，另一个收到 `busy`

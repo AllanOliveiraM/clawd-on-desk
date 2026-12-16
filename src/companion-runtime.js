@@ -1449,6 +1449,12 @@ function createCompanionRuntime(options = {}) {
   // for the gate, during a visit (away, or a guest here), and for
   // ROAM_BREATHER_MS after any of these ended. Pure check of in-memory state
   // (no timer); always false with the feature off.
+  // The main tick's random idle look (src/tick.js) waits while he is away or
+  // has a guest: between a visit's scenes the screen is still the visit's.
+  function holdsIdleLook() {
+    return socialHeld();
+  }
+
   function holdsRoam() {
     if (disposed || !config.enabled) return false;
     if (isAnimating() || petSession || socialHeld()) return true;
@@ -1677,7 +1683,8 @@ function createCompanionRuntime(options = {}) {
   // - endAway() while he climbs in lets boxIn finish (no onAway), then boxOut.
   // - The open context menu closes canPlay, not the test gate: the box stays.
   // - While he is away, or with a guest (setSocial(true)), he neither dozes
-  //   off (sleepClockMs is 0) nor walks (holdsRoam), and starts none of his
+  //   off (sleepClockMs is 0), walks (holdsRoam) nor plays the tick's idle
+  //   look (holdsIdleLook), and starts none of his
   //   own scenes (party, mischief, beats, welcome, idle activities); whatever
   //   came due waits until the visit is over.
 
@@ -1907,6 +1914,7 @@ function createCompanionRuntime(options = {}) {
     noteIdleEntered,
     isAnimating: () => !disposed && isAnimating(),
     holdsRoam,
+    holdsIdleLook,
     sleepClockMs,
     sleepTimeoutMs,
     isUserBack,

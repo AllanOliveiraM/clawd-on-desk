@@ -305,6 +305,30 @@ test("a guest's scenes play with the pet held for them", () => {
   );
 });
 
+test("the main tick's idle look waits while he is away or has a guest, and only then", () => {
+  const env = harness({ keys: ["wave"] });
+  assert.equal(env.runtime.holdsIdleLook(), false, "home, nobody here");
+  env.runtime.setSocial(true);
+  assert.equal(env.runtime.holdsIdleLook(), true, "a guest here, between his scenes too");
+  env.runtime.setSocial(false);
+  assert.equal(env.runtime.holdsIdleLook(), false);
+  const trip = env.away();
+  env.advance(5000);
+  assert.equal(env.runtime.holdsIdleLook(), true, "in his box at a friend's");
+  env.runtime.endAway();
+  env.advance(2500);
+  assert.deepEqual(trip.seen, ["away", "home"]);
+  assert.equal(env.runtime.holdsIdleLook(), false, "home again");
+  // Alive off, or gone: the original tick answers, whatever the flag says.
+  env.runtime.setSocial(true);
+  env.runtime.configure({ enabled: false });
+  assert.equal(env.runtime.holdsIdleLook(), false, "Alive off");
+  env.runtime.configure({ enabled: true });
+  assert.equal(env.runtime.holdsIdleLook(), true);
+  env.runtime.dispose();
+  assert.equal(env.runtime.holdsIdleLook(), false, "disposed");
+});
+
 test("the right-click menu does not open the box", () => {
   const env = harness();
   const trip = env.away();
