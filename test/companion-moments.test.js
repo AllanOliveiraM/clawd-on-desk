@@ -144,7 +144,9 @@ describe("landing after a throw", () => {
 describe("milestones", () => {
   it("throws one party for the days already spent together, and says which", async () => {
     const env = harness({ memories: metDaysAgo(43) });
-    await env.run(6000);
+    await env.run(10000);
+    assert.deepEqual(env.files, [], "not while the app is still starting");
+    await env.run(10000);
     assert.deepEqual(env.files, ["party.svg"]);
     assert.deepEqual(env.milestones, [{ kind: "days", level: 30 }]);
     assert.equal(env.memories().days, 43);
@@ -162,6 +164,54 @@ describe("milestones", () => {
     env.gate = true;
     await env.run(20000);
     assert.deepEqual(env.milestones, [{ kind: "days", level: 7 }]);
+  });
+
+  it("a pet that is always walking stops for it at the end of the walk", async () => {
+    let walking = true;
+    const env = harness({ memories: metDaysAgo(43), options: { isRoamAnimating: () => walking } });
+    await env.run(16000);
+    assert.deepEqual(env.files, []);
+    assert.equal(env.runtime.holdsRoam(), true, "no next walk before the party");
+    walking = false;
+    await env.run(200);
+    assert.deepEqual(env.files, ["party.svg"], "right away, not at the next check");
+    await env.run(10000);
+    assert.equal(env.runtime.holdsRoam(), false);
+  });
+
+  it("a party cut short never happened: it comes again, and only then counts", async () => {
+    const env = harness({ memories: metDaysAgo(43) });
+    while (!env.files.length) await env.run(100);
+    await env.run(300);
+    env.gen += 1; // another visual takes the screen, as the app's own start does
+    await env.run(1000);
+    assert.deepEqual(env.milestones, []);
+    assert.equal(env.memories().last, null);
+    await env.run(20000);
+    assert.deepEqual(env.files, ["party.svg", "party.svg"]);
+    assert.deepEqual(env.milestones, [{ kind: "days", level: 30 }]);
+    await env.run(60000);
+    assert.equal(env.files.length, 2);
+  });
+
+  it("lets him finish landing first", async () => {
+    let walking = true;
+    const env = harness({ memories: metDaysAgo(43), options: { isRoamAnimating: () => walking } });
+    await env.run(16000);
+    env.runtime.noteLanding({ intensity: 0.9, thrown: true });
+    walking = false;
+    await env.run(12000);
+    assert.deepEqual(env.files, ["landDizzy.svg", "landCheer.svg", "party.svg"]);
+  });
+
+  it("leaving after the cake still counts", async () => {
+    const env = harness({ memories: metDaysAgo(43) });
+    while (!env.files.length) await env.run(100);
+    await env.run(1500);
+    env.gen += 1;
+    await env.run(60000);
+    assert.deepEqual(env.files, ["party.svg"]);
+    assert.equal(env.milestones.length, 1);
   });
 
   it("needs memory, autonomy, an idle mode and the art", async () => {

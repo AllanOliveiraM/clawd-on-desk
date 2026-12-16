@@ -106,6 +106,9 @@ const LANDING_SETTLE_MS = 450;
 const LANDING_MAX_WAIT_MS = 3000;
 const LANDING_DIZZY_INTENSITY = 0.5;
 const MILESTONE_CHECK_MS = 15000;
+// A party counts once it has been on screen this long. Cut short before that
+// (the app still starting, an agent, a drag), the milestone stays due.
+const PARTY_COUNTS_AFTER_MS = 1200;
 // Scenes that do not belong to mischief and play with it off.
 const OWN_SCENES = new Set(["land", "party"]);
 // Walks that end at another height: the close button, the cursor, the edge he
@@ -233,6 +236,7 @@ function createCompanionRuntime(options = {}) {
     hoverReadyAt = deadline(hoverReadyAt);
     nextMilestoneCheckAt = deadline(nextMilestoneCheckAt);
     if (landing) landing.at = cap(landing.at);
+    if (party) party.shownAt = cap(party.shownAt);
     for (const key of Object.keys(cooldownUntil)) cooldownUntil[key] = deadline(cooldownUntil[key]);
     const running = scenes.current();
     if (running && isNum(running.partStartedAt)) running.partStartedAt = cap(running.partStartedAt);
@@ -256,6 +260,8 @@ function createCompanionRuntime(options = {}) {
   let memories = createMemories(rawNow());
   let landing = null; // { at, opts } a throw that just touched down
   let nextMilestoneCheckAt = 0;
+  let party = null; // { scene, due, shownAt } playing, not counted yet
+  let partyDue = null; // a milestone waiting for the first free moment
   let cooldownUntil = {};
   let nextBeatAt = null;
   let forcedIntent = null;
@@ -755,15 +761,36 @@ function createCompanionRuntime(options = {}) {
   // The party waits for a free moment, however long that takes: a milestone
   // stays due until it was really celebrated.
   function celebrateMilestone() {
-    if (!memoryOn() || !config.autonomy || getIdleMode() === "none") return false;
     const t = now();
-    if (t < nextMilestoneCheckAt) return false;
-    nextMilestoneCheckAt = t + MILESTONE_CHECK_MS;
-    const due = dueMilestone(memories, t);
-    if (!due || !startOwnScene("party")) return false;
-    memories = celebrate(memories, due, t);
-    persist();
-    onMilestone(due);
+    if (party) {
+      if (scenes.current() !== party.scene || !isAnimating()) party = null; // cut short
+      else if (playing.committed) {
+        if (party.shownAt === null) party.shownAt = t;
+        if (t - party.shownAt >= PARTY_COUNTS_AFTER_MS) {
+          const { due } = party;
+          party = null;
+          if (memoryOn()) {
+            memories = celebrate(memories, due, t);
+            persist();
+            onMilestone(due);
+          }
+        }
+      }
+      return false;
+    }
+    if (!memoryOn() || !config.autonomy || getIdleMode() === "none") {
+      partyDue = null;
+      return false;
+    }
+    if (t >= nextMilestoneCheckAt) {
+      nextMilestoneCheckAt = t + MILESTONE_CHECK_MS;
+      partyDue = hasArt(getTheme(), "party") ? dueMilestone(memories, t) : null;
+    }
+    // Every tick from here: a pet on Free Roam is hardly ever free at the very
+    // moment of the check (holdsRoam keeps the next walk back meanwhile).
+    if (!partyDue || landing || !startOwnScene("party")) return false;
+    party = { scene: scenes.current(), due: partyDue, shownAt: null };
+    partyDue = null;
     return true;
   }
 
@@ -1376,6 +1403,7 @@ function createCompanionRuntime(options = {}) {
     if (isAnimating() || petSession) return true;
     const t = now();
     if (landing && t - landing.at <= LANDING_MAX_WAIT_MS) return true;
+    if (partyDue) return true;
     if (idleQueue && mischiefOn() && t - idleQueue.at <= IDLE_QUEUE_MAX_WAIT_MS) return true;
     return t < breatherUntil;
   }
@@ -1586,6 +1614,7 @@ function createCompanionRuntime(options = {}) {
     nextBeatAt = null;
     forcedIntent = null;
     landing = null;
+    partyDue = null;
     clearMischiefWork();
   }
 
@@ -1594,6 +1623,7 @@ function createCompanionRuntime(options = {}) {
     debugVisualWalk = false;
     collapseTwitchHit = null;
     landing = null;
+    partyDue = null;
     workPicks.clear();
     clearPetTimer();
     petSession = false;
@@ -1629,6 +1659,7 @@ function createCompanionRuntime(options = {}) {
       }
       advanceMood();
       nextBeatAt = null;
+      nextMilestoneCheckAt = now() + MILESTONE_CHECK_MS;
     }
     if (!config.memory && (!prev.enabled || prev.memory)) {
       memories = createMemories(now());
@@ -1652,7 +1683,8 @@ function createCompanionRuntime(options = {}) {
     state = advance(createInitialState(), now(), traits);
     restSpot = null;
     memories = createMemories(now());
-    nextMilestoneCheckAt = 0;
+    party = null;
+    nextMilestoneCheckAt = now() + MILESTONE_CHECK_MS;
     cooldownUntil = {};
     hoverReadyAt = 0;
     grids = new Map();
