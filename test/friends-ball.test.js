@@ -356,6 +356,23 @@ test("a miss: catchMiss at that height, then grumpy, and the friend cheers", asy
   assert.deepEqual([a.ballWindows(), b.ballWindows()], [0, 0]);
 });
 
+test("in a long rally the winner still cheers: his last poke is cut for it", async () => {
+  // Fast balls late in a rally land the friend's miss while our poke still
+  // plays: the cheer must not be refused for it.
+  // (The dice can aim a miss up to ball 13: past it the chance stays at 70%.)
+  for (const missAt of [9, 10, 11, 12, 13]) {
+    const { a, b, ended } = rallyPair({ missAt });
+    a.serve(b.id);
+    await ended;
+    const winner = missAt % 2 === 0 ? b : a;
+    const loser = winner === a ? b : a;
+    assert.equal(ended.values[0].winner, winner === a ? "a" : "b", `${missAt}`);
+    assert.deepEqual(winner.played.at(-1), ["landCheer"], `${missAt}: ${JSON.stringify(winner.played.slice(-3))}`);
+    assert.deepEqual(loser.played.at(-1).slice(-1), ["grumpy"], `${missAt}`);
+    assert.deepEqual([a.ballWindows(), b.ballWindows()], [0, 0]);
+  }
+});
+
 test("a rally called off midway ends on both sides with no score and no ball left", async (t) => {
   await t.test("work in the middle", () => {
     const { a, b, world } = rallyPair({ missAt: 60, auto: false });

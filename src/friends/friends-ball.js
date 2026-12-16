@@ -635,7 +635,10 @@ function createRally({
   }
 
   // The friend missed our ball: we won. He cheers.
+  // The friend missed: our last poke may still be playing (fast balls late
+  // in a rally), and the cheer must not be refused for it.
   function won(g, n) {
+    stopScene(g);
     finish(g, { n, winner: "me" });
     petDoes("playSocial", [{ key: "landCheer", once: true }], {});
   }
