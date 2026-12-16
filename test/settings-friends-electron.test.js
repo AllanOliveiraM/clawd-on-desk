@@ -1,11 +1,11 @@
 "use strict";
 
 const test = require("node:test");
-const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { assertFixtureFinished } = require("./helpers/electron-fixture");
 
 // CLAWD_FRIENDS_SHOTS=<folder> also saves what the page looks like at both sizes.
 test("the friends page shows the network and asks main for everything it does", { timeout: 60_000 }, (t) => {
@@ -28,7 +28,6 @@ test("the friends page shows the network and asks main for everything it does", 
   } finally {
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
-  assert.equal(result.status, 0,
-    [result.error && result.error.message, result.stdout, result.stderr].filter(Boolean).join("\n")
-      || `Electron exited ${result.status}`);
+  // A fixture that hung and was killed by the timeout must not pass.
+  assertFixtureFinished(result);
 });
