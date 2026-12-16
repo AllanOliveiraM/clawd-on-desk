@@ -996,6 +996,36 @@ test("the line is handed over only to one that proved the key", async (t) => {
   assert.deepEqual([a.count("online"), a.count("offline")], [1, 0]);
 });
 
+test("a friend waiting for its surviving line goes offline after 10 s without one", async (t) => {
+  const clock = makeClock();
+  const a = await makeLink(t, { clock });
+  const friend = createIdentity();
+  const id = identityId(friend.publicKey);
+  const pairKey = crypto.randomBytes(32).toString("base64");
+  assert.ok(a.store.add({ id, name: "F", publicKey: friend.publicKey, pairKey, address: null }));
+  const first = await rawFriend(t, a.port, id, pairKey);
+  assert.deepEqual(await a.next("online"), { id });
+  const pending = await rawFriend(t, a.port, id, pairKey, { prove: false });
+  first.ws.close(4000); // "I kept another line"
+  await first.closed;
+  await sleep(50);
+  assert.deepEqual(a.link.online(), [id], "waiting: still online");
+
+  // New lines that never prove keep coming: the wait must still end.
+  clock.advance(5_000);
+  const late = await rawFriend(t, a.port, id, pairKey, { prove: false });
+  clock.advance(4_999);
+  assert.equal(a.count("offline"), 0);
+  clock.advance(1);
+  assert.deepEqual([a.count("offline"), a.link.online()], [1, []], "offline 10 s after the line it kept was closed");
+  await within(pending.closed, 2000, "the line that never proved is closed");
+
+  // A line that proves later is simply a friend coming online again.
+  late.send(late.session.seal({ t: "ping" }));
+  assert.deepEqual(await a.next("online"), { id });
+  assert.deepEqual(a.link.online(), [id]);
+});
+
 test("unfriend closes every line to that friend", async (t) => {
   const { a, b } = await twoLinks(t);
   const pairKey = befriend(a, b);

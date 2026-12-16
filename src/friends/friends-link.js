@@ -148,8 +148,9 @@ function createFriendsLink({
   const conns = new Set(); // live connections
   const sessions = new Map(); // friend id -> the proven conn that carries the friendship
   // Friends still shown online after the peer closed their line with 4000:
-  // it kept another line, which has not proven its key here yet.
-  const limbo = new Set();
+  // it kept another line, which has not proven its key here yet. For one
+  // step (10 s) at most: id -> the timer that then says offline.
+  const limbo = new Map();
   const dials = new Map(); // friend id -> { target, tries, timer }
   const pairTries = new Map(); // remote ip -> times of pairing attempts
   // These two outlive stop(): turning Friends off and on must not let a
@@ -304,16 +305,33 @@ function createFriendsLink({
     return false;
   }
 
+  // True when the id was waiting there.
+  function leaveLimbo(id) {
+    if (!limbo.has(id)) return false;
+    cancel(limbo.get(id));
+    limbo.delete(id);
+    return true;
+  }
+
+  // The line the peer kept must prove itself within one step, like any line;
+  // lines that keep coming without proving anything do not hold it online.
+  function enterLimbo(id) {
+    leaveLimbo(id);
+    limbo.set(id, later(() => {
+      limbo.delete(id);
+      fire("offline", { id });
+    }, STEP_MS));
+  }
+
   // A line to a friend is gone: say offline, unless the peer closed it with
   // 4000 and the line it kept is still on its way here. Only a line that
   // proved the key ever carries the friendship.
   function lineGone(conn, id, remoteCode) {
     if (sessions.get(id) === conn) {
       sessions.delete(id);
-      if (remoteCode === CLOSE.DUPLICATE && hasLineFor(id)) limbo.add(id);
+      if (remoteCode === CLOSE.DUPLICATE && hasLineFor(id)) enterLimbo(id);
       else fire("offline", { id });
-    } else if (limbo.has(id) && !hasLineFor(id)) {
-      limbo.delete(id);
+    } else if (!hasLineFor(id) && leaveLimbo(id)) {
       fire("offline", { id });
     }
   }
@@ -483,7 +501,7 @@ function createFriendsLink({
       entry.tries = 0;
       entry.timer = cancel(entry.timer);
     }
-    if (!current && !limbo.delete(id)) fire("online", { id });
+    if (!current && !leaveLimbo(id)) fire("online", { id });
     return true;
   }
 
@@ -906,7 +924,7 @@ function createFriendsLink({
   }
 
   function online() {
-    return [...sessions.keys(), ...limbo];
+    return [...sessions.keys(), ...limbo.keys()];
   }
 
   function removeFriend(id) {
