@@ -27,6 +27,7 @@
 //     ctx.getRoamDelayMs(isFirst, baseMs) modulates the pause (clamped to
 //     [0.5×, 3×] base), ctx.pickPreferredTarget(args) proposes a target for
 //     unconstrained walks (clamped into the same band/fence; null → random;
+//     on the ground, with gravity on, only its x counts;
 //     edge mischief kinds use args.edgeBounds = work area ∩ fence instead),
 //     ctx.onWalkFinished({preferred}) reports each natural arrival (plus
 //     {mischief, reachedEdgeDistancePx} when the target carried a mischief
@@ -539,6 +540,26 @@ module.exports = function initRoam(ctx) {
         } else if (!insideX) forcedAxis = "horizontal";
         else if (!insideY) forcedAxis = "vertical";
       }
+      const pickGroundHookTarget = () => {
+        const floor = { yMin: bounds.y, yMax: bounds.y };
+        const edgeBounds = {
+          xMin: fenceRect ? Math.max(wa.x, fenceRect.left) : wa.x,
+          xMax: Math.min(wa.x + wa.width, fenceRect ? fenceRect.right : Infinity) - petW,
+          ...floor,
+        };
+        const target = pickHookTarget({
+          xMin, xMax, ...floor,
+          edgeBounds: edgeBounds.xMax >= edgeBounds.xMin ? edgeBounds : null,
+          bounds, size, fenceRect, wa,
+          minDist: axisMinDist(xMax - xMin, fenceAltersX),
+        });
+        if (!target) return target;
+        target.y = bounds.y;
+        target.grounded = true;
+        if (target.spot) target.spot.y = bounds.y;
+        if (target.overhang) Object.assign(target.overhang, { top: 0, bottom: 0 });
+        return target;
+      };
       const tryAxis = (axis, recovery) => {
         // recovery: this move exists to pull an out-of-fence coordinate back
         // inside (#810 round-3) — any non-zero legal displacement is enough.
@@ -617,6 +638,11 @@ module.exports = function initRoam(ctx) {
       // cannot be reached without leaving the ground, so roam holds.
       if (isGroundWalkOnly()) {
         if (forcedAxis === "vertical" || partialRecovery) return null;
+        // Clawd Alive may still choose where to go, never how high.
+        if (!constrainAxis && forcedAxis === null && xMax >= xMin) {
+          const hookTarget = pickGroundHookTarget();
+          if (hookTarget !== undefined) return hookTarget;
+        }
         return tryAxis("horizontal", forcedAxis === "horizontal");
       }
       if (forcedAxis) {
@@ -755,7 +781,7 @@ module.exports = function initRoam(ctx) {
     // to the walk's starting coordinate so every applied frame keeps exactly
     // one coordinate equal to the start — the moving axis still benefits from
     // the clamp. Non-constrained roams (axis undefined) are unaffected.
-    if (axis === "horizontal") {
+    if (axis === "horizontal" || target.grounded) {
       finalY = startY;
     } else if (axis === "vertical") {
       finalX = startX;

@@ -16,7 +16,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const START = new Date(2026, 11, 16, 12).getTime();
 const KEYS = ["landDizzy", "landCheer", "party", "grumpy", "shy", "petting", "fetchExitLeft", "fetchDuckLeft"];
 
-function harness({ personality = "playful", config = {}, keys = KEYS, memories = null, mode = "roam" } = {}) {
+function harness({ personality = "playful", config = {}, keys = KEYS, memories = null, mode = "roam", options = {} } = {}) {
   let t = START;
   let timers = [];
   const env = { state: "idle", gate: true, mode, gen: 0, files: [], milestones: [], saved: [], removed: 0 };
@@ -45,6 +45,7 @@ function harness({ personality = "playful", config = {}, keys = KEYS, memories =
       flush() {},
       remove: () => { env.removed += 1; },
     },
+    ...options,
   });
   env.runtime.configure({ enabled: true, personality, autonomy: true, interactions: true, memory: true, mischief: false, ...config });
   // Ticks every 100 ms, timers included, letting settlements through.
@@ -236,5 +237,36 @@ describe("memories on disk", () => {
     assert.equal(again.memories.metAt, START - 43 * DAY);
     assert.equal(again.memories.pets, 3);
     assert.deepEqual(again.restSpot, loaded.restSpot);
+  });
+});
+
+describe("on the ground (gravity on)", () => {
+  const AREA = { x: 0, y: 0, width: 1920, height: 1080 };
+  const walks = async (grounded) => {
+    const ids = new Set();
+    // Every autonomous pick over a long, very active evening.
+    for (let seed = 0; seed < 40; seed += 1) {
+      let n = seed;
+      const env = harness({
+        config: { mischief: true },
+        keys: ["reachClose", "sitEdge", "wallPushLeft", "wallPushRight", "fetchExitLeft", "fetchDuckLeft"],
+        options: { isGrounded: () => grounded, getHour: () => 15, random: () => { n = (n * 16807 + 11) % 2147483647; return n / 2147483647; } },
+      });
+      for (let i = 0; i < 60; i += 1) {
+        await env.run(10000);
+        const bounds = { x: 900, y: 900, width: 180, height: 180 };
+        const target = env.runtime.pickRoamTarget({
+          xMin: 100, xMax: 1600, yMin: 900, yMax: 900, bounds, size: { width: 180, height: 180 },
+          workArea: AREA, edgeBounds: { xMin: 0, xMax: 1740, yMin: 900, yMax: 900 }, displayId: 1,
+        });
+        if (target && target.mischief) ids.add(target.mischief);
+      }
+    }
+    return [...ids].sort();
+  };
+
+  it("he leaves out what is up high and keeps the rest", async () => {
+    assert.deepEqual(await walks(false), ["fetch", "reachClose", "sitEdge", "wall"]);
+    assert.deepEqual(await walks(true), ["fetch", "wall"]);
   });
 });

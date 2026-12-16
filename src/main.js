@@ -6886,6 +6886,7 @@ const _companion = require("./companion-runtime").createCompanionRuntime({
       return null;
     }
   },
+  isGrounded: () => _gravity.isEnabled(),
   onMilestone: (milestone) => {
     nudgeCompanionMood();
     require("./companion-milestone-bubble").showMilestoneBubble(milestone, { updateBubble: _updateBubble, t, lang });

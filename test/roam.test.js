@@ -1526,6 +1526,48 @@ describe("gravity on: roam walks along the floor", () => {
     assert.deepStrictEqual(ctx._stateLog, []);
   });
 
+  it("gravity on: Clawd Alive chooses where along the floor, never how high", () => {
+    const asked = [];
+    const arrivals = [];
+    const ctx = makeCtx({
+      isGravityEnabled: () => true,
+      // Hands on the left wall: the window hangs 20 px past the work area.
+      pickPreferredTarget: (args) => {
+        asked.push(args);
+        return {
+          x: -20, y: 0, preferred: true, mischief: "wall", side: "left",
+          spot: { x: -20, y: 0 }, overhang: { left: 20, right: 0, top: 90, bottom: 0 },
+        };
+      },
+      pickWalkVisual: () => "walk-variant.svg",
+      onWalkFinished: (info) => arrivals.push(info),
+    });
+    const roam = roamModule(ctx);
+    roam.setEnabled(true);
+    walkOnce(roam);
+    assert.strictEqual(asked.length, 1);
+    assert.deepStrictEqual([asked[0].yMin, asked[0].yMax], [300, 300], "he is told there is no other height");
+    assert.ok(ctx._appliedBounds.length > 0 && ctx._appliedBounds.every((b) => b.y === 300));
+    assert.strictEqual(ctx._realBounds.x, -20, "as far as the art needs");
+    assert.deepStrictEqual(arrivals, [{ preferred: true, mischief: "wall", reachedEdgeDistancePx: 0 }]);
+  });
+
+  it("gravity on: without a proposal, or with the axis lock, the plain ground walk stays", () => {
+    mock.method(Math, "random", () => 0.99);
+    for (const [constrainAxis, proposal, calls] of [[false, null, 1], [true, { x: 5, y: 5, preferred: true }, 0]]) {
+      let asked = 0;
+      const ctx = makeCtx({ isGravityEnabled: () => true, pickPreferredTarget: () => { asked += 1; return proposal; } });
+      const roam = roamModule(ctx);
+      roam.setEnabled(true);
+      roam.setConstrainAxis(constrainAxis);
+      walkOnce(roam);
+      assert.strictEqual(asked, calls);
+      assert.ok(ctx._appliedBounds.length > 0 && ctx._appliedBounds.every((b) => b.y === 300));
+      assert.notStrictEqual(ctx._realBounds.x, 5);
+      roam.setEnabled(false);
+    }
+  });
+
   it("gravity off: walks exactly as without the gravity predicate", () => {
     mock.method(Math, "random", () => 0.99);
     const off = makeCtx({ isGravityEnabled: () => false });

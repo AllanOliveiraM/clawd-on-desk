@@ -108,6 +108,9 @@ const LANDING_DIZZY_INTENSITY = 0.5;
 const MILESTONE_CHECK_MS = 15000;
 // Scenes that do not belong to mischief and play with it off.
 const OWN_SCENES = new Set(["land", "party"]);
+// Walks that end at another height: the close button, the cursor, the edge he
+// sits on (its art hangs below the floor).
+const CLIMBING_WALKS = ["reachClose", "poke", "sitEdge"];
 // Test mode (spec 2026-11-04 §2): what the "Test animations" menu lists.
 // Fixed English labels (developer tool). Single-key ids play one theme key
 // (the variant) once; the rest are scenes, walks or previews.
@@ -195,6 +198,8 @@ function createCompanionRuntime(options = {}) {
     interruptRoam = () => {},
     // XWayland session (Ruling N1): searchMouse after 30 s, not 10 min.
     xwayland = false,
+    // Gravity on: he only walks along the floor, so nothing up high.
+    isGrounded = () => false,
     // Told { kind, level } when the party for a milestone starts.
     onMilestone = () => {},
     store = null,
@@ -600,7 +605,7 @@ function createCompanionRuntime(options = {}) {
       && acceptReaction("pounce", t) && startScene("pounce", { side: hit.side })) {
       return true;
     }
-    if (hit.id === "poke" && autonomous() && getIdleMode() === "roam" && !pendingWalk && !walkingMischief
+    if (hit.id === "poke" && !isGrounded() && autonomous() && getIdleMode() === "roam" && !pendingWalk && !walkingMischief
       && brain.isGlobalReady(t) && acceptReaction("poke", t)) {
       const keys = availableKeys(getTheme());
       if (keys.has("pokeLeft") || keys.has("pokeRight")) pendingWalk = { id: "poke", at: t, target: hit.target };
@@ -642,8 +647,10 @@ function createCompanionRuntime(options = {}) {
   function tryAutonomousMischief(keys) {
     if (pendingWalk || walkingMischief) return false;
     const t = now();
+    const reachable = mischiefAvailable(keys, false);
+    if (isGrounded()) for (const id of CLIMBING_WALKS) reachable.delete(id);
     const pick = brain.pickAutonomous({
-      traits, personality: config.personality, state, mode: "roam", available: mischiefAvailable(keys, false), now: t,
+      traits, personality: config.personality, state, mode: "roam", available: reachable, now: t,
       cursorUnseenMs: cursorUnseenMs(t), cursorUnseenMinMs: cursorUnseenMinMs(),
     });
     if (!pick) return false;
