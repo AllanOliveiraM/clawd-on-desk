@@ -415,7 +415,7 @@ function makePendingReleaseResponse(queue) {
 }
 
 describe("Linux package update routing", () => {
-  function externalFixture({ marker = "deb", env = {}, context = {}, openExternal } = {}) {
+  function externalFixture({ marker = "deb", env = {}, context = {}, openExternal, tag = "v1.4.0", requests = [], ...deps } = {}) {
     const bubbles = [];
     const opened = [];
     let factoryCalls = 0;
@@ -427,8 +427,12 @@ describe("Linux package update routing", () => {
       platform: "linux", resourcesPath: "/opt/Clawd/resources", env,
       fsImpl: { existsSync: () => false, readFileSync: () => marker },
       shell: { openExternal: async (url) => { opened.push(url); if (openExternal) await openExternal(url); } },
-      httpsGetImpl: makeLatestReleaseResponse({ tag_name: "v1.4.0", html_url: "https://untrusted.invalid" }),
+      httpsGetImpl: (options, callback) => {
+        requests.push(`${options.hostname}${options.path}`);
+        return makeLatestReleaseResponse({ tag_name: tag, html_url: "https://untrusted.invalid" })(options, callback);
+      },
       autoUpdaterFactory: () => { factoryCalls++; throw new Error("Unexpected updater construction"); },
+      ...deps,
     }));
     return { ctx, updater, bubbles, opened, factoryCalls: () => factoryCalls };
   }
@@ -449,6 +453,25 @@ describe("Linux package update routing", () => {
     assert.equal(f.opened.length, 2);
     assert.equal(f.factoryCalls(), 0);
     assert.ok(!f.bubbles.some((b) => ["ready", "downloading", "success"].includes(b.mode)));
+  });
+
+  it("a fork's deb looks at the fork's releases and never sends the user to the official APT source", async () => {
+    const { getUpdateSource } = require("../src/update-source");
+    const requests = [];
+    const updateSource = getUpdateSource({ clawdUpdateSource: { repository: "someone/clawd-on-desk", tagPrefix: "alive-" } });
+    const at = (version) => ({ ...makeDeps().app, getVersion: () => version });
+    const older = externalFixture({ tag: "alive-1.7.0.13", updateSource, requests, app: at("1.7.0+alive.12") });
+    await older.updater.checkForUpdates(true);
+    assert.deepEqual(requests, ["api.github.com/repos/someone/clawd-on-desk/releases/latest"]);
+    assert.deepEqual(older.opened, ["https://github.com/someone/clawd-on-desk/releases/latest"]);
+    const available = older.bubbles.find((b) => b.mode === "available");
+    assert.equal(available.actions[0].label, "Open Downloads");
+    assert.match(available.message, /v1\.7\.0\.13/);
+
+    const current = externalFixture({ tag: "alive-1.7.0.13", updateSource, app: at("1.7.0+alive.13") });
+    await current.updater.checkForUpdates(true);
+    assert.deepEqual(current.opened, []);
+    assert.equal(current.bubbles.at(-1).mode, "up-to-date");
   });
 
   it("deb scheduler primary uses APT and silent mode defers the same prompt", async () => {

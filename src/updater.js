@@ -5,8 +5,8 @@ const fs = require("fs");
 const electron = require("electron");
 const { redactSecrets } = require("./secret-redact");
 const { getUpdateInstallFormat } = require("./update-install-format");
+const { getUpdateSource } = require("./update-source");
 
-const RELEASES_LATEST_URL = "https://github.com/rullerzhou-afk/clawd-on-desk/releases/latest";
 const APT_GUIDE_URL = "https://apt.clawdondesk.com/";
 const DEPENDENCY_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const UPDATE_ERROR_DETAIL_MAX_LENGTH = 8 * 1024;
@@ -325,6 +325,10 @@ function initUpdater(ctx, deps = {}) {
     fsApi,
   });
   const usesExternalUpdate = installFormat === "deb" || installFormat === "manual";
+  const updateSource = deps.updateSource || getUpdateSource();
+  const releasesLatestUrl = updateSource.releasesUrl;
+  // The APT source only carries the official app.
+  const usesAptGuide = installFormat === "deb" && updateSource.official;
 
   let updateStatus = "idle";
   let updateCheckSnapshot = Object.freeze({ state: "idle" });
@@ -800,7 +804,7 @@ function initUpdater(ctx, deps = {}) {
   function extractLatestRedirectTag(location) {
     if (!location) return "";
     try {
-      const url = new URL(String(location), RELEASES_LATEST_URL);
+      const url = new URL(String(location), releasesLatestUrl);
       const match = /\/releases\/tag\/([^/?#]+)\/?$/.exec(url.pathname);
       return match ? decodeURIComponent(match[1]) : "";
     } catch {
@@ -812,7 +816,7 @@ function initUpdater(ctx, deps = {}) {
     return new Promise((resolve, reject) => {
       const req = httpsGet({
         hostname: "github.com",
-        path: "/rullerzhou-afk/clawd-on-desk/releases/latest",
+        path: `/${updateSource.repository}/releases/latest`,
         headers: {
           "User-Agent": "Clawd-on-Desk",
           Accept: "text/html,*/*",
@@ -851,7 +855,7 @@ function initUpdater(ctx, deps = {}) {
       if (lastReleaseEtag) headers["If-None-Match"] = lastReleaseEtag;
       const req = httpsGet({
         hostname: "api.github.com",
-        path: "/repos/rullerzhou-afk/clawd-on-desk/releases/latest",
+        path: `/repos/${updateSource.repository}/releases/latest`,
         headers,
       }, (res) => {
         // 304 Not Modified — drain and serve the cached release.
@@ -895,6 +899,12 @@ function initUpdater(ctx, deps = {}) {
   }
 
   async function fetchLatestRelease() {
+    const release = await fetchLatestReleaseAsTagged();
+    const version = updateSource.versionFromTag(release.tag_name);
+    return version === release.tag_name ? release : { ...release, tag_name: version };
+  }
+
+  async function fetchLatestReleaseAsTagged() {
     try {
       return await fetchLatestReleaseFromApi();
     } catch (err) {
@@ -1049,11 +1059,11 @@ function initUpdater(ctx, deps = {}) {
   }
 
   function availableUpdateCopy(mode) {
-    if (mode === "deb") return {
+    if (mode === "deb" && usesAptGuide) return {
       primaryLabel: t("updateWithApt", "Update with APT"),
       messageKey: t("updateAptMsg", "v{version} is released. Open the APT guide, quit Clawd, then update and reopen it. The APT source may take a few minutes to catch up."),
     };
-    if (mode === "manual") return {
+    if (mode === "manual" || mode === "deb") return {
       primaryLabel: t("openUpdateDownloads", "Open Downloads"),
       messageKey: t("updateManualLinuxMsg", "v{version} is released. Open the downloads page to update this installation manually."),
     };
@@ -1065,7 +1075,7 @@ function initUpdater(ctx, deps = {}) {
 
   async function openExternalUpdate(version) {
     try {
-      await shell.openExternal(installFormat === "deb" ? APT_GUIDE_URL : RELEASES_LATEST_URL);
+      await shell.openExternal(usesAptGuide ? APT_GUIDE_URL : releasesLatestUrl);
       // Opening instructions is not an installation. Keep the version pending
       // until startup reconciles it with the actually installed app version.
       hideBubble();
@@ -1232,7 +1242,7 @@ function initUpdater(ctx, deps = {}) {
     if (promptToken !== nativeArm64PromptToken || downloadedUpdate || installRequested) return true;
 
     if (action === "primary") {
-      shell.openExternal(asset.browser_download_url || RELEASES_LATEST_URL);
+      shell.openExternal(asset.browser_download_url || releasesLatestUrl);
       publishUpdateCheckSnapshot("idle");
       clearActiveCheck();
       rebuildMenus();
