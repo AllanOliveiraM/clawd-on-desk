@@ -240,3 +240,37 @@ test("a write failure warns without leaking anything", (t) => {
     assert.ok(!w.includes("SecretName") && !w.includes(f.publicKey) && !w.includes(f.pairKey) && !w.includes("192.168"));
   }
 });
+
+test("an unreadable file is never overwritten", (t) => {
+  const file = tmpFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const body = JSON.stringify({ version: 1, identity: createIdentity(), friends: [], blocked: [] });
+  fs.writeFileSync(file, body);
+  t.mock.method(console, "warn", () => {});
+  const orig = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (...args) => {
+    if (args[0] === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return orig(...args);
+  });
+  const store = createFriendsStore({ filePath: file });
+  store.identity();
+  store.add(makeFriend());
+  store.block("0123456789abcdef");
+  store.flush();
+  assert.equal(orig(file, "utf8"), body);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["friends.json"]);
+});
+
+test("a failed write is retried on the next flush", (t) => {
+  const file = tmpFile(t);
+  t.mock.method(console, "warn", () => {});
+  const store = createFriendsStore({ filePath: file });
+  const orig = fs.renameSync;
+  let fail = true;
+  t.mock.method(fs, "renameSync", (...a) => { if (fail) throw new Error("x"); return orig(...a); });
+  store.identity();
+  assert.equal(fs.existsSync(file), false);
+  fail = false;
+  store.flush();
+  assert.equal(fs.existsSync(file), true);
+});

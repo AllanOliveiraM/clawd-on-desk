@@ -122,12 +122,16 @@ function createFriendsStore(options = {}) {
       }
       text = fs.readFileSync(filePath, "utf8");
     } catch (error) {
-      if (!error || error.code !== "ENOENT") warn("Clawd: friends file could not be read", error);
+      if (!error || error.code !== "ENOENT") {
+        // The file may be fine but unreadable right now: never overwrite it.
+        readOnly = true;
+        warn("Clawd: friends file could not be read", error);
+      }
       return;
     }
     let raw;
     try {
-      raw = JSON.parse(text.replace(/^﻿/, ""));
+      raw = JSON.parse(text.replace(/^\uFEFF/, ""));
     } catch {
       raw = null;
     }
@@ -169,14 +173,17 @@ function createFriendsStore(options = {}) {
   function flush() {
     clearTimer_();
     if (!dirty || !filePath) return;
-    dirty = false;
-    if (readOnly || !identity) return;
+    if (readOnly || !identity) {
+      dirty = false;
+      return;
+    }
     const body = JSON.stringify({ version: FILE_VERSION, identity, friends, blocked });
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
       fs.renameSync(tmpPath, filePath);
+      dirty = false;
     } catch (error) {
       try { fs.unlinkSync(tmpPath); } catch {}
       warn("Clawd: friends could not be saved", error);
