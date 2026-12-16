@@ -566,10 +566,11 @@ test("the wardrobe page gets its pieces as plain data", async () => {
   assert.ok(wardrobe.pieces.some((piece) => piece.slot === "neck" && piece.id === "scarf"));
 });
 
+// The same shape as the service's own off snapshot (friends-service.test.js).
 const FRIENDS_OFF = {
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-  visit: { away: null, guest: null, underWay: false },
+  visit: { away: null, guest: null, underWay: false }, rally: null,
 };
 
 test("the friends page gets an off snapshot without the service, and the service only when it exists", async () => {

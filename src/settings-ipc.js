@@ -29,7 +29,7 @@ const CLEANUP_EXEMPT_AGENT_IDS = new Set(DEFAULT_INTEGRATION_INSTALLED_IDS);
 const friendsOffSnapshot = () => ({
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-  visit: { away: null, guest: null, underWay: false },
+  visit: { away: null, guest: null, underWay: false }, rally: null,
 });
 // These commands mutate trust material or persist facts learned from an SSH
 // transaction. They are main-process capabilities, not renderer commands.
