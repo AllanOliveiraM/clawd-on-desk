@@ -1193,10 +1193,14 @@ function createVisits({
     const t = trip;
     const ours = !!t && t.friendId === friendId && t.visitId === visitId;
     const hat = isHat(message.hat) ? message.hat : null;
+    const heist = Array.isArray(message.skits) && message.skits.includes("hatHeist");
     if (ours && !t.homeHeard) {
       t.homeHeard = true;
-      if (Array.isArray(message.skits) && message.skits.includes("hatHeist")) say(onHatTaken, friendId);
-      if (hat) wearFriendsHat(friendId, hat);
+      if (heist) say(onHatTaken, friendId);
+      // Only a hat he snatched in hatHeist comes home on his head; any other
+      // goes straight back, so its owner is not left bare-headed.
+      if (hat && heist) wearFriendsHat(friendId, hat);
+      else if (hat) tell(friendId, { t: "hat-back" });
     } else if (hat) {
       tell(friendId, { t: "hat-back" }); // for a trip that is over: straight back
     }

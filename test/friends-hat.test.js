@@ -676,6 +676,23 @@ test("a hat the traveler's catalogue does not know is ignored", async () => {
   }
 });
 
+test("a hat on a visit-home without hatHeist in its skits is not worn: it goes straight back", async () => {
+  // A friend's build that sends a hat it never snatched in a skit: our Clawd
+  // never comes home in it, and its owner gets it back at once.
+  const w = world({ manual: [B] });
+  const a = w.nodes[A];
+  assert.deepEqual(a.visits.go(B), { ok: true });
+  const visitId = w.sent(A, "visit-ask")[0].visitId;
+  w.say(B, A, { t: "visit-yes", visitId });
+  assert.ok(await until(w, () => w.sent(A, "visit-start").length === 1));
+  w.say(B, A, { t: "visit-home", visitId, skits: ["hello", "coffee"], hat: "crown" });
+  assert.ok(await until(w, () => idle(a)));
+  assert.deepEqual(heads(a), [], "he comes home in his own hat");
+  assert.deepEqual(a.loans, [], "no bubble about a borrowed hat");
+  assert.deepEqual(a.taken, []);
+  assert.equal(w.sent(A, "hat-back").length, 1, "the owner hears hat-back at once");
+});
+
 test("a hat on a visit-home we are not waiting for goes straight back", async () => {
   const w = world({ manual: [B] });
   const a = w.nodes[A];
