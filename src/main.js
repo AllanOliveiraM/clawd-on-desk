@@ -7381,6 +7381,8 @@ try {
       if (key === "petAccessory") noteFriendsHatChanged();
     });
   }
+  // The holiday hat on or off changes the hat he wears of his own too.
+  _settingsController.subscribeKey("holidayAccessoryEnabled", () => noteFriendsHatChanged());
 } catch (err) {
   console.warn("Clawd: friends subscribeKey failed:", err && err.message);
 }

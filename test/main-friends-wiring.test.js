@@ -496,7 +496,7 @@ it("the menu and the Settings page read the service when asked, never creating i
 it("prefs and the look reach the service; a quitting app starts nothing", async () => {
   const h = harness({ lanFriendsEnabled: true });
   await h.sync();
-  assert.deepEqual([...h.subscriptions.keys()].sort(), [...SYNC_KEYS, ...PROFILE_KEYS].sort());
+  assert.deepEqual([...h.subscriptions.keys()].sort(), [...SYNC_KEYS, ...PROFILE_KEYS, "holidayAccessoryEnabled"].sort());
   for (const key of SYNC_KEYS) {
     h.calls.length = 0;
     h.fire(key);
@@ -509,6 +509,10 @@ it("prefs and the look reach the service; a quitting app starts nothing", async 
     // A hat changed in the wardrobe calls off a hat between friends.
     assert.deepEqual(h.calls, key === "petAccessory" ? ["profile", "hat"] : ["profile"], key);
   }
+  // The holiday hat on or off changes the hat he wears of his own too.
+  h.calls.length = 0;
+  h.fire("holidayAccessoryEnabled");
+  assert.deepEqual(h.calls, ["hat"]);
   h.calls.length = 0;
   h.ctx._noteFriendsParty();
   assert.deepEqual(h.calls, ["party"]);
