@@ -656,6 +656,19 @@ const updateRegistry = {
   companionInteractions: requireBoolean("companionInteractions"),
   companionMischief: requireBoolean("companionMischief"),
   companionMemory: requireBoolean("companionMemory"),
+  // Clawd Amigos. Plain values: main.js turns the network on and off.
+  lanFriendsEnabled: requireBoolean("lanFriendsEnabled"),
+  lanFriendsVisits: requireBoolean("lanFriendsVisits"),
+  lanFriendsName(value) {
+    if (typeof value !== "string") return { status: "error", message: "lanFriendsName must be a string" };
+    if (value === "") return { status: "ok" };
+    // Required only for a real name, so nothing under friends/ loads while
+    // the feature is off and no name was ever set.
+    const { cleanName } = require("./friends/friends-protocol");
+    return cleanName(value) === value
+      ? { status: "ok" }
+      : { status: "error", message: "lanFriendsName must be a clean name of up to 24 characters" };
+  },
   keepSizeAcrossDisplays: {
     validate: requireBoolean("keepSizeAcrossDisplays"),
     effect(value, deps = {}) {

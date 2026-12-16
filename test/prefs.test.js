@@ -2705,6 +2705,31 @@ describe("idle behavior file normalization", () => {
   });
 });
 
+describe("Clawd Amigos prefs", () => {
+  it("friends start off, named after nobody, open to visits", () => {
+    const d = prefs.getDefaults();
+    assert.strictEqual(d.lanFriendsEnabled, false);
+    assert.strictEqual(d.lanFriendsName, "");
+    assert.strictEqual(d.lanFriendsVisits, true);
+  });
+
+  it("validates the three friends prefs", () => {
+    const ok = prefs.validate({ lanFriendsEnabled: true, lanFriendsName: "Bolinha 🦀", lanFriendsVisits: false });
+    assert.strictEqual(ok.lanFriendsEnabled, true);
+    assert.strictEqual(ok.lanFriendsName, "Bolinha 🦀");
+    assert.strictEqual(ok.lanFriendsVisits, false);
+    for (const bad of ["true", 1, null]) {
+      assert.strictEqual(prefs.validate({ lanFriendsEnabled: bad }).lanFriendsEnabled, false);
+      assert.strictEqual(prefs.validate({ lanFriendsVisits: bad }).lanFriendsVisits, true);
+    }
+    // 24 code points at most (an emoji is one), and only a string.
+    assert.strictEqual(prefs.validate({ lanFriendsName: "🦀".repeat(24) }).lanFriendsName, "🦀".repeat(24));
+    for (const bad of ["x".repeat(25), 7, null, ["Ana"]]) {
+      assert.strictEqual(prefs.validate({ lanFriendsName: bad }).lanFriendsName, "", String(bad));
+    }
+  });
+});
+
 describe("Clawd Alive companion prefs", () => {
   it("companionMischief defaults true and validates boolean", () => {
     assert.strictEqual(prefs.getDefaults().companionMischief, true);

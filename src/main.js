@@ -117,7 +117,7 @@ const {
   preparePetAccessorySlotsDelivery,
 } = require("./pet-accessory-state");
 const { WEARABLE_SLOTS, buildWearablePayloads, getRewardFor, getWearablesForTheme } = require("./pet-wearables");
-const { newlyEarned } = require("./pet-wardrobe");
+const { getLook, newlyEarned } = require("./pet-wardrobe");
 const {
   getEffectivePetAccessoryIdForTheme,
   createHolidayAccessoryRuntime,
@@ -4354,6 +4354,11 @@ function drainRemoteSshAndFeishuBeforeQuit() {
     feishuApprovalCloseDrains,
     (drain) => settleDrainWithin(drain, 5000),
   ));
+  // Clawd Amigos: says bye to every friend; settles within 500 ms.
+  if (_friends) {
+    drains.push(Promise.resolve(_friends.dispose())
+      .catch((err) => console.warn("Clawd friends: dispose failed:", err && err.code)));
+  }
   return Promise.allSettled(drains);
 }
 
@@ -6418,6 +6423,7 @@ function createWindow() {
     });
   }).catch(() => {});
   enqueueMobilePreviewReconcile(_settingsController.getSnapshot());
+  void syncFriends();
   startStaleCleanup();
   // Wait for renderer to be ready before sending initial state
   // If hooks arrived during startup, respect them instead of forcing idle
@@ -6932,6 +6938,8 @@ const _companion = require("./companion-runtime").createCompanionRuntime({
         void _settingsController.applyCommand("setPetLook", { themeId: theme && theme._id, look: { [slot]: id } });
       },
     });
+    // Friends online party along (Clawd Amigos).
+    noteFriendsParty();
   },
   store: require("./companion-store").createCompanionStore({
     filePath: path.join(app.getPath("userData"), "companion-state.json"),
@@ -6984,6 +6992,85 @@ try {
 // Convenience getters for mini state (used throughout main.js)
 Object.defineProperties(this || {}, {}); // no-op placeholder
 // Mini state is accessed via _mini getters in ctx objects below
+
+// ── Clawd Amigos: Clawds on the same network become friends (off by default) ──
+// Needs Clawd Alive. Nothing under src/friends/ is loaded until the network
+// first has to start; the service queues its own on / off requests.
+const FRIENDS_SYNC_KEYS = ["lanFriendsEnabled", "companionEnabled", "lanFriendsName", "lanFriendsVisits"];
+// What another Clawd sees of ours: the wardrobe, the theme and the personality.
+const FRIENDS_PROFILE_KEYS = ["petAccessory", "petMouthAccessory", "petTint", "petWearables", "theme", "companionPersonality"];
+let _friends = null;
+// The Settings page hooks in here; the menus are rebuilt on every change.
+let friendsChanged = () => {};
+function readFriendsConfig(snapshot) {
+  const read = snapshot && typeof snapshot === "object"
+    ? (key) => snapshot[key]
+    : (key) => _settingsController.get(key);
+  const name = read("lanFriendsName");
+  return {
+    enabled: read("lanFriendsEnabled") === true && read("companionEnabled") === true,
+    name: typeof name === "string" && name ? name : "Clawd",
+    visits: read("lanFriendsVisits") === true,
+  };
+}
+// Only the clawd theme has the wardrobe, and only it can host or travel.
+function readFriendsProfile() {
+  const config = readFriendsConfig();
+  const theme = getActiveTheme();
+  const onClawd = !!theme && theme._id === "clawd";
+  let mood = null;
+  try {
+    mood = _companion.getMoodSnapshot().label;
+  } catch {}
+  return {
+    name: config.name,
+    personality: _settingsController.get("companionPersonality"),
+    mood,
+    look: onClawd ? getLook(_settingsController.getSnapshot(), "clawd") : {},
+    visits: config.visits && onClawd,
+  };
+}
+function ensureFriends() {
+  if (_friends) return _friends;
+  const { createFriendsService } = require("./friends/friends-service");
+  _friends = createFriendsService({
+    filePath: path.join(app.getPath("userData"), "lan-friends.json"),
+    getConfig: () => readFriendsConfig(),
+    getProfile: readFriendsProfile,
+    playSocial: (parts, opts) => _companion.playSocial(parts, opts),
+    bubble: { updateBubble: _updateBubble, t, getLang: () => lang },
+    onChange: () => {
+      friendsChanged();
+      rebuildAllMenus();
+    },
+  });
+  return _friends;
+}
+function syncFriends() {
+  if (isQuitting) return Promise.resolve();
+  // Off and never started: stays unloaded.
+  if (!_friends && !readFriendsConfig().enabled) return Promise.resolve();
+  return ensureFriends().sync();
+}
+function noteFriendsProfileChanged() {
+  if (_friends) _friends.noteProfileChanged();
+}
+function noteFriendsParty() {
+  if (_friends) _friends.noteParty();
+}
+try {
+  for (const key of FRIENDS_SYNC_KEYS) {
+    _settingsController.subscribeKey(key, () => {
+      void syncFriends();
+      if (key === "lanFriendsName" || key === "lanFriendsVisits") noteFriendsProfileChanged();
+    });
+  }
+  for (const key of FRIENDS_PROFILE_KEYS) {
+    _settingsController.subscribeKey(key, () => noteFriendsProfileChanged());
+  }
+} catch (err) {
+  console.warn("Clawd: friends subscribeKey failed:", err && err.message);
+}
 
 // ── Theme switching ──
 //

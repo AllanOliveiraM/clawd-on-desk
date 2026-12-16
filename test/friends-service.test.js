@@ -1,0 +1,802 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createFriendsService } = require("../src/friends/friends-service");
+const { createIdentity, identityId } = require("../src/friends/friends-channel");
+const { createFriendsLink } = require("../src/friends/friends-link");
+const { createTranslator } = require("../src/i18n");
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check, ms = 4000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await sleep(10);
+  }
+}
+
+// Timers a test moves by hand.
+function makeClock(start = 1_000_000) {
+  let t = start;
+  let pending = [];
+  return {
+    now: () => t,
+    timers: {
+      setTimeout: (fn, ms) => {
+        const h = { fn, at: t + Math.max(0, ms || 0), unref() {} };
+        pending.push(h);
+        return h;
+      },
+      clearTimeout: (h) => { pending = pending.filter((p) => p !== h); },
+    },
+    pending: () => pending.length,
+    advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        const due = pending.filter((p) => p.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        pending = pending.filter((p) => p !== due);
+        t = due.at;
+        due.fn();
+      }
+      t = end;
+    },
+  };
+}
+
+function fakeUpdateBubble() {
+  const b = {
+    visible: false,
+    shown: [],
+    hides: 0,
+    resolve: null,
+    getBubbleWindow: () => ({ isDestroyed: () => false, isVisible: () => b.visible }),
+    showUpdateBubble(payload) {
+      if (b.resolve) b.settle({ action: payload.defaultAction, source: "closed" });
+      b.shown.push(payload);
+      b.visible = true;
+      return new Promise((resolve) => { b.resolve = resolve; });
+    },
+    settle(answer) {
+      const resolve = b.resolve;
+      b.resolve = null;
+      if (resolve) resolve(answer);
+    },
+    click(action) {
+      b.visible = false;
+      b.settle({ action, source: "user" });
+    },
+    hideUpdateBubble() { b.visible = false; b.hides += 1; },
+    hideForPolicy() {
+      const current = b.shown[b.shown.length - 1];
+      b.settle({ action: current && current.defaultAction, source: "policy" });
+      b.hideUpdateBubble();
+    },
+  };
+  return b;
+}
+
+function fakeLink(opts, hooks) {
+  const link = {
+    opts,
+    running: false,
+    port: null,
+    starts: 0,
+    stops: 0,
+    sent: [],
+    dials: [],
+    invites: [],
+    answers: [],
+    cancels: 0,
+    removed: [],
+    onlineIds: new Set(),
+    async start() {
+      link.starts += 1;
+      if (hooks.linkStart) await hooks.linkStart();
+      await null;
+      if (hooks.linkStartError) throw hooks.linkStartError;
+      link.running = true;
+      link.port = 23391;
+      return link.port;
+    },
+    stop() {
+      link.stops += 1;
+      // Like the real link: every line ends, each friend goes offline.
+      for (const id of [...link.onlineIds]) link.down(id);
+      link.running = false;
+      link.port = null;
+      return hooks.hangStop ? new Promise(() => {}) : Promise.resolve();
+    },
+    dial(o) { link.dials.push({ ...o }); return link.running; },
+    undial() { return true; },
+    invite(o) {
+      if (!link.running) return false;
+      link.invites.push({ ...o });
+      return true;
+    },
+    cancelInvite() { link.cancels += 1; return true; },
+    answerInvite(inviteId, accept) { link.answers.push([inviteId, accept]); return true; },
+    send(id, message) {
+      if (!link.running || !link.onlineIds.has(id)) return false;
+      link.sent.push({ id, message });
+      return true;
+    },
+    online() { return [...link.onlineIds]; },
+    removeFriend(id) {
+      link.removed.push(id);
+      link.onlineIds.delete(id);
+      return opts.store.remove(id);
+    },
+    up(id) { link.onlineIds.add(id); opts.emit("online", { id }); },
+    down(id) { link.onlineIds.delete(id); opts.emit("offline", { id }); },
+    emit(type, payload) { opts.emit(type, payload); },
+    messages(type) { return link.sent.filter((s) => s.message.t === type); },
+  };
+  return link;
+}
+
+function fakeDiscovery(opts, hooks) {
+  const d = {
+    opts,
+    running: false,
+    starts: 0,
+    stops: 0,
+    list: [],
+    async start() {
+      d.starts += 1;
+      if (hooks.discoveryStartError) throw hooks.discoveryStartError;
+      d.running = true;
+    },
+    stop() {
+      d.stops += 1;
+      d.running = false;
+      return Promise.resolve();
+    },
+    peers() { return d.running ? d.list.map((p) => ({ ...p })) : []; },
+    see(list) {
+      d.list = list;
+      opts.onChange();
+    },
+  };
+  return d;
+}
+
+function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-service-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const clock = makeClock();
+  const hooks = {};
+  const h = {
+    dir,
+    clock,
+    hooks,
+    filePath: path.join(dir, "lan-friends.json"),
+    config: { enabled, name, visits: true },
+    profile: { name, personality: "playful", mood: "content", look: {}, visits: true },
+    plays: [],
+    playResult: true,
+    bubble: fakeUpdateBubble(),
+    changes: 0,
+    link: null,
+    discovery: null,
+    links: 0,
+  };
+  h.service = createFriendsService({
+    filePath: h.filePath,
+    getConfig: () => ({ ...h.config }),
+    getProfile: () => ({ ...h.profile }),
+    playSocial: (parts) => {
+      h.plays.push(parts);
+      if (h.playError) throw h.playError;
+      return h.playResult;
+    },
+    bubble: { updateBubble: h.bubble, t: createTranslator(() => lang), getLang: () => lang },
+    onChange: () => { h.changes += 1; },
+    deps: {
+      timers: clock.timers,
+      now: clock.now,
+      createLink: (o) => {
+        h.links += 1;
+        h.link = fakeLink(o, hooks);
+        return h.link;
+      },
+      createDiscovery: (o) => {
+        h.discovery = fakeDiscovery(o, hooks);
+        return h.discovery;
+      },
+      networkInterfaces: () => ({
+        lo: [{ family: "IPv4", internal: true, address: "127.0.0.1" }],
+        eth0: [
+          { family: "IPv4", internal: false, address: "192.168.0.5" },
+          { family: "IPv6", internal: false, address: "fe80::5" },
+        ],
+      }),
+    },
+  });
+  h.store = () => h.link.opts.store;
+  h.selfId = () => h.store().identity().id;
+  t.after(() => h.service.dispose());
+  return h;
+}
+
+// A friend whose id sorts above or below ours, when asked.
+function newIdentity(h, side) {
+  for (;;) {
+    const identity = createIdentity();
+    const id = identityId(identity.publicKey);
+    if (!side || (side === "above" ? id > h.selfId() : id < h.selfId())) return { id, publicKey: identity.publicKey };
+  }
+}
+
+function befriend(h, name, { side, address = null } = {}) {
+  const { id, publicKey } = newIdentity(h, side);
+  assert.ok(h.store().add({ id, name, publicKey, pairKey: "c2VjcmV0", address }));
+  return { id, name };
+}
+
+const peer = (id, name, address = "192.168.0.40", port = 23390) => ({ id, name, address, port, lastSeen: 0 });
+
+test("off by default: nothing loads, the snapshot is empty", (t) => {
+  const h = setup(t, { enabled: false });
+  assert.deepEqual(h.service.snapshot(), {
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], invite: null, inviteResult: null, error: null,
+  });
+  assert.equal(h.link, null);
+});
+
+test("on and off ten times in a row ends at the last wish, with no port held", async (t) => {
+  const h = setup(t, { enabled: false });
+  // The first start is slow: every wish queues behind it.
+  let release;
+  h.hooks.linkStart = () => new Promise((resolve) => { release = resolve; });
+  h.config.enabled = true;
+  const calls = [h.service.sync()];
+  await flush();
+  for (let i = 1; i < 10; i += 1) {
+    h.config.enabled = i % 2 === 0;
+    calls.push(h.service.sync());
+  }
+  release();
+  await Promise.all(calls);
+  assert.equal(h.config.enabled, false);
+  assert.equal(h.link.running, false, "the port is free");
+  assert.equal(h.discovery.running, false);
+  assert.equal(h.link.starts, 1, "the queued wishes in between did nothing");
+  assert.equal(h.link.stops, 1);
+  assert.equal(h.service.snapshot().enabled, false);
+  assert.equal(h.service.snapshot().port, null);
+
+  h.hooks.linkStart = null;
+  const again = [];
+  for (let i = 0; i < 10; i += 1) {
+    h.config.enabled = i % 2 === 1;
+    again.push(h.service.sync());
+  }
+  await Promise.all(again);
+  assert.equal(h.link.running, true);
+  assert.equal(h.discovery.running, true);
+  assert.equal(h.links, 1, "one link for the life of the service");
+  const snap = h.service.snapshot();
+  assert.equal(snap.enabled, true);
+  assert.equal(snap.port, 23391);
+  assert.deepEqual(snap.addresses, ["192.168.0.5"]);
+  assert.deepEqual(h.discovery.opts.getSelf(), { id: h.selfId(), name: "Ana", port: 23391 });
+  h.config.name = "Bolinha";
+  assert.equal(h.discovery.opts.getSelf().name, "Bolinha", "the name is read when it is sent");
+  assert.equal(h.link.opts.getName(), "Bolinha");
+});
+
+test("nearby shows neither friends, blocked ids nor ourselves; the snapshot holds no keys or addresses", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const friend = befriend(h, "Bia", { address: "10.1.2.3:23390" });
+  const blocked = newIdentity(h).id;
+  h.store().block(blocked);
+  const stranger = newIdentity(h).id;
+  const changes = h.changes;
+  h.discovery.see([
+    peer(h.selfId(), "Me"),
+    peer(friend.id, "Bia", "10.9.9.9"),
+    peer(blocked, "Bad"),
+    peer(stranger, "Cid", "10.8.8.8", 23392),
+  ]);
+  assert.ok(h.changes > changes, "a change in the neighborhood is told");
+  const snap = h.service.snapshot();
+  assert.deepEqual(snap.nearby, [{ id: stranger, name: "Cid" }]);
+  assert.deepEqual(snap.friends.map((f) => f.id), [friend.id]);
+  const text = JSON.stringify(snap);
+  const record = h.store().get(friend.id);
+  for (const secret of [record.publicKey, record.pairKey, "10.1.2.3", "10.9.9.9", "10.8.8.8"]) {
+    assert.ok(!text.includes(secret), secret);
+  }
+});
+
+test("a change of clothes sends one profile after 2 s of quiet, with the final look", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  assert.deepEqual(h.link.messages("profile").map((s) => s.message), [{
+    t: "profile", name: "Ana", personality: "playful", mood: "content", look: {}, visits: true,
+  }], "our profile at once");
+  h.link.sent.length = 0;
+
+  h.profile.look = { head: "cowboy-hat" };
+  h.service.noteProfileChanged();
+  h.clock.advance(1000);
+  h.profile.look = { head: "party-hat", tint: "midnight" };
+  h.service.noteProfileChanged();
+  h.clock.advance(1999);
+  assert.equal(h.link.messages("profile").length, 0);
+  h.clock.advance(1);
+  const sent = h.link.messages("profile");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].message.look, { head: "party-hat", tint: "midnight" });
+  assert.equal(h.clock.pending() > 0, true, "the 15 s check is still there");
+});
+
+test("a profile received is kept for the friend; a new name updates the stored friend", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  const cid = befriend(h, "Cid");
+  const ze = befriend(h, "Zé");
+  h.link.up(ze.id);
+  h.link.up(cid.id);
+  h.link.emit("message", {
+    id: cid.id,
+    message: { t: "profile", name: "Cido", personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true },
+  });
+  assert.equal(h.store().get(cid.id).name, "Cido");
+  assert.deepEqual(h.service.snapshot().friends, [
+    { id: cid.id, name: "Cido", online: true, personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true },
+    { id: ze.id, name: "Zé", online: true, personality: null, mood: null, look: {}, visits: false },
+    { id: bia.id, name: "Bia", online: false, personality: null, mood: null, look: {}, visits: false },
+  ], "online first, then by name");
+});
+
+test("a wave received plays greet and shows '{name} waved', one bubble per friend per 30 s", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  const wave = () => h.link.emit("message", { id: bia.id, message: { t: "wave" } });
+
+  wave();
+  assert.deepEqual(h.plays, [[{ key: "greet" }]]);
+  assert.equal(h.bubble.shown.length, 1);
+  assert.ok(h.bubble.shown[0].title.includes("Bia"), h.bubble.shown[0].title);
+  assert.deepEqual(h.bubble.shown[0].actions, []);
+  h.clock.advance(10_000);
+  assert.equal(h.bubble.visible, false, "it closes itself");
+
+  wave(); // 10 s after the first
+  assert.equal(h.plays.length, 2, "he greets again");
+  assert.equal(h.bubble.shown.length, 1, "but no second bubble yet");
+  h.clock.advance(20_000);
+  wave();
+  assert.equal(h.bubble.shown.length, 2);
+  h.clock.advance(10_000);
+
+  // The scene was refused (he is working): nothing else happens.
+  h.playResult = false;
+  h.clock.advance(31_000);
+  wave();
+  assert.equal(h.plays.length, 4);
+  assert.equal(h.bubble.shown.length, 2);
+});
+
+test("waving at a friend sends a wave, or says offline", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  assert.deepEqual(await h.service.action({ op: "wave", id: bia.id }), { status: "error", message: "offline" });
+  h.link.up(bia.id);
+  assert.deepEqual(await h.service.action({ op: "wave", id: bia.id }), { status: "ok" });
+  assert.deepEqual(h.link.messages("wave").map((s) => s.id), [bia.id]);
+});
+
+test("noteParty sends party to everyone online; a party received plays at most once a minute per friend", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  const cid = befriend(h, "Cid");
+  befriend(h, "Dan"); // offline
+  h.link.up(bia.id);
+  h.link.up(cid.id);
+  h.service.noteParty();
+  assert.deepEqual(h.link.messages("party").map((s) => s.id).sort(), [bia.id, cid.id].sort());
+
+  const party = (id) => h.link.emit("message", { id, message: { t: "party" } });
+  party(bia.id);
+  assert.deepEqual(h.plays, [[{ key: "party" }]]);
+  h.clock.advance(30_000);
+  party(bia.id);
+  assert.equal(h.plays.length, 1, "not twice in a minute");
+  party(cid.id);
+  assert.equal(h.plays.length, 2, "another friend counts apart");
+  h.clock.advance(30_000);
+  party(bia.id);
+  assert.equal(h.plays.length, 3);
+  assert.equal(h.bubble.shown.length, 0, "no bubble for a party");
+});
+
+test("invite-address takes an address, a port or a .local name, and refuses the rest", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const invite = (address) => h.service.action({ op: "invite-address", address });
+  const cases = [
+    ["192.168.0.12", { address: "192.168.0.12", port: 23390 }],
+    ["192.168.0.12:23391", { address: "192.168.0.12", port: 23391 }],
+    ["nome.local", { address: "nome.local", port: 23390 }],
+    [" nome.local ", { address: "nome.local", port: 23390 }],
+    ["[fe80::1]", { address: "fe80::1", port: 23390 }],
+    ["[fe80::1]:23392", { address: "fe80::1", port: 23392 }],
+    ["fe80::1", { address: "fe80::1", port: 23390 }],
+  ];
+  for (const [address, expected] of cases) {
+    h.link.invites.length = 0;
+    assert.deepEqual(await invite(address), { status: "ok" }, address);
+    assert.deepEqual(h.link.invites, [expected], address);
+    await h.service.action({ op: "cancel-invite" });
+  }
+  h.link.invites.length = 0;
+  for (const bad of [
+    "http://x", "a b", "192.168.0.12:80", "192.168.0.12:1023", "192.168.0.12:65536", "", "host:", "[fe80::1",
+    "x".repeat(254), "a/b", "a_b", 42, null, "192.168.0.12:2339x",
+  ]) {
+    assert.deepEqual(await invite(bad), { status: "error", message: "bad-address" }, String(bad));
+  }
+  assert.equal(h.link.invites.length, 0);
+});
+
+test("without a port every Clawd port is tried until one answers", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  await h.service.action({ op: "invite-address", address: "192.168.0.12" });
+  for (const port of [23391, 23392, 23393, 23394]) {
+    h.link.emit("invite-result", { status: "unreachable" });
+    assert.equal(h.link.invites[h.link.invites.length - 1].port, port);
+    assert.equal(h.service.snapshot().inviteResult, null, "not over yet");
+  }
+  h.link.emit("invite-result", { status: "unreachable" });
+  assert.equal(h.link.invites.length, 5, "every port tried once");
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "unreachable" });
+
+  // The first answer that is not "unreachable" ends the search.
+  h.link.invites.length = 0;
+  await h.service.action({ op: "invite-address", address: "nome.local" });
+  assert.equal(h.service.snapshot().inviteResult, null, "a new invitation clears the last result");
+  h.link.emit("invite-code", { name: "Bia", code: "482913" });
+  assert.deepEqual(h.service.snapshot().invite, { name: "Bia", code: "482913" });
+  h.link.emit("invite-result", { status: "declined" });
+  assert.equal(h.link.invites.length, 1);
+  assert.equal(h.service.snapshot().invite, null);
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "declined", name: "Bia" });
+  h.clock.advance(10_000);
+  assert.equal(h.service.snapshot().inviteResult, null, "the result shows for 10 s");
+
+  await h.service.action({ op: "invite-address", address: "192.168.0.12:23390" });
+  h.link.emit("invite-result", { status: "unreachable" });
+  assert.equal(h.link.invites.length, 2, "a port given is the only one tried");
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "unreachable" });
+});
+
+test("inviting someone nearby, cancelling, and a result with a new friend", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const cid = newIdentity(h).id;
+  const bia = befriend(h, "Bia");
+  h.discovery.see([peer(cid, "Cid", "192.168.0.20", 23392), peer(bia.id, "Bia")]);
+  assert.deepEqual(await h.service.action({ op: "invite", id: cid }), { status: "ok" });
+  assert.deepEqual(h.link.invites, [{ address: "192.168.0.20", port: 23392 }]);
+  assert.deepEqual(await h.service.action({ op: "invite", id: bia.id }), { status: "error", message: "not-nearby" });
+  assert.deepEqual(await h.service.action({ op: "invite", id: "0123456789abcdef" }), { status: "error", message: "not-nearby" });
+
+  h.link.emit("invite-code", { name: "Cid", code: "482913" });
+  assert.deepEqual(await h.service.action({ op: "cancel-invite" }), { status: "ok" });
+  assert.equal(h.link.cancels, 1);
+  assert.equal(h.service.snapshot().invite, null);
+
+  await h.service.action({ op: "invite", id: cid });
+  h.link.emit("invite-result", { status: "crossed" });
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "crossed" });
+  h.link.emit("invite-result", { status: "accepted", friend: { id: cid, name: "Cid" } });
+  assert.deepEqual(h.service.snapshot().inviteResult, { status: "accepted", name: "Cid" });
+  assert.deepEqual(await h.service.action({ op: "nope" }), { status: "error", message: "unknown-op" });
+  assert.deepEqual(await h.service.action(null), { status: "error", message: "unknown-op" });
+});
+
+test("someone invites us: the bubble asks, it waits for a busy bubble, and a closed invite takes it away", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  h.link.emit("invite", { inviteId: "i1", name: "Bia", code: "482913" });
+  assert.equal(h.bubble.shown.length, 1);
+  assert.ok(h.bubble.shown[0].message.includes("482 913"));
+  h.bubble.click("accept");
+  await flush();
+  assert.deepEqual(h.link.answers, [["i1", true]]);
+
+  // An update prompt is up: the invite waits, and goes when it is closed.
+  h.bubble.visible = true;
+  h.link.emit("invite", { inviteId: "i2", name: "Bia", code: "111111" });
+  h.clock.advance(4000);
+  assert.equal(h.bubble.shown.length, 1);
+  h.link.emit("invite-closed", { inviteId: "i2" });
+  h.bubble.visible = false;
+  h.clock.advance(4000);
+  assert.equal(h.bubble.shown.length, 1, "never shown after it closed");
+
+  h.link.emit("invite", { inviteId: "i3", name: "Bia", code: "222222" });
+  assert.equal(h.bubble.shown.length, 2);
+  h.link.emit("invite-closed", { inviteId: "i9" });
+  assert.equal(h.bubble.visible, true, "another invite's close leaves it");
+  h.link.emit("invite-closed", { inviteId: "i3" });
+  await flush();
+  assert.equal(h.bubble.visible, false);
+  assert.deepEqual(h.link.answers, [["i1", true]], "a closed invite is not answered");
+
+  h.link.emit("invite", { inviteId: "i4", name: "Bia", code: "333333" });
+  h.bubble.click("decline");
+  await flush();
+  assert.deepEqual(h.link.answers, [["i1", true], ["i4", false]]);
+});
+
+test("who dials: the lower id for a friend nearby, anyone for a stored address unseen for 10 s", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const low = befriend(h, "Lo", { side: "below" });
+  const high = befriend(h, "Hi", { side: "above" });
+  const far = befriend(h, "Far", { address: "[fe80::1]:23392" });
+  const home = befriend(h, "Home", { side: "below", address: "10.0.0.7:23393" });
+  h.discovery.see([peer(low.id, "Lo", "192.168.0.30"), peer(high.id, "Hi", "192.168.0.31", 23391), peer(home.id, "Home")]);
+  assert.deepEqual(h.link.dials, [{ id: high.id, address: "192.168.0.31", port: 23391 }]);
+
+  h.clock.advance(15_000);
+  assert.deepEqual(h.link.dials.slice(1), [{ id: far.id, address: "fe80::1", port: 23392 }],
+    "unseen with an address: dialed; seen ones are not dialed twice");
+
+  // Home leaves the neighborhood: after 10 s unseen its stored address is dialed.
+  h.discovery.see([peer(low.id, "Lo", "192.168.0.30"), peer(high.id, "Hi", "192.168.0.31", 23391)]);
+  h.clock.advance(15_000);
+  assert.deepEqual(h.link.dials.slice(2), [{ id: home.id, address: "10.0.0.7", port: 23393 }]);
+
+  // Online friends are left alone; offline ones are dialed again.
+  h.link.dials.length = 0;
+  h.link.up(high.id);
+  h.link.down(high.id);
+  assert.deepEqual(h.link.dials, [{ id: high.id, address: "192.168.0.31", port: 23391 }]);
+  h.link.up(high.id);
+  h.clock.advance(60_000);
+  assert.equal(h.link.dials.filter((d) => d.id === high.id).length, 1);
+  assert.equal(h.link.dials.some((d) => d.id === low.id), false, "the lower id dials us");
+});
+
+test("remove and block", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  const cid = befriend(h, "Cid");
+  const stranger = newIdentity(h).id;
+  h.discovery.see([peer(stranger, "Eve")]);
+  h.link.up(cid.id);
+  h.link.emit("message", { id: cid.id, message: { t: "profile", name: "Cid", personality: "calm", mood: "tired", look: {}, visits: true } });
+
+  assert.deepEqual(await h.service.action({ op: "remove", id: bia.id }), { status: "ok" });
+  assert.deepEqual(h.link.removed, [bia.id]);
+  assert.equal(h.store().get(bia.id), null);
+  assert.deepEqual(await h.service.action({ op: "remove", id: bia.id }), { status: "error", message: "unknown" });
+
+  assert.deepEqual(await h.service.action({ op: "block", id: cid.id }), { status: "ok" });
+  assert.equal(h.store().isBlocked(cid.id), true);
+  assert.equal(h.store().get(cid.id), null);
+  assert.deepEqual(h.service.snapshot().friends, []);
+
+  assert.deepEqual(await h.service.action({ op: "block", id: stranger }), { status: "ok" }, "a stranger nearby");
+  assert.equal(h.store().isBlocked(stranger), true);
+  assert.deepEqual(h.service.snapshot().nearby, []);
+  assert.deepEqual(await h.service.action({ op: "block", id: "nope" }), { status: "error", message: "unknown" });
+
+  // The other side unfriended us.
+  const dan = befriend(h, "Dan");
+  h.store().remove(dan.id);
+  h.link.emit("friend-removed", { id: dan.id });
+  assert.deepEqual(h.service.snapshot().friends, []);
+});
+
+test("other message types reach on() handlers, and send() goes through the link", async (t) => {
+  const h = setup(t);
+  assert.equal(h.service.send("0123456789abcdef", { t: "visit-ask" }), false, "off");
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  const got = [];
+  const off = h.service.on("visit-ask", (id, message) => got.push([id, message]));
+  h.service.on("visit-ask", () => { throw new Error("a broken handler breaks nothing"); });
+  h.link.emit("message", { id: bia.id, message: { t: "visit-ask", visitId: "v1", mode: "box" } });
+  assert.deepEqual(got, [[bia.id, { t: "visit-ask", visitId: "v1", mode: "box" }]]);
+  off();
+  h.link.emit("message", { id: bia.id, message: { t: "visit-ask", visitId: "v2", mode: "box" } });
+  assert.equal(got.length, 1);
+  assert.equal(h.service.send(bia.id, { t: "visit-yes", visitId: "v1" }), true);
+  assert.deepEqual(h.link.messages("visit-yes").map((s) => s.id), [bia.id]);
+});
+
+test("a file that must not be touched keeps the network off", async (t) => {
+  const h = setup(t);
+  fs.writeFileSync(h.filePath, JSON.stringify({ version: 99 }));
+  await h.service.sync();
+  assert.equal(h.link === null || h.link.starts === 0, true);
+  const snap = h.service.snapshot();
+  assert.equal(snap.enabled, false);
+  assert.equal(snap.error, "read-only");
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.equal(h.service.snapshot().error, null);
+});
+
+test("no free port leaves everything stopped and says so", async (t) => {
+  const h = setup(t);
+  const warnings = [];
+  t.mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
+  h.hooks.linkStartError = Object.assign(new Error("listen EADDRINUSE 0.0.0.0:23394"), { code: "EADDRINUSE" });
+  await h.service.sync();
+  const snap = h.service.snapshot();
+  assert.equal(snap.enabled, false);
+  assert.equal(snap.error, "no-port");
+  assert.equal(snap.port, null);
+  assert.equal(h.discovery === null || h.discovery.starts === 0, true, "the search never started");
+  assert.deepEqual(await h.service.action({ op: "invite-address", address: "192.168.0.12" }), { status: "error", message: "off" });
+  assert.ok(warnings.every((w) => !w.includes("0.0.0.0")), "the error message is not logged");
+
+  h.hooks.linkStartError = null;
+  await h.service.sync();
+  assert.equal(h.service.snapshot().enabled, true);
+  assert.equal(h.service.snapshot().error, null);
+
+  // The search alone failing leaves the line up (friends by address still work).
+  h.config.enabled = false;
+  await h.service.sync();
+  h.hooks.discoveryStartError = Object.assign(new Error("bind"), { code: "EADDRINUSE" });
+  h.config.enabled = true;
+  await h.service.sync();
+  assert.equal(h.service.snapshot().enabled, true);
+  assert.equal(h.link.running, true);
+});
+
+test("dispose stops everything, says bye, clears every timer and ends in under 500 ms", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  h.link.up(bia.id);
+  h.link.emit("message", { id: bia.id, message: { t: "wave" } }); // a bubble with its timer
+  h.service.noteProfileChanged(); // a 2 s timer
+  await h.service.action({ op: "invite-address", address: "192.168.0.12:23390" });
+  h.link.emit("invite-result", { status: "declined" }); // a 10 s timer
+  h.bubble.visible = true;
+  h.link.emit("invite", { inviteId: "i1", name: "Bia", code: "482913" }); // a 2 s retry
+  assert.ok(h.clock.pending() >= 4);
+  h.hooks.hangStop = true; // a socket that never closes
+
+  const changes = h.changes;
+  const started = Date.now();
+  const first = h.service.dispose();
+  const second = h.service.dispose();
+  await Promise.all([first, second]);
+  assert.ok(Date.now() - started < 500, `${Date.now() - started} ms`);
+  assert.equal(h.link.stops, 1, "the link says bye to every friend");
+  assert.equal(h.discovery.stops, 1, "and the search says bye too");
+  assert.equal(h.clock.pending(), 0, "every timer cleared");
+  assert.equal(h.changes, changes, "nobody is told about a service that is gone");
+
+  h.hooks.hangStop = false;
+  await h.service.sync();
+  assert.equal(h.link.starts, 1, "a disposed service never starts again");
+  h.link.emit("message", { id: bia.id, message: { t: "wave" } });
+  assert.equal(h.plays.length, 1, "late events are ignored");
+});
+
+test("no name, address or code is ever logged", async (t) => {
+  const lines = [];
+  for (const method of ["log", "warn", "error", "info", "debug"]) {
+    t.mock.method(console, method, (...args) => lines.push(args.map(String).join(" ")));
+  }
+  const h = setup(t, { name: "SecretAna" });
+  h.hooks.discoveryStartError = Object.assign(new Error("bind 10.7.7.7 failed"), { code: "EADDRINUSE" });
+  await h.service.sync();
+  const bia = befriend(h, "SecretBia", { address: "10.6.6.6:23390" });
+  h.link.up(bia.id);
+  h.link.emit("message", { id: bia.id, message: { t: "wave" } });
+  h.link.emit("invite", { inviteId: "i1", name: "SecretCid", code: "482913" });
+  h.link.emit("invite-code", { name: "SecretDan", code: "135790" });
+  h.link.emit("invite-result", { status: "declined" });
+  await h.service.action({ op: "invite-address", address: "10.5.5.5" });
+  h.playError = new Error("SecretBia 10.6.6.6");
+  h.clock.advance(60_000);
+  h.link.emit("message", { id: bia.id, message: { t: "party" } });
+  h.link.emit("message", { id: bia.id, message: { t: "profile", name: "SecretBiaToo", personality: "calm", mood: "tired", look: {}, visits: true } });
+  await h.service.dispose();
+  for (const line of lines) {
+    for (const secret of ["Secret", "10.7.7.7", "10.6.6.6", "10.5.5.5", "482913", "482 913", "135790", bia.id]) {
+      assert.ok(!line.includes(secret), line);
+    }
+  }
+});
+
+// The real line and file on 127.0.0.1; only the multicast search is faked.
+test("two real Clawds: invite by address, become friends, swap profiles and wave", async (t) => {
+  const made = [];
+  const make = (name, personality) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-real-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const c = { name, plays: [], bubble: fakeUpdateBubble(), discovery: null, config: { enabled: true, name, visits: true } };
+    c.service = createFriendsService({
+      filePath: path.join(dir, "lan-friends.json"),
+      getConfig: () => ({ ...c.config }),
+      getProfile: () => ({ name, personality, mood: "content", look: { head: "party-hat" }, visits: true }),
+      playSocial: (parts) => { c.plays.push(parts); return true; },
+      bubble: { updateBubble: c.bubble, t: createTranslator(() => "pt-BR"), getLang: () => "pt-BR" },
+      onChange: () => {},
+      deps: {
+        createLink: (o) => { c.link = createFriendsLink(o); return c.link; },
+        createDiscovery: (o) => { c.discovery = fakeDiscovery(o, {}); return c.discovery; },
+      },
+    });
+    t.after(() => c.service.dispose());
+    made.push(c);
+    return c;
+  };
+  const ana = make("Ana", "playful");
+  const bia = make("Bia", "calm");
+  await ana.service.sync();
+  await bia.service.sync();
+  if (!ana.service.snapshot().port || !bia.service.snapshot().port) {
+    t.skip("no free Clawd port on this machine right now");
+    return;
+  }
+
+  assert.deepEqual(await ana.service.action({ op: "invite-address", address: `127.0.0.1:${bia.service.snapshot().port}` }), { status: "ok" });
+  await waitFor(() => bia.bubble.shown.length === 1 && ana.service.snapshot().invite !== null);
+  const { code } = ana.service.snapshot().invite;
+  assert.match(code, /^\d{6}$/);
+  assert.ok(bia.bubble.shown[0].message.includes(`${code.slice(0, 3)} ${code.slice(3)}`), "the same code on both screens");
+  bia.bubble.click("accept");
+
+  await waitFor(() => (ana.service.snapshot().inviteResult || {}).status === "accepted");
+  await waitFor(() => ana.service.snapshot().friends.some((f) => f.online && f.personality === "calm"));
+  await waitFor(() => bia.service.snapshot().friends.some((f) => f.online && f.personality === "playful"));
+  const biaId = ana.service.snapshot().friends[0].id;
+  const anaId = bia.service.snapshot().friends[0].id;
+  assert.deepEqual(ana.service.snapshot().friends[0], {
+    id: biaId, name: "Bia", online: true, personality: "calm", mood: "content", look: { head: "party-hat" }, visits: true,
+  });
+
+  assert.deepEqual(await ana.service.action({ op: "wave", id: biaId }), { status: "ok" });
+  await waitFor(() => bia.plays.length === 1);
+  assert.deepEqual(bia.plays[0], [{ key: "greet" }]);
+  await waitFor(() => bia.bubble.shown.length === 2);
+  assert.ok(bia.bubble.shown[1].title.includes("Ana"), bia.bubble.shown[1].title);
+
+  // Ana quits: the bye reaches Bia at once, and Ana is done well within 500 ms.
+  const started = Date.now();
+  await ana.service.dispose();
+  assert.ok(Date.now() - started < 500);
+  await waitFor(() => bia.service.snapshot().friends.every((f) => f.id !== anaId || !f.online), 1000);
+
+  // Bia on and off ten times: ends off, the link idle.
+  const calls = [];
+  for (let i = 0; i < 10; i += 1) {
+    bia.config.enabled = i % 2 === 1 ? false : true;
+    calls.push(bia.service.sync());
+  }
+  await Promise.all(calls);
+  assert.equal(bia.service.snapshot().enabled, false);
+  assert.equal(bia.service.snapshot().port, null);
+  assert.equal(made.length, 2);
+});

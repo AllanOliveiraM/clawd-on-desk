@@ -3874,6 +3874,27 @@ it("issue #1316: a platform rebuild preserves the original source nonce and dead
   }
 });
 
+describe("Clawd Amigos validators", () => {
+  it("friends switches require booleans", () => {
+    for (const key of ["lanFriendsEnabled", "lanFriendsVisits"]) {
+      assert.strictEqual(updateRegistry[key](true).status, "ok", key);
+      assert.strictEqual(updateRegistry[key](false).status, "ok", key);
+      for (const bad of ["true", 1, 0, null, undefined]) {
+        assert.strictEqual(updateRegistry[key](bad).status, "error", `${key} ${String(bad)}`);
+      }
+    }
+  });
+
+  it("the name is empty or already clean, 24 characters at most", () => {
+    for (const good of ["", "Bolinha", "Clawd", "Seu Zé 🦀", "🦀".repeat(24)]) {
+      assert.strictEqual(updateRegistry.lanFriendsName(good).status, "ok", good);
+    }
+    for (const bad of [" Bolinha", "Bolinha ", "Bo  linha", "Bo\nlinha", "Bo\u202elinha", "x".repeat(25), "   ", 7, null, undefined, {}]) {
+      assert.strictEqual(updateRegistry.lanFriendsName(bad).status, "error", JSON.stringify(bad));
+    }
+  });
+});
+
 describe("settings actions gap hunting: companion", () => {
   it("companionPersonality rejects prototype keys and objects (item 20)", () => {
     for (const bad of ["__proto__", "toString", "constructor", "hasOwnProperty", {}, [], ["balanced"]]) {

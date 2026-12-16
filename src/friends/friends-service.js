@@ -1,0 +1,666 @@
+"use strict";
+
+// Clawd Amigos as one service main.js turns on and off: the friends file, the
+// search on the LAN and the private line together. It decides who dials whom,
+// sends our profile, waves and parties, and asks about invitations in the
+// bubble next to the pet. Nothing here logs a name, address, key, code or
+// message body: only message types, counts and error codes.
+
+const net = require("net");
+const { PORTS, sanitizeProfile } = require("./friends-protocol");
+const { showInviteBubble, showWaveBubble } = require("./friends-bubble");
+
+const PROFILE_QUIET_MS = 2000;
+const CHECK_MS = 15_000;
+const UNSEEN_MS = 10_000;
+const WAVE_BUBBLE_GAP_MS = 30_000;
+const PARTY_GAP_MS = 60_000;
+const RESULT_MS = 10_000;
+const DISPOSE_MS = 400; // the quit drain gives us 500 ms
+const MIN_PORT = 1024;
+const MAX_PORT = 65535;
+const ID_RE = /^[0-9a-f]{16}$/;
+const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
+const OPS = new Set(["invite", "invite-address", "cancel-invite", "wave", "remove", "block"]);
+
+const OK = Object.freeze({ status: "ok" });
+const fail = (message) => ({ status: "error", message });
+const isId = (value) => typeof value === "string" && ID_RE.test(value);
+
+// "host", "host:port", "[v6]", "[v6]:port" or a bare IPv6 address ->
+// { host, port } with port null when none was given; null for anything else.
+function parseAddress(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text || /\s/.test(text)) return null;
+  let host = text;
+  let portText = null;
+  if (text.startsWith("[")) {
+    const match = /^\[([^\]]+)\](?::([^:]*))?$/.exec(text);
+    if (!match || !net.isIPv6(match[1])) return null;
+    host = match[1];
+    portText = match[2] === undefined ? null : match[2];
+  } else if (text.indexOf(":") !== text.lastIndexOf(":")) {
+    if (!net.isIPv6(text)) return null; // a bare IPv6 address carries no port
+  } else if (text.includes(":")) {
+    const at = text.indexOf(":");
+    host = text.slice(0, at);
+    portText = text.slice(at + 1);
+  }
+  if (!net.isIPv4(host) && !net.isIPv6(host) && !HOSTNAME_RE.test(host)) return null;
+  if (portText === null) return { host, port: null };
+  if (!/^\d{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  return port >= MIN_PORT && port <= MAX_PORT ? { host, port } : null;
+}
+
+// Real time on purpose: an injected clock that nobody advances must never
+// keep the app from quitting.
+function within(work, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    Promise.resolve(work).then(() => {
+      clearTimeout(timer);
+      resolve();
+    }, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+function warn(message, error) {
+  // The error code only: messages may carry addresses.
+  console.warn(`Clawd friends: ${message}`, (error && error.code) || "");
+}
+
+function createFriendsService({
+  filePath,
+  getConfig,
+  getProfile,
+  playSocial,
+  bubble = null, // { updateBubble, t, getLang }
+  onChange,
+  deps = {},
+} = {}) {
+  const {
+    createStore = require("./friends-store").createFriendsStore,
+    createLink = require("./friends-link").createFriendsLink,
+    createDiscovery = require("./friends-discovery").createDiscovery,
+    timers = { setTimeout, clearTimeout },
+    now = Date.now,
+    networkInterfaces = require("os").networkInterfaces,
+  } = deps;
+
+  let store = null;
+  let link = null;
+  let discovery = null;
+  let running = false;
+  let port = null;
+  let selfId = null;
+  let error = null; // null | "read-only" | "no-port"
+  let disposed = false;
+  let disposePromise = null;
+  let wish = 0;
+  let tail = Promise.resolve();
+  let checkTimer = null;
+  let profileTimer = null;
+  let resultTimer = null;
+  let invite = null; // our own invitation, once its code is known: { name, code }
+  let inviteResult = null; // how the last one ended, for 10 s: { status, name? }
+  let portTry = null; // an address without a port: { host, index } into PORTS
+  let incoming = null; // the invitation in the bubble: { inviteId, handle }
+  let waveBubble = null;
+  const profiles = new Map(); // friend id -> { personality, mood, look, visits }
+  const asked = new Map(); // friend id -> the "host port" last handed to dial()
+  const unseenSince = new Map(); // friend id -> when it was last missing from the search
+  const lastWaveBubble = new Map();
+  const lastParty = new Map();
+  const handlers = new Map(); // message type -> Set of handlers
+
+  // ── small helpers ──
+
+  function changed() {
+    if (disposed) return;
+    try {
+      if (onChange) onChange();
+    } catch {
+      console.warn("Clawd friends: change handler failed");
+    }
+  }
+
+  function later(fn, ms) {
+    const handle = timers.setTimeout(fn, ms);
+    if (handle && typeof handle.unref === "function") handle.unref();
+    return handle;
+  }
+
+  function cancel(handle) {
+    if (handle) timers.clearTimeout(handle);
+    return null;
+  }
+
+  function config() {
+    try {
+      return getConfig() || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function myName() {
+    const { name } = config();
+    return typeof name === "string" ? name : undefined;
+  }
+
+  function lang() {
+    try {
+      return (bubble && bubble.getLang && bubble.getLang()) || "en";
+    } catch {
+      return "en";
+    }
+  }
+
+  function up() {
+    return running && !disposed;
+  }
+
+  function onlineIds() {
+    return up() ? new Set(link.online()) : new Set();
+  }
+
+  function peers() {
+    if (!up()) return [];
+    try {
+      return discovery.peers();
+    } catch {
+      return [];
+    }
+  }
+
+  function nearby() {
+    return peers().filter((p) => p.id !== selfId && !store.get(p.id) && !store.isBlocked(p.id));
+  }
+
+  function externalAddresses() {
+    const out = [];
+    let all = {};
+    try {
+      all = networkInterfaces() || {};
+    } catch {}
+    for (const list of Object.values(all)) {
+      for (const item of list || []) {
+        if (item && !item.internal && (item.family === "IPv4" || item.family === 4)
+          && item.address && !out.includes(item.address)) out.push(item.address);
+      }
+    }
+    return out;
+  }
+
+  function play(parts) {
+    try {
+      return playSocial(parts) === true;
+    } catch {
+      console.warn("Clawd friends: a scene failed to start");
+      return false;
+    }
+  }
+
+  function profileMessage() {
+    try {
+      return { t: "profile", ...sanitizeProfile(getProfile()) };
+    } catch {
+      return null;
+    }
+  }
+
+  function setResult(result) {
+    resultTimer = cancel(resultTimer);
+    inviteResult = result;
+    if (!result) return;
+    resultTimer = later(() => {
+      resultTimer = null;
+      inviteResult = null;
+      changed();
+    }, RESULT_MS);
+  }
+
+  function forget(id) {
+    profiles.delete(id);
+    asked.delete(id);
+    unseenSince.delete(id);
+  }
+
+  // ── who dials ──
+
+  function target(friend, peer, t) {
+    if (peer) {
+      // Two Clawds that see each other: the lower id dials.
+      return selfId < friend.id && peer.address && Number.isInteger(peer.port)
+        ? { address: peer.address, port: peer.port } : null;
+    }
+    // Out of sight (another network, Tailscale): the address it was added by.
+    if (!friend.address || t - unseenSince.get(friend.id) < UNSEEN_MS) return null;
+    const parsed = parseAddress(friend.address);
+    return parsed ? { address: parsed.host, port: parsed.port || PORTS[0] } : null;
+  }
+
+  // The link keeps redialing on its own once asked; it is asked again only
+  // for a new address or after the friend went offline.
+  function redial() {
+    if (!up()) return;
+    const t = now();
+    const online = new Set(link.online());
+    const seen = new Map(peers().map((p) => [p.id, p]));
+    const friends = store.list();
+    for (const friend of friends) {
+      const { id } = friend;
+      const peer = seen.get(id);
+      if (peer) unseenSince.delete(id);
+      else if (!unseenSince.has(id)) unseenSince.set(id, t);
+      if (online.has(id)) continue;
+      const where = target(friend, peer, t);
+      if (!where) continue;
+      const key = `${where.address} ${where.port}`;
+      if (asked.get(id) === key) continue;
+      asked.set(id, key);
+      try {
+        link.dial({ id, address: where.address, port: where.port });
+      } catch {
+        warn("a dial failed");
+      }
+    }
+    const ids = new Set(friends.map((f) => f.id));
+    for (const id of [...unseenSince.keys()]) if (!ids.has(id)) forget(id);
+  }
+
+  function scheduleCheck() {
+    checkTimer = cancel(checkTimer);
+    checkTimer = later(() => {
+      checkTimer = null;
+      if (!up()) return;
+      redial();
+      scheduleCheck();
+    }, CHECK_MS);
+  }
+
+  // ── what friends tell us ──
+
+  function onProfile(id, message) {
+    profiles.set(id, {
+      personality: message.personality,
+      mood: message.mood,
+      look: { ...message.look },
+      visits: message.visits === true,
+    });
+    const friend = store.get(id);
+    if (friend && typeof message.name === "string" && friend.name !== message.name) {
+      store.update(id, { name: message.name });
+    }
+    changed();
+  }
+
+  function onWave(id) {
+    if (!play([{ key: "greet" }])) return;
+    const t = now();
+    const last = lastWaveBubble.get(id);
+    if (last !== undefined && t - last < WAVE_BUBBLE_GAP_MS) return;
+    const friend = store.get(id);
+    if (!friend || !bubble || !bubble.updateBubble) return;
+    const handle = showWaveBubble(friend.name, { updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers });
+    if (!handle) return; // the bubble is busy: the greet is enough
+    lastWaveBubble.set(id, t);
+    waveBubble = handle;
+  }
+
+  function onParty(id) {
+    const t = now();
+    const last = lastParty.get(id);
+    if (last !== undefined && t - last < PARTY_GAP_MS) return;
+    if (play([{ key: "party" }])) lastParty.set(id, t);
+  }
+
+  function dispatch(id, message) {
+    const set = handlers.get(message.t);
+    if (!set) return;
+    for (const handler of [...set]) {
+      try {
+        handler(id, { ...message });
+      } catch {
+        console.warn("Clawd friends: a handler failed for", message.t);
+      }
+    }
+  }
+
+  function onMessage(id, message) {
+    if (!message || typeof message.t !== "string" || !store.get(id)) return;
+    if (message.t === "profile") onProfile(id, message);
+    else if (message.t === "wave") onWave(id);
+    else if (message.t === "party") onParty(id);
+    dispatch(id, message);
+  }
+
+  // ── invitations ──
+
+  function closeIncoming() {
+    if (!incoming) return;
+    const { handle } = incoming;
+    incoming = null;
+    if (handle) handle.close();
+  }
+
+  function onInvite({ inviteId, name, code }) {
+    closeIncoming();
+    const entry = { inviteId, handle: null };
+    entry.handle = bubble && bubble.updateBubble ? showInviteBubble({ name, code }, {
+      updateBubble: bubble.updateBubble,
+      t: bubble.t,
+      lang: lang(),
+      timers,
+      now,
+      onAnswer: (accept) => {
+        if (incoming === entry) incoming = null;
+        if (up()) link.answerInvite(inviteId, accept);
+      },
+    }) : null;
+    if (!entry.handle) {
+      link.answerInvite(inviteId, false); // nowhere to ask
+      return;
+    }
+    incoming = entry;
+  }
+
+  function onInviteResult({ status, friend }) {
+    if (portTry && status === "unreachable" && portTry.index + 1 < PORTS.length) {
+      portTry.index += 1;
+      if (link.invite({ address: portTry.host, port: PORTS[portTry.index] })) return;
+    }
+    portTry = null;
+    const name = friend && typeof friend.name === "string" ? friend.name : invite ? invite.name : null;
+    invite = null;
+    setResult(name ? { status, name } : { status });
+    changed();
+  }
+
+  function startInvite(host, givenPort) {
+    portTry = givenPort === null ? { host, index: 0 } : null;
+    invite = null;
+    setResult(null);
+    if (!link.invite({ address: host, port: givenPort === null ? PORTS[0] : givenPort })) {
+      portTry = null;
+      return fail("off");
+    }
+    changed();
+    return OK;
+  }
+
+  function onLinkEvent(type, payload) {
+    if (!up() || !payload || typeof payload !== "object") return;
+    switch (type) {
+      case "online": {
+        const message = profileMessage();
+        if (message) link.send(payload.id, message);
+        changed();
+        return;
+      }
+      case "offline":
+        asked.delete(payload.id);
+        redial();
+        changed();
+        return;
+      case "message":
+        onMessage(payload.id, payload.message);
+        return;
+      case "invite":
+        onInvite(payload);
+        return;
+      case "invite-closed":
+        if (incoming && incoming.inviteId === payload.inviteId) closeIncoming();
+        return;
+      case "invite-code":
+        portTry = null; // this port answered
+        invite = { name: payload.name, code: payload.code };
+        changed();
+        return;
+      case "invite-result":
+        onInviteResult(payload);
+        return;
+      case "friend-added":
+        redial();
+        changed();
+        return;
+      case "friend-removed":
+        forget(payload.id);
+        changed();
+        return;
+      default:
+    }
+  }
+
+  function onNeighbors() {
+    if (!up()) return;
+    redial();
+    changed();
+  }
+
+  // ── on and off ──
+
+  function ensureModules() {
+    if (store) return;
+    store = createStore({ filePath, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, now });
+    link = createLink({ store, getName: myName, emit: onLinkEvent });
+    discovery = createDiscovery({ getSelf: () => ({ id: selfId, name: myName(), port }), onChange: onNeighbors });
+  }
+
+  function clearSession() {
+    checkTimer = cancel(checkTimer);
+    profileTimer = cancel(profileTimer);
+    setResult(null);
+    closeIncoming();
+    if (waveBubble) waveBubble.close();
+    waveBubble = null;
+    invite = null;
+    portTry = null;
+    profiles.clear();
+    asked.clear();
+    unseenSince.clear();
+    lastWaveBubble.clear();
+    lastParty.clear();
+  }
+
+  async function start() {
+    if (running) return;
+    ensureModules();
+    if (store.isReadOnly()) {
+      // Unreadable, or written by a newer build: never touch it.
+      if (error !== "read-only") {
+        error = "read-only";
+        changed();
+      }
+      return;
+    }
+    try {
+      selfId = store.identity().id;
+      port = await link.start();
+    } catch (err) {
+      port = null;
+      error = "no-port";
+      warn("the friends line could not start", err);
+      changed();
+      return;
+    }
+    if (disposed) return; // dispose() stops the link itself
+    running = true;
+    error = null;
+    try {
+      await discovery.start();
+    } catch (err) {
+      // Friends added by address still work without the search.
+      warn("the search for Clawds nearby could not start", err);
+    }
+    if (!up()) return;
+    scheduleCheck();
+    redial();
+    changed();
+  }
+
+  // Stops the search first, then the line (each says bye); both are asked at
+  // once so a socket that hangs in one never keeps the other up.
+  function stop() {
+    const wasOn = running || error !== null;
+    running = false;
+    port = null;
+    error = null;
+    clearSession();
+    try {
+      if (store) store.flush();
+    } catch {}
+    const waits = [];
+    for (const part of [discovery, link]) {
+      if (!part) continue;
+      try {
+        waits.push(Promise.resolve(part.stop()).catch(() => {}));
+      } catch {}
+    }
+    if (wasOn) changed();
+    return Promise.all(waits).then(() => undefined);
+  }
+
+  async function apply() {
+    if (config().enabled === true) await start();
+    else await stop();
+  }
+
+  // Serialized: each call waits for the one before, and a call that is no
+  // longer the latest wish returns at once.
+  function sync() {
+    const mine = ++wish;
+    const run = tail.then(() => (mine === wish && !disposed ? apply() : undefined));
+    tail = run.catch(() => {});
+    return tail;
+  }
+
+  function dispose() {
+    if (disposePromise) return disposePromise;
+    disposed = true;
+    wish += 1; // queued calls do nothing now
+    disposePromise = within(stop(), DISPOSE_MS);
+    return disposePromise;
+  }
+
+  // ── for main.js and the Settings page ──
+
+  function snapshot() {
+    const on = up();
+    const online = onlineIds();
+    const byName = (a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1);
+    const friends = store ? store.list().map((f) => {
+      const profile = on ? profiles.get(f.id) : null;
+      return {
+        id: f.id,
+        name: f.name,
+        online: online.has(f.id),
+        personality: profile ? profile.personality : null,
+        mood: profile ? profile.mood : null,
+        look: profile ? { ...profile.look } : {},
+        visits: profile ? profile.visits : false,
+      };
+    }) : [];
+    friends.sort((a, b) => (b.online - a.online) || byName(a, b));
+    return {
+      enabled: on,
+      port: on ? port : null,
+      addresses: on ? externalAddresses() : [],
+      nearby: on ? nearby().map((p) => ({ id: p.id, name: p.name })).sort(byName) : [],
+      friends,
+      invite: invite ? { ...invite } : null,
+      inviteResult: inviteResult ? { ...inviteResult } : null,
+      error,
+    };
+  }
+
+  async function action(payload) {
+    const op = payload && typeof payload === "object" ? payload.op : null;
+    if (!OPS.has(op)) return fail("unknown-op");
+    if (!up()) return fail("off");
+    const { id } = payload;
+    switch (op) {
+      case "invite": {
+        const peer = isId(id) ? nearby().find((p) => p.id === id) : null;
+        return peer ? startInvite(peer.address, peer.port) : fail("not-nearby");
+      }
+      case "invite-address": {
+        const parsed = parseAddress(payload.address);
+        return parsed ? startInvite(parsed.host, parsed.port) : fail("bad-address");
+      }
+      case "cancel-invite":
+        portTry = null;
+        invite = null;
+        link.cancelInvite();
+        changed();
+        return OK;
+      case "wave":
+        return isId(id) && link.send(id, { t: "wave" }) ? OK : fail("offline");
+      case "remove": {
+        if (!isId(id)) return fail("unknown");
+        const removed = link.removeFriend(id);
+        forget(id);
+        changed();
+        return removed ? OK : fail("unknown");
+      }
+      case "block": {
+        if (!isId(id)) return fail("unknown");
+        link.removeFriend(id); // a friend first stops being one; a stranger is just blocked
+        forget(id);
+        const blocked = store.block(id);
+        changed();
+        return blocked ? OK : fail("unknown");
+      }
+      default:
+        return fail("unknown-op");
+    }
+  }
+
+  function noteProfileChanged() {
+    if (!up()) return;
+    // Coalesced: one profile after 2 s of quiet, with the final look.
+    profileTimer = cancel(profileTimer);
+    profileTimer = later(() => {
+      profileTimer = null;
+      if (!up()) return;
+      const message = profileMessage();
+      if (!message) return;
+      for (const id of link.online()) link.send(id, message);
+    }, PROFILE_QUIET_MS);
+  }
+
+  function noteParty() {
+    if (!up()) return;
+    for (const id of link.online()) link.send(id, { t: "party" });
+  }
+
+  // Messages for later phases (visits, the ball): handler(friendId, message).
+  function on(type, handler) {
+    if (typeof type !== "string" || typeof handler !== "function") return () => {};
+    let set = handlers.get(type);
+    if (!set) {
+      set = new Set();
+      handlers.set(type, set);
+    }
+    set.add(handler);
+    return () => set.delete(handler);
+  }
+
+  function send(id, message) {
+    if (!up()) return false;
+    try {
+      return link.send(id, message) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  return { sync, snapshot, action, noteProfileChanged, noteParty, on, send, dispose };
+}
+
+module.exports = { createFriendsService, parseAddress };

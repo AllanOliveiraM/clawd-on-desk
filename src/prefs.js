@@ -423,6 +423,12 @@ const SCHEMA = {
   companionInteractions: { type: "boolean", default: true },
   companionMischief: { type: "boolean", default: true },
   companionMemory: { type: "boolean", default: true },
+  // Clawd Amigos: Clawds on the same network become friends. Off by default;
+  // effective only with companionEnabled. The name is what other Clawds see
+  // ("" means "Clawd"), at most 24 characters (code points, an emoji is one).
+  lanFriendsEnabled: { type: "boolean", default: false },
+  lanFriendsName: { type: "string", default: "", validate: (v) => Array.from(v).length <= 24 },
+  lanFriendsVisits: { type: "boolean", default: true },
   // #562: Windows-only. When ON, the pet floats ON TOP of a foreground
   // fullscreen app (e.g. a borderless game) and stays draggable, instead of
   // standing down below it (#538). Default ON — most users want to glance at

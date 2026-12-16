@@ -1,0 +1,218 @@
+"use strict";
+
+// Clawd Amigos: source-slice checks for how main.js wires the friends service
+// (same style as main-companion-wiring).
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { it } = require("node:test");
+const { getLook } = require("../src/pet-wardrobe");
+
+const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8").replace(/\r\n/g, "\n");
+
+function slice(startMarker, endMarker, from = 0) {
+  const start = source.indexOf(startMarker, from);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  assert.ok(start >= 0 && end > start, `missing source between ${startMarker} and ${endMarker}`);
+  return source.slice(start, end);
+}
+
+const friendsSource = slice("// ── Clawd Amigos", "// ── Theme switching ──");
+
+const SYNC_KEYS = ["lanFriendsEnabled", "companionEnabled", "lanFriendsName", "lanFriendsVisits"];
+const PROFILE_KEYS = ["petAccessory", "petMouthAccessory", "petTint", "petWearables", "theme", "companionPersonality"];
+
+function harness(prefs = {}) {
+  const values = {
+    companionEnabled: true,
+    companionPersonality: "curious",
+    lanFriendsEnabled: false,
+    lanFriendsName: "",
+    lanFriendsVisits: true,
+    petAccessory: { clawd: "cowboy-hat" },
+    petTint: { clawd: "midnight" },
+    ...prefs,
+  };
+  const required = [];
+  const subscriptions = new Map();
+  const calls = [];
+  let serviceOptions = null;
+  const service = {
+    sync: () => { calls.push("sync"); return Promise.resolve(); },
+    noteProfileChanged: () => calls.push("profile"),
+    noteParty: () => calls.push("party"),
+  };
+  const ctx = {
+    require: (id) => {
+      required.push(id);
+      if (id === "./friends/friends-service") {
+        return { createFriendsService: (options) => { serviceOptions = options; return service; } };
+      }
+      throw new Error(`unexpected require ${id}`);
+    },
+    path,
+    app: { getPath: (name) => (name === "userData" ? "/user-data" : null) },
+    getLook,
+    isQuitting: false,
+    lang: "pt-BR",
+    t: (key) => `t:${key}`,
+    _updateBubble: { kind: "update-bubble" },
+    rebuildAllMenus: () => calls.push("menus"),
+    getActiveTheme: () => ({ _id: values.theme || "clawd" }),
+    _companion: {
+      getMoodSnapshot: () => ({ label: "content" }),
+      playSocial: (parts, opts) => { calls.push(["play", parts, opts]); return true; },
+    },
+    _settingsController: {
+      get: (key) => values[key],
+      getSnapshot: () => ({ ...values }),
+      subscribeKey: (key, fn) => {
+        assert.ok(!subscriptions.has(key), `duplicate subscription for ${key}`);
+        subscriptions.set(key, fn);
+      },
+    },
+    console: { warn() {} },
+  };
+  vm.runInNewContext(`${friendsSource}
+this._syncFriends = syncFriends;
+this._noteFriendsParty = noteFriendsParty;
+this._friendsOut = () => _friends;
+this._setFriendsChanged = (fn) => { friendsChanged = fn; };`, ctx);
+  const fire = (key) => subscriptions.get(key)(values[key], { ...values });
+  return {
+    ctx, values, required, subscriptions, calls, service, fire,
+    get options() { return serviceOptions; },
+    sync: () => ctx._syncFriends(),
+  };
+}
+
+it("with the preference off nothing under src/friends/ is ever loaded", async () => {
+  for (const prefs of [{ lanFriendsEnabled: false }, { lanFriendsEnabled: true, companionEnabled: false }]) {
+    const h = harness(prefs);
+    await h.sync();
+    for (const key of [...SYNC_KEYS, ...PROFILE_KEYS]) h.fire(key);
+    h.ctx._noteFriendsParty();
+    assert.deepEqual(h.required, [], JSON.stringify(prefs));
+    assert.deepEqual(h.calls, []);
+    assert.equal(h.ctx._friendsOut(), null);
+  }
+  // main.js requires friends code in one place only: the lazy start.
+  const lazy = slice("function ensureFriends() {", "\n}\n");
+  const all = source.match(/require\("\.\/friends\/[^"]+"\)/g) || [];
+  assert.deepEqual(all, ['require("./friends/friends-service")']);
+  assert.ok(lazy.includes('require("./friends/friends-service")'));
+});
+
+it("turning it on loads the service once, with its file, config, profile, scenes and bubble", async () => {
+  const h = harness({ lanFriendsEnabled: true });
+  await h.sync();
+  await h.sync();
+  assert.deepEqual(h.required, ["./friends/friends-service"]);
+  assert.deepEqual(h.calls, ["sync", "sync"]);
+  const o = h.options;
+  assert.equal(o.filePath, path.join("/user-data", "lan-friends.json"));
+
+  assert.deepEqual({ ...o.getConfig() }, { enabled: true, name: "Clawd", visits: true });
+  h.values.lanFriendsName = "Bolinha";
+  h.values.lanFriendsVisits = false;
+  assert.deepEqual({ ...o.getConfig() }, { enabled: true, name: "Bolinha", visits: false });
+  h.values.companionEnabled = false;
+  assert.equal(o.getConfig().enabled, false, "needs Clawd Alive");
+  h.values.companionEnabled = true;
+  h.values.lanFriendsVisits = true;
+
+  assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
+    name: "Bolinha", personality: "curious", mood: "content", look: { head: "cowboy-hat", tint: "midnight" }, visits: true,
+  });
+  h.values.theme = "calico";
+  assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
+    name: "Bolinha", personality: "curious", mood: "content", look: {}, visits: false,
+  }, "another theme: no look and no visits");
+
+  const onEnd = () => {};
+  assert.equal(o.playSocial([{ key: "greet" }], { onEnd }), true);
+  assert.deepEqual(h.calls[h.calls.length - 1], ["play", [{ key: "greet" }], { onEnd }]);
+
+  assert.equal(o.bubble.updateBubble, h.ctx._updateBubble);
+  assert.equal(o.bubble.t("x"), "t:x");
+  assert.equal(o.bubble.getLang(), "pt-BR");
+  h.ctx.lang = "es";
+  assert.equal(o.bubble.getLang(), "es", "the language is read when the bubble shows");
+
+  h.calls.length = 0;
+  o.onChange();
+  assert.deepEqual(h.calls, ["menus"]);
+  h.ctx._setFriendsChanged(() => h.calls.push("settings"));
+  o.onChange();
+  assert.deepEqual(h.calls, ["menus", "settings", "menus"], "A8 hooks the Settings page in here");
+});
+
+it("prefs and the look reach the service; a quitting app starts nothing", async () => {
+  const h = harness({ lanFriendsEnabled: true });
+  await h.sync();
+  assert.deepEqual([...h.subscriptions.keys()].sort(), [...SYNC_KEYS, ...PROFILE_KEYS].sort());
+  for (const key of SYNC_KEYS) {
+    h.calls.length = 0;
+    h.fire(key);
+    const expected = key === "lanFriendsName" || key === "lanFriendsVisits" ? ["sync", "profile"] : ["sync"];
+    assert.deepEqual(h.calls, expected, key);
+  }
+  for (const key of PROFILE_KEYS) {
+    h.calls.length = 0;
+    h.fire(key);
+    assert.deepEqual(h.calls, ["profile"], key);
+  }
+  h.calls.length = 0;
+  h.ctx._noteFriendsParty();
+  assert.deepEqual(h.calls, ["party"]);
+
+  const quitting = harness({ lanFriendsEnabled: true });
+  quitting.ctx.isQuitting = true;
+  await quitting.sync();
+  assert.deepEqual(quitting.required, []);
+});
+
+it("the first window starts it, a milestone throws a party, and quitting waits for it", () => {
+  const create = slice("function createWindow() {", "\n}\n");
+  assert.ok(create.indexOf("void syncFriends();") > create.indexOf("enqueueMobilePreviewReconcile("));
+  const milestone = slice("  onMilestone: (milestone) => {", "\n  },\n");
+  assert.ok(milestone.includes("noteFriendsParty();"));
+  // The drain runs before the bubble and the companion are torn down.
+  const quit = slice('app.on("before-quit", (event) => {', "\n  });");
+  assert.ok(quit.indexOf("drainRemoteSshAndFeishuBeforeQuit()") < quit.indexOf("_updateBubble.cleanup();"));
+  assert.ok(quit.indexOf("drainRemoteSshAndFeishuBeforeQuit()") < quit.indexOf("_companion.dispose();"));
+});
+
+it("quitting waits for the friends to hear bye, and a failed dispose never blocks it", async () => {
+  const drainSource = slice("function drainRemoteSshAndFeishuBeforeQuit() {", "\n}\n") + "\n}\n";
+  const load = (friends) => {
+    const ctx = {
+      settingsIpcRuntime: { dispose() {} },
+      _remoteSshRuntime: null,
+      stopFeishuApprovalClient() {},
+      settleDrainWithin: (drain) => drain,
+      feishuApprovalCloseDrains: new Set(),
+      _friends: friends,
+      console: { error() {}, warn() {} },
+      Promise,
+    };
+    vm.runInNewContext(`${drainSource}\nthis.result = drainRemoteSshAndFeishuBeforeQuit;`, ctx);
+    return ctx.result;
+  };
+  await load(null)();
+
+  let release;
+  let disposed = 0;
+  const drain = load({ dispose: () => { disposed += 1; return new Promise((resolve) => { release = resolve; }); } })();
+  let settled = false;
+  drain.then(() => { settled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(disposed, 1);
+  assert.equal(settled, false, "waits for the friends service");
+  release();
+  await drain;
+
+  await load({ dispose: () => Promise.reject(Object.assign(new Error("x"), { code: "EX" })) })();
+});

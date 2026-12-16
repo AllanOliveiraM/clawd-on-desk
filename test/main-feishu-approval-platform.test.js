@@ -737,6 +737,7 @@ describe("main Feishu/Lark approval platform wiring", () => {
         return drain;
       },
       feishuApprovalCloseDrains: closeDrains,
+      _friends: null, // Clawd Amigos off
       console: { error: () => {} },
       Promise,
     });
@@ -783,6 +784,7 @@ describe("main Feishu/Lark approval platform wiring", () => {
       stopFeishuApprovalClient: () => undefined,
       settleDrainWithin: (drain) => drain,
       feishuApprovalCloseDrains: closeDrains,
+      _friends: null, // Clawd Amigos off
       console: { error: () => {} },
       Promise,
     });
