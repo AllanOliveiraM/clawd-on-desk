@@ -55,6 +55,13 @@ describe("fork release workflow", () => {
     assert.match(workflow.jobs.build.if, /github\.repository != 'rullerzhou-afk\/clawd-on-desk'/);
   });
 
+  it("only runs scripts that reach the repository: scripts/ is ignored by default", () => {
+    const ignore = fs.readFileSync(path.join(__dirname, "..", ".gitignore"), "utf8").split(/\r?\n/);
+    const used = [...new Set(text.match(/scripts\/[\w./-]+\.js/g))];
+    assert.ok(used.length >= 2, used.join());
+    for (const script of used) assert.ok(ignore.includes(`!${script}`), `${script} is not in the .gitignore exceptions`);
+  });
+
   it("writes the update source the app reads, and only the release job may write", () => {
     assert.match(text, /extraMetadata\.clawdUpdateSource\.repository=\$GITHUB_REPOSITORY/);
     assert.match(text, /extraMetadata\.clawdUpdateSource\.tagPrefix=alive-/);
