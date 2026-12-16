@@ -72,19 +72,26 @@
 //     place of the drawn ones (CLAWD_FRIENDS_SKIT, outside the packaged app,
 //     to look at one skit). An unknown id is ignored.
 //
-// -> { go(friendId): { ok, reason? }, throwTo(friendId, { side, speed, etaMs }),
-//      wallHit({ side, vx, vy, y }), recall(), sendGuestHome(),
-//      receive(friendId, message), friendOffline(friendId), state(), dispose() }
+// -> { go(friendId): { ok, reason? },
+//      throwTo(friendId, { flight, side, speed, etaMs }),
+//      wallHit({ flight, side, vx, vy, y }), withdrawThrow(flight?), recall(),
+//      sendGuestHome(), receive(friendId, message), friendOffline(friendId),
+//      state(), dispose() }
 //
 //   go() reasons: "busy" (a visit already under way, either side), "unknown",
 //     "offline", "no-visits" (he does not take them), "cannot" (canTravel),
 //     "off" (disposed).
 //   throwTo(): the same, plus "slow" (under THROW_MIN_SPEED sideways) and
-//     "side". side is the wall he flies at, etaMs when he gets there: past
-//     twice that and a second (he was caught mid-air) the ask is taken back.
-//     A new throw takes the place of an ask whose wall never came.
+//     "side". flight is gravity's id for this flight, side the wall he flies
+//     at, etaMs when he gets there: past twice that and a second the ask is
+//     taken back. Before any check, a thrown ask still waiting for its wall
+//     is taken back: that flight is over, whatever this one turns out to be.
 //   wallHit(): he reached the wall (y: 0 at the top, 1 on the floor). true
-//     only when the friend already said yes: he leaves through it.
+//     only for the wall of the flight that asked, and only when the friend
+//     already said yes: he leaves through it.
+//   withdrawThrow(flight): that flight is over without leaving (caught,
+//     landed, replaced): its ask is taken back with visit-cancel. With no
+//     flight, whichever thrown ask is waiting. True when there was one.
 //   recall(): come home now (a click on the box, "Call back"): visit-recall,
 //     then out of the box at home. Before the box closed it takes the ask
 //     back (visit-cancel). True when it did something.
@@ -159,6 +166,9 @@ function pickThrowTarget(friends) {
   return best ? best.id : null;
 }
 
+// Gravity's id of a flight, or null.
+const flightOf = (value) => (Number.isSafeInteger(value) ? value : null);
+
 // A flight as visit-start carries it: { side, vx, vy, y }, or null.
 function flyOf(value) {
   if (!value || typeof value !== "object") return null;
@@ -190,7 +200,7 @@ function createVisits({
 } = {}) {
   const onlySkit = typeof skit === "string" && skit !== "hello" && Object.hasOwn(SKITS, skit) ? SKITS[skit] : null;
   // The traveler's side: { friendId, visitId, mode, phase, started, timer,
-  // leftAt, returnedAt }; thrown also { side, yes, fly, boxing }.
+  // leftAt, returnedAt }; thrown also { flight, side, yes, fly, boxing }.
   let trip = null;
   let host = null; // the host's side: see onAsk
   let disposed = false;
@@ -372,16 +382,22 @@ function createVisits({
 
   // ── thrown (phase C) ──
 
-  function throwTo(friendId, { side, speed, etaMs } = {}) {
+  // A thrown ask still waiting for its wall, of `flight` (any when absent).
+  function withdrawThrow(flight) {
+    const t = trip;
+    if (disposed || !t || t.mode !== "thrown" || t.phase !== "asking") return false;
+    if (flight !== undefined && flightOf(flight) !== t.flight) return false;
+    tell(t.friendId, { t: "visit-cancel", visitId: t.visitId });
+    endTrip(t);
+    return true;
+  }
+
+  function throwTo(friendId, { flight, side, speed, etaMs } = {}) {
     if (disposed) return fail("off");
+    // A new release: the flight of any ask still waiting is over.
+    withdrawThrow();
     if (side !== "left" && side !== "right") return fail("side");
     if (!(Number(speed) >= THROW_MIN_SPEED)) return fail("slow");
-    // Caught mid-air and thrown again: this throw asks, the last one is over.
-    const last = trip;
-    if (last && last.mode === "thrown" && last.phase === "asking") {
-      tell(last.friendId, { t: "visit-cancel", visitId: last.visitId });
-      endTrip(last);
-    }
     if (trip || host) return fail("busy");
     if (typeof friendId !== "string" || !friendId) return fail("unknown");
     const friend = friendOf(friendId);
@@ -391,7 +407,7 @@ function createVisits({
     if (!yes(() => canTravel("thrown"))) return fail("cannot");
     const t = {
       friendId, visitId: newVisitId(), mode: "thrown", phase: "asking", started: false, timer: null, leftAt: null,
-      returnedAt: null, side, yes: false, fly: null, boxing: false,
+      returnedAt: null, flight: flightOf(flight), side, yes: false, fly: null, boxing: false,
     };
     trip = t;
     const eta = Number.isFinite(etaMs) && etaMs >= 0 ? etaMs : ASK_MS;
@@ -415,9 +431,11 @@ function createVisits({
     if (disposed || !t || t.mode !== "thrown" || t.phase !== "asking") return false;
     t.timer = cancel(t.timer);
     const fly = flyOf(info);
-    if (!t.yes || !fly || fly.side !== t.side || !yes(() => canTravel("thrown"))) {
-      // Too late, or not his wall: he bounces as always, and the friend
-      // stops waiting (a yes still on its way gets visit-cancel too).
+    const sameFlight = !!info && typeof info === "object" && flightOf(info.flight) === t.flight;
+    if (!t.yes || !fly || !sameFlight || fly.side !== t.side || !yes(() => canTravel("thrown"))) {
+      // Too late, or not the wall of the flight that asked: he bounces as
+      // always, and the friend stops waiting (a yes still on its way gets
+      // visit-cancel too).
       tell(t.friendId, { t: "visit-cancel", visitId: t.visitId });
       endTrip(t);
       return false;
@@ -994,7 +1012,7 @@ function createVisits({
     if (t || v) changed();
   }
 
-  return { go, throwTo, wallHit, recall, sendGuestHome, receive, friendOffline, state, dispose };
+  return { go, throwTo, wallHit, withdrawThrow, recall, sendGuestHome, receive, friendOffline, state, dispose };
 }
 
 module.exports = {

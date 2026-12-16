@@ -709,9 +709,13 @@ function createFriendsService({
 
   // A throw that will hit a side wall: at an outer edge (main judges it),
   // the friend who comes first among those online and taking visits is
-  // asked (pickThrowTarget). True when the ask went out.
-  function noteThrow({ side, speed, etaMs, outer } = {}) {
-    if (!up() || !visits || outer !== true) return false;
+  // asked (pickThrowTarget). True when the ask went out. Whatever this
+  // throw is, an ask of an earlier flight still waiting for its wall is
+  // taken back first.
+  function noteThrow({ flight, side, speed, etaMs, outer } = {}) {
+    if (!up() || !visits) return false;
+    visitsDo((v) => v.withdrawThrow());
+    if (outer !== true) return false;
     const candidates = [];
     for (const id of onlineIds()) {
       const friend = store.get(id);
@@ -722,7 +726,7 @@ function createFriendsService({
     }
     const id = require("./friends-visit").pickThrowTarget(candidates);
     if (!id) return false;
-    const result = visitsDo((v) => v.throwTo(id, { side, speed, etaMs }));
+    const result = visitsDo((v) => v.throwTo(id, { flight, side, speed, etaMs }));
     return !!result && result.ok === true;
   }
 
@@ -730,6 +734,13 @@ function createFriendsService({
   function wallHit(info) {
     if (!up() || !visits) return false;
     return visitsDo((v) => v.wallHit(info)) === true;
+  }
+
+  // A flight that asked is over without leaving (caught, landed, replaced):
+  // its ask is taken back. True when there was one.
+  function throwEnd({ flight } = {}) {
+    if (!up() || !visits) return false;
+    return visitsDo((v) => v.withdrawThrow(flight)) === true;
   }
 
   // ── invitations ──
@@ -1217,7 +1228,7 @@ function createFriendsService({
 
   return {
     sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume,
-    noteMoment, noteBallRecord, noteThrow, wallHit, on, send, dispose,
+    noteMoment, noteBallRecord, noteThrow, wallHit, throwEnd, on, send, dispose,
   };
 }
 

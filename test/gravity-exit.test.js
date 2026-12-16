@@ -245,6 +245,81 @@ test("a throw to the left reports the left wall", (t) => {
   assert.strictEqual(lastOf(ctx.applied).x, MIN_X);
 });
 
+test("each flight has its own id: its throw and its wall share it, the next flight gets another", (t) => {
+  const ctx = makeCtx(300, MAX_X - 900);
+  const seen = [];
+  const gravity = makeGravity(t, ctx, {
+    onThrow: (info) => seen.push(["throw", info.flight]),
+    onWallExit: (info) => { seen.push(["wall", info.flight]); return false; },
+  });
+  drag(t, ctx, gravity, 40, -10);
+  releaseAndEnd(t, gravity);
+  ctx.moveTo(MAX_X - 900, 300);
+  drag(t, ctx, gravity, 40, -10);
+  releaseAndEnd(t, gravity);
+  const [first, , second] = seen;
+  assert.deepStrictEqual(seen.map(([kind]) => kind), ["throw", "wall", "throw", "wall"]);
+  assert.ok(Number.isSafeInteger(first[1]) && first[1] > 0);
+  assert.deepStrictEqual(seen[1], ["wall", first[1]], "the wall of the flight that asked");
+  assert.notStrictEqual(second[1], first[1], "a new flight, a new id");
+  assert.deepStrictEqual(seen[3], ["wall", second[1]]);
+});
+
+test("a flight that told its throw and did not leave says so when it ends: caught, replaced, landed", (t) => {
+  const ends = [];
+  const throws = [];
+  const options = (exit = false) => ({
+    onThrow: (info) => throws.push(info.flight),
+    onWallExit: () => exit,
+    onThrowEnd: (info) => ends.push(info.flight),
+  });
+
+  // Caught mid-air by a new press, before the wall.
+  const caught = makeCtx(300, MAX_X - 900);
+  const caughtGravity = makeGravity(t, caught, options());
+  drag(t, caught, caughtGravity, 40, -10);
+  caughtGravity.release(() => {}, true);
+  run(t, 100);
+  assert.deepStrictEqual(ends, [], "still in the air");
+  caughtGravity.beginDrag();
+  assert.deepStrictEqual(ends, [throws[0]], "the catch ends it at once");
+
+  // Thrown again while still flying: the old flight ends before the new one is told.
+  const order = [];
+  const again = makeCtx(300, MAX_X - 900);
+  const againGravity = makeGravity(t, again, {
+    onThrow: (info) => order.push(["throw", info.flight]),
+    onWallExit: () => false,
+    onThrowEnd: (info) => order.push(["end", info.flight]),
+  });
+  assert.strictEqual(againGravity.startFall(undefined, { x: 2600, y: -700 }), true);
+  run(t, 50);
+  assert.strictEqual(againGravity.startFall(undefined, { x: 2600, y: -900 }), true);
+  assert.deepStrictEqual(order.map(([kind]) => kind), ["throw", "end", "throw"]);
+  assert.strictEqual(order[1][1], order[0][1]);
+  assert.notStrictEqual(order[2][1], order[0][1]);
+
+  // Bounced off the wall (no exit), then landed.
+  const bounced = makeCtx(300, MAX_X - 900);
+  const bouncedGravity = makeGravity(t, bounced, options(false));
+  drag(t, bounced, bouncedGravity, 40, -10);
+  const before = ends.length;
+  assert.deepStrictEqual(releaseAndEnd(t, bouncedGravity).ends.map((e) => e.landed), [true]);
+  assert.deepStrictEqual(ends.slice(before), [throws.at(-1)]);
+
+  // Left through the wall: nothing more to say. A drop that never asked: nothing either.
+  const left = makeCtx(300, MAX_X - 900);
+  const leftGravity = makeGravity(t, left, options(true));
+  drag(t, left, leftGravity, 40, -10);
+  const count = ends.length;
+  releaseAndEnd(t, leftGravity);
+  const fall = makeCtx(100);
+  const fallGravity = makeGravity(t, fall, options(true));
+  fallGravity.startFall();
+  fallGravity.beginDrag();
+  assert.strictEqual(ends.length, count);
+});
+
 // ── the pet window's side: the drag pose ends as after a landing ──
 
 function ipcFor(gravity, ctx) {

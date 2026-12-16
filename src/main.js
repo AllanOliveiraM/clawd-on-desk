@@ -6763,6 +6763,7 @@ const _gravity = require("./gravity")(_roamCtx, {
   // Clawd Amigos: a strong throw at an outer edge can land him on a friend's screen.
   onThrow: (info) => noteFriendsThrow(info),
   onWallExit: (info) => friendsWallHit(info),
+  onThrowEnd: (info) => friendsThrowEnd(info),
 });
 // #810: resolve the fence's initial status right away so the first roam
 // round doesn't have to hold on an UNKNOWN state (get() === null) when a
@@ -7185,6 +7186,16 @@ function friendsWallHit(info) {
   }
   if (exits) setTimeout(() => _gravity.startFall(), 0);
   return exits;
+}
+// ... or the flight that asked is over without leaving (caught, landed,
+// thrown again): its ask is taken back.
+function friendsThrowEnd(info) {
+  if (!_friends || !info) return;
+  try {
+    _friends.throwEnd(info);
+  } catch (err) {
+    console.warn("Clawd friends: a throw could not be taken back:", err && err.message);
+  }
 }
 // The host draws his guest with the clawd theme's own art.
 function friendsVisitHasArt(key) {

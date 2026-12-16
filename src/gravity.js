@@ -11,16 +11,20 @@
 // The floor is the display's lowest resting spot, and the walls and top of a
 // throw its outermost ones, all from the rest clamp the pet already obeys.
 //
-// Clawd Amigos (phase C, throw between PCs), two optional callbacks; without
-// them nothing here changes:
-//   onThrow({ side, speed, etaMs, at }): once, at the release, for a throw
-//     that will hit a side wall before it lands. speed is the sideways speed
-//     (px/s), etaMs when the wall comes, at the window rect there.
-//   onWallExit({ side, vx, vy, y }) -> boolean: at each side wall hit, with
-//     the speeds then and y the height (0 at the top, 1 on the floor). true
-//     ends the flight right there with no bounce: upright, the window where
-//     he left the screen, and the end handler gets (true, null), a landing
-//     with nothing to react to.
+// Clawd Amigos (phase C, throw between PCs), optional callbacks; without
+// them nothing here changes. Every fall has its own `flight` id, so a wall
+// answers only the flight that asked:
+//   onThrow({ flight, side, speed, etaMs, at }): once, at the release, for a
+//     throw that will hit a side wall before it lands. speed is the sideways
+//     speed (px/s), etaMs when the wall comes, at the window rect there.
+//   onWallExit({ flight, side, vx, vy, y }) -> boolean: at each side wall
+//     hit, with the speeds then and y the height (0 at the top, 1 on the
+//     floor). true ends the flight right there with no bounce: upright, the
+//     window where he left the screen, and the end handler gets (true, null),
+//     a landing with nothing to react to.
+//   onThrowEnd({ flight }): a flight that told onThrow is over without
+//     leaving: landed, caught by a press, replaced by a new fall or stopped.
+//     It comes before anything the next fall tells.
 //
 // advanceThrow, the wall pose and the release rules of measureReleaseVelocity
 // are adapted from VS Code's chat pet (src/vs/workbench/contrib/chat/browser/widget/
@@ -182,6 +186,10 @@ module.exports = function initGravity(ctx, options = {}) {
   const setRotation = options.setRotation || (() => {});
   const onThrow = typeof options.onThrow === "function" ? options.onThrow : null;
   const onWallExit = typeof options.onWallExit === "function" ? options.onWallExit : null;
+  const onThrowEnd = typeof options.onThrowEnd === "function" ? options.onThrowEnd : null;
+  let flightCount = 0;
+  // The flight that told onThrow and has not left through a wall.
+  let askingFlight = null;
   // Starts from the `gravity` pref; main.js passes later changes to setEnabled.
   let enabled = options.enabled === true;
   let falling = false;
@@ -267,6 +275,10 @@ module.exports = function initGravity(ctx, options = {}) {
     }
     if (!falling) return;
     falling = false;
+    // A flight that asked a friend and did not leave: that ask is over.
+    const asked = askingFlight;
+    askingFlight = null;
+    if (asked !== null && onThrowEnd) tell(onThrowEnd, { flight: asked });
     // Upright before the landing squash (or the drag that caught it) starts.
     showRotation(0);
     // Same release point as roam: a reconcile marked dirty mid-fall runs now.
@@ -300,6 +312,7 @@ module.exports = function initGravity(ctx, options = {}) {
     if (!thrown && floorY - start.y < MIN_DROP_PX) return false;
 
     falling = true;
+    const flight = ++flightCount;
     onFallEnd = onEnd || defaultFallEnd;
     let motion = { x: start.x, y: start.y, vx: thrown ? velocity.x : 0, vy: thrown ? velocity.y : 0 };
     const startedAt = now();
@@ -410,10 +423,11 @@ module.exports = function initGravity(ctx, options = {}) {
       }
       motion = next;
       if (next.wall && onWallExit) {
-        const exit = tell(onWallExit, { side: next.wall, vx: next.vx, vy: next.vy, y: heightAt(next.y) });
+        const exit = tell(onWallExit, { flight, side: next.wall, vx: next.vx, vy: next.vy, y: heightAt(next.y) });
         if (!falling) return; // the callback ended this flight itself
         if (exit === true) {
-          // He left the screen here.
+          // He left the screen here: his ask was answered.
+          if (askingFlight === flight) askingFlight = null;
           place(next.x, next.y, true);
           finish(true, null);
           return;
@@ -445,7 +459,9 @@ module.exports = function initGravity(ctx, options = {}) {
     if (thrown && onThrow) {
       const hit = predictWallHit();
       if (hit) {
+        askingFlight = flight;
         tell(onThrow, {
+          flight,
           side: hit.side,
           speed: Math.abs(motion.vx),
           etaMs: hit.ms,

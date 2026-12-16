@@ -479,7 +479,7 @@ test("plays any animation, @ keys turned towards the host, and resolves at its e
   assert.equal(await dropped, true);
   await h.clock.advance(100);
   assert.equal(fileOf(w.lastShow()), "clawd-alive-box-drop.svg");
-  assert.equal(await h.guest.fly({ from: { x: 0, y: 0 }, vx: 1, vy: 0 }), false, "flying is for phase C");
+  assert.equal(await h.guest.fly({ from: { x: 0, y: 0 }, vx: 1, vy: 0 }), false, "no flight in from an edge that is not left or right");
 });
 
 test("everything he shows or wears comes from the app's own folders", async (t) => {

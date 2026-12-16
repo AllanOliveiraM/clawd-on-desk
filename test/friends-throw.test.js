@@ -264,8 +264,9 @@ function world() {
   return { clock, log, nodes, types: () => log.map((m) => m.t) };
 }
 
-const THROW = { side: "right", speed: 2600, etaMs: 400 };
-const WALL = { side: "right", vx: 2600, vy: 300, y: 0.35 };
+// Gravity numbers each flight: the wall answers only the flight that asked.
+const THROW = { side: "right", speed: 2600, etaMs: 400, flight: 1 };
+const WALL = { side: "right", vx: 2600, vy: 300, y: 0.35, flight: 1 };
 
 async function until(w, ready, { step = 50, max = 300_000 } = {}) {
   for (let spent = 0; spent <= max; spent += step) {
@@ -535,7 +536,7 @@ test("the service asks the friend who comes first, online and taking visits, onl
   const bia = h.friend("Bia", { points: 5, lastVisitAt: 100 });
   const cid = h.friend("Cid", { points: 5, lastVisitAt: 500 });
   assert.ok(offline && closed);
-  const info = { side: "right", speed: 2600, etaMs: 400 };
+  const info = { side: "right", speed: 2600, etaMs: 400, flight: 1 };
   assert.equal(h.service.noteThrow({ ...info, outer: false }), false, "an edge with another monitor beside it");
   assert.equal(h.service.noteThrow({ ...info }), false, "an edge nobody judged");
   assert.deepEqual(h.asks(), []);
@@ -543,7 +544,7 @@ test("the service asks the friend who comes first, online and taking visits, onl
   assert.deepEqual(h.asks().map((s) => [s.id, s.message.mode]), [[cid, "thrown"]], "same points: the one visited last");
   assert.deepEqual(h.travelAsked, ["thrown"]);
   // He hits the wall with no yes: the service passes the wall on.
-  assert.equal(h.service.wallHit({ side: "right", vx: 2600, vy: 0, y: 0.5 }), false);
+  assert.equal(h.service.wallHit({ side: "right", vx: 2600, vy: 0, y: 0.5, flight: 1 }), false);
   assert.deepEqual(h.link.sent.map((s) => s.message.t).filter((x) => x.startsWith("visit-")), ["visit-ask", "visit-cancel"]);
   // More points win over a later visit.
   h.store().update(bia, { points: 9 });
@@ -561,6 +562,70 @@ test("the service with no friend online, or with the network off, asks nobody", 
   await h.service.dispose();
   assert.equal(h.service.noteThrow({ side: "left", speed: 3000, etaMs: 300, outer: true }), false);
   assert.equal(h.service.wallHit({ side: "left", vx: -3000, vy: 0, y: 0.5 }), false);
+});
+
+// ── a yes belongs to the flight that asked (fix round 1) ──
+
+test("a yes for flight 1 never opens the wall for flight 2", async () => {
+  const w = world();
+  const a = w.nodes[A];
+  assert.deepEqual(a.visits.throwTo(B, { ...THROW, flight: 1 }), { ok: true });
+  await w.clock.advance(2 * LATENCY_MS);
+  assert.deepEqual(w.types(), ["visit-ask", "visit-yes"]);
+  assert.equal(a.visits.withdrawThrow(2), false, "another flight's end takes nothing back");
+  assert.equal(a.visits.wallHit({ ...WALL, flight: 2 }), false, "a wall of another flight: he bounces");
+  assert.deepEqual(w.types(), ["visit-ask", "visit-yes", "visit-cancel"]);
+  assert.equal(a.visits.wallHit({ ...WALL, flight: 1 }), false, "and the ask is over");
+  assert.deepEqual(a.pet.log, []);
+  await w.clock.advance(100);
+  assert.equal(w.nodes[B].guests.length, 0);
+  assert.deepEqual(w.nodes[B].visits.state(), { away: null, guest: null });
+});
+
+// The service, as main drives it: noteThrow at each release that will hit a
+// wall, throwEnd when a flight that asked is over, wallHit at the wall.
+async function yesFor(h, ask) {
+  h.link.opts.emit("message", { id: ask.id, message: { t: "visit-yes", visitId: ask.message.visitId } });
+}
+const visitTypes = (h) => h.link.sent.map((s) => s.message.t).filter((t) => t.startsWith("visit-"));
+
+test("caught and re-thrown at a seam: the first ask is taken back and he bounces", async (t) => {
+  const h = await serviceWith(t);
+  h.friend("Bia");
+  const throw1 = { side: "right", speed: 2600, etaMs: 400, flight: 1 };
+  assert.equal(h.service.noteThrow({ ...throw1, outer: true }), true);
+  await yesFor(h, h.asks()[0]);
+  // Dragged to his left monitor and thrown right, at the seam between the two.
+  assert.equal(h.service.noteThrow({ ...throw1, flight: 2, outer: false }), false);
+  assert.deepEqual(visitTypes(h), ["visit-ask", "visit-cancel"], "taken back before anything else is checked");
+  assert.equal(h.service.wallHit({ side: "right", vx: 2600, vy: 0, y: 0.5, flight: 2 }), false, "he bounces at the seam");
+  assert.deepEqual(visitTypes(h), ["visit-ask", "visit-cancel"]);
+});
+
+test("re-thrown slower than 900 px/s: the first ask is taken back and he bounces", async (t) => {
+  const h = await serviceWith(t);
+  h.friend("Bia");
+  assert.equal(h.service.noteThrow({ side: "right", speed: 2600, etaMs: 400, flight: 1, outer: true }), true);
+  await yesFor(h, h.asks()[0]);
+  assert.equal(h.service.noteThrow({ side: "right", speed: 700, etaMs: 600, flight: 2, outer: true }), false);
+  assert.deepEqual(visitTypes(h), ["visit-ask", "visit-cancel"]);
+  assert.equal(h.service.wallHit({ side: "right", vx: 700, vy: 0, y: 0.5, flight: 2 }), false);
+  assert.equal(h.asks().length, 1, "the slow throw asked nobody");
+});
+
+test("caught and dropped: the ask is taken back at the catch, and the next wall is just a wall", async (t) => {
+  const h = await serviceWith(t);
+  h.friend("Bia");
+  assert.equal(h.service.noteThrow({ side: "right", speed: 2600, etaMs: 400, flight: 1, outer: true }), true);
+  await yesFor(h, h.asks()[0]);
+  assert.equal(h.service.throwEnd({ flight: 2 }), false, "another flight's end");
+  assert.deepEqual(visitTypes(h), ["visit-ask"]);
+  assert.equal(h.service.throwEnd({ flight: 1 }), true, "caught: flight 1 is over");
+  assert.deepEqual(visitTypes(h), ["visit-ask", "visit-cancel"]);
+  assert.equal(h.service.wallHit({ side: "right", vx: 2600, vy: 0, y: 0.5, flight: 1 }), false);
+  // A plain drop or a weak throw tells nothing more; any later wall bounces.
+  assert.equal(h.service.wallHit({ side: "right", vx: 700, vy: 0, y: 0.5, flight: 2 }), false);
+  assert.deepEqual(visitTypes(h), ["visit-ask", "visit-cancel"]);
 });
 
 // ── the guest's flight onto the host's screen ──
@@ -822,6 +887,7 @@ test("main: the throw reaches the friends service, with the edge judged; the wal
   const options = MAIN.slice(start, MAIN.indexOf("\n});", start));
   assert.ok(options.includes("onThrow: (info) => noteFriendsThrow(info),"), "onThrow wired");
   assert.ok(options.includes("onWallExit: (info) => friendsWallHit(info),"), "onWallExit wired");
+  assert.ok(options.includes("onThrowEnd: (info) => friendsThrowEnd(info),"), "onThrowEnd wired");
   const calls = [];
   const later = [];
   const ctx = {
@@ -836,15 +902,19 @@ test("main: the throw reaches the friends service, with the edge judged; the wal
   };
   vm.runInNewContext(`${fn("noteFriendsThrow")}
 ${fn("friendsWallHit")}
+${fn("friendsThrowEnd")}
 this.noteFriendsThrow = noteFriendsThrow;
-this.friendsWallHit = friendsWallHit;`, ctx);
+this.friendsWallHit = friendsWallHit;
+this.friendsThrowEnd = friendsThrowEnd;`, ctx);
   const at = { x: 1770, y: 300, width: 200, height: 200 };
   ctx.noteFriendsThrow({ side: "right", speed: 2600, etaMs: 400, at });
   assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.5 }), false, "network off: he bounces");
   assert.deepEqual(calls, [], "network off: no screen question either");
+  ctx.friendsThrowEnd({ flight: 1 });
   ctx._friends = {
     noteThrow: (info) => { calls.push(["noteThrow", info]); return true; },
     wallHit: (info) => { calls.push(["wallHit", info]); return info.y === 0.5; },
+    throwEnd: (info) => { calls.push(["throwEnd", info]); return true; },
   };
   ctx.noteFriendsThrow({ side: "right", speed: 2600, etaMs: 400, at });
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
@@ -862,4 +932,9 @@ this.friendsWallHit = friendsWallHit;`, ctx);
   ctx._friends.wallHit = () => { throw new Error("boom"); };
   assert.equal(ctx.friendsWallHit({ side: "right", vx: 1, vy: 0, y: 0.5 }), false, "a failure is a bounce");
   assert.equal(later.length, 1);
+  // A flight that asked is over (caught, replaced, landed): the service hears it.
+  ctx.friendsThrowEnd({ flight: 7 });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ["throwEnd", { flight: 7 }]);
+  ctx._friends.throwEnd = () => { throw new Error("boom"); };
+  ctx.friendsThrowEnd({ flight: 8 });
 });
