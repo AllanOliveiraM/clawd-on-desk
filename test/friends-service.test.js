@@ -140,6 +140,11 @@ function fakeLink(opts, hooks) {
       return true;
     },
     online() { return [...link.onlineIds]; },
+    checks: 0,
+    checkNow() {
+      link.checks += 1;
+      if (hooks.checkNow) hooks.checkNow();
+    },
     removeFriend(id) {
       link.removed.push(id);
       link.onlineIds.delete(id);
@@ -891,6 +896,35 @@ test("a friend that comes back is dialed again, at most once each time", async (
   assert.deepEqual(h.link.dials[h.link.dials.length - 1], { id: hi.id, address: "192.168.0.32", port: 23391 });
   seen("192.168.0.32");
   assert.equal(dials(), 4);
+});
+
+test("waking up checks every line at once, then dials who went offline", async (t) => {
+  const h = setup(t);
+  h.service.noteResume(); // off: nothing to check
+  await h.service.sync();
+  const hi = befriend(h, "Hi", { side: "above" });
+  const dials = () => h.link.dials.filter((d) => d.id === hi.id).length;
+  h.discovery.see([peer(hi.id, "Hi", "192.168.0.31", 23391)]);
+  h.clock.advance(1000);
+  h.link.up(hi.id);
+  assert.equal(dials(), 1);
+  const order = [];
+  h.hooks.checkNow = () => {
+    order.push("check");
+    h.link.down(hi.id); // its line died while this PC slept
+  };
+  const dial = h.link.dial;
+  h.link.dial = (o) => { order.push("dial"); return dial(o); };
+  h.service.noteResume();
+  assert.equal(h.link.checks, 1);
+  assert.equal(dials(), 2, "dialed again at once");
+  assert.deepEqual(order, ["check", "dial"]);
+  assert.equal(h.service.snapshot().friends[0].online, false, "no ghost online");
+
+  h.config.enabled = false;
+  await h.service.sync();
+  h.service.noteResume();
+  assert.equal(h.link.checks, 1, "off: the link is left alone");
 });
 
 test("a friend asleep for an hour, with no stored address, is dialed when it shows up again", async (t) => {

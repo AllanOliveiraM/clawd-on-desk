@@ -7112,6 +7112,11 @@ function noteFriendsProfileChanged() {
 function noteFriendsParty() {
   if (_friends) _friends.noteParty();
 }
+// After sleep the line's timers are late: a friend that left meanwhile would
+// look online for up to 20 s more. The service checks every line at once.
+function noteFriendsResume() {
+  if (_friends) _friends.noteResume();
+}
 try {
   for (const key of FRIENDS_SYNC_KEYS) {
     _settingsController.subscribeKey(key, () => {
@@ -7447,6 +7452,7 @@ if (!gotTheLock) {
     // #1382: timers may not advance while the machine sleeps.
     powerMonitor.on("resume", () => meetingMode.checkExpiry());
     powerMonitor.on("unlock-screen", () => meetingMode.checkExpiry());
+    powerMonitor.on("resume", noteFriendsResume);
     if (isWin) {
       powerMonitor.on("resume", () => petWindowRuntime.recoverIfCloaked());
       powerMonitor.on("unlock-screen", () => petWindowRuntime.recoverIfCloaked());
@@ -7558,6 +7564,7 @@ if (!gotTheLock) {
     trayBalloonOwner.dispose();
     holidayAccessoryRuntime.dispose();
     if (systemWakeRecovery) systemWakeRecovery.dispose();
+    powerMonitor.removeListener("resume", noteFriendsResume);
     // #525: release the IVirtualDesktopManager COM ref and pay back our own
     // CoInitializeEx count (see win-cloak-recovery.js dispose()).
     _cloakInspector.dispose();

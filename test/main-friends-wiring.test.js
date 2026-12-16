@@ -43,6 +43,7 @@ function harness(prefs = {}) {
     sync: () => { calls.push("sync"); return Promise.resolve(); },
     noteProfileChanged: () => calls.push("profile"),
     noteParty: () => calls.push("party"),
+    noteResume: () => calls.push("resume"),
   };
   const ctx = {
     require: (id) => {
@@ -84,6 +85,7 @@ function harness(prefs = {}) {
   vm.runInNewContext(`${friendsSource}
 this._syncFriends = syncFriends;
 this._noteFriendsParty = noteFriendsParty;
+this._noteFriendsResume = noteFriendsResume;
 this._confirmFriendAction = confirmFriendAction;
 this._friendsOut = () => _friends;`, ctx);
   const fire = (key) => subscriptions.get(key)(values[key], { ...values });
@@ -236,6 +238,24 @@ it("prefs and the look reach the service; a quitting app starts nothing", async 
   quitting.ctx.isQuitting = true;
   await quitting.sync();
   assert.deepEqual(quitting.required, []);
+});
+
+it("a PC that wakes up has the service check its friends at once; quitting stops listening", async () => {
+  const off = harness();
+  off.ctx._noteFriendsResume();
+  assert.deepEqual([off.required, off.calls], [[], []], "off and never started: nothing is loaded");
+  const h = harness({ lanFriendsEnabled: true });
+  await h.sync();
+  h.calls.length = 0;
+  h.ctx._noteFriendsResume();
+  assert.deepEqual(h.calls, ["resume"]);
+
+  const subscribe = 'powerMonitor.on("resume", noteFriendsResume);';
+  assert.equal(source.split(subscribe).length - 1, 1, "subscribed once");
+  const ready = slice("  app.whenReady().then(async () => {", "\n  });\n");
+  assert.ok(ready.includes(subscribe), "once the app is ready");
+  const quit = slice('app.on("before-quit", (event) => {', "\n  });");
+  assert.ok(quit.includes('powerMonitor.removeListener("resume", noteFriendsResume);'));
 });
 
 it("the first window starts it, a milestone throws a party, and quitting waits for it", () => {

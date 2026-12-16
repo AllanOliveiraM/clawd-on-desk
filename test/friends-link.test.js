@@ -1078,6 +1078,44 @@ test("pings keep a quiet line alive", async (t) => {
   for (const side of [a, b]) assert.deepEqual([side.count("offline"), side.count("message")], [0, 0]);
 });
 
+test("checkNow runs the keepalive pass at once and starts its 20 s over; after a sleep it drops every line", async (t) => {
+  const clock = makeClock();
+  const a = await makeLink(t, { clock });
+  const friend = createIdentity();
+  const id = identityId(friend.publicKey);
+  const pairKey = crypto.randomBytes(32).toString("base64");
+  assert.ok(a.store.add({ id, name: "F", publicKey: friend.publicKey, pairKey, address: null }));
+  const line = await rawFriend(t, a.port, id, pairKey);
+  assert.deepEqual(await a.next("online"), { id });
+  assert.deepEqual(await line.receiveSealed(), { t: "pong" }, "the answer to the proving ping");
+  let frames = 0;
+  line.ws.on("message", () => { frames += 1; });
+
+  clock.advance(15_000);
+  const timers = clock.pending();
+  a.link.checkNow();
+  assert.equal(clock.pending(), timers, "one keepalive, re-armed");
+  assert.deepEqual(await line.receiveSealed(), { t: "ping" }, "a live line is pinged at once");
+  line.send(line.session.seal({ t: "pong" }));
+  await sleep(50);
+  const seen = frames;
+  clock.advance(19_999); // the old pass was due 5 s from here
+  await sleep(50);
+  assert.equal(frames, seen, "the next pass is 20 s after the check");
+  clock.advance(1);
+  assert.deepEqual(await line.receiveSealed(), { t: "ping" });
+
+  // An hour asleep: the wall clock jumped and no timer ran.
+  clock.jump(3_600_000);
+  a.link.checkNow();
+  assert.equal(a.count("offline"), 1, "offline at once, not when the timer wakes");
+  assert.deepEqual(a.link.online(), []);
+  await within(line.closed, 2000, "the line is closed");
+  await a.link.stop();
+  a.link.checkNow(); // stopped: nothing to check, nothing armed
+  assert.equal(clock.pending(), 0);
+});
+
 test("a friend we dialed is dialed again after 5, 15, 60, 300 and 300 s, until undial", async (t) => {
   const clock = makeClock();
   const made = [];

@@ -138,6 +138,7 @@ function createFriendsLink({
   let port = null;
   let self = null; // { id, publicKey, privateKey }
   let keepalive = null;
+  let keepaliveDue = 0; // when the pending keepalive pass expects to run
   let incoming = null; // the invitation on our screen: { conn, inviteId, peer, timer }
   let outgoing = null; // our own invitation: { conn, target, r, peer, timer }
 
@@ -568,10 +569,19 @@ function createFriendsLink({
 
   function scheduleKeepalive() {
     const expected = now() + PING_MS;
+    keepaliveDue = expected;
     keepalive = later(() => {
       keepalive = null;
       beat(expected);
     }, PING_MS);
+  }
+
+  // The PC woke up: its timers may not have run while it slept, so the pass
+  // runs now (a clock that jumped drops every line) and starts its 20 s over.
+  function checkNow() {
+    if (state !== "running" || !keepalive) return;
+    keepalive = cancel(keepalive);
+    beat(keepaliveDue);
   }
 
   function beat(expected) {
@@ -1099,7 +1109,7 @@ function createFriendsLink({
   }
 
   return {
-    start, stop, dial, undial, invite, cancelInvite, answerInvite, blockInvite, send, online, removeFriend,
+    start, stop, dial, undial, invite, cancelInvite, answerInvite, blockInvite, send, online, removeFriend, checkNow,
   };
 }
 

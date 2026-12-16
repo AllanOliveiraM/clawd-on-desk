@@ -758,6 +758,19 @@ function createFriendsService({
     for (const id of link.online()) link.send(id, { t: "party" });
   }
 
+  // The PC woke from sleep: a friend that left meanwhile must not look
+  // online until the next keepalive. The link checks every line now, then
+  // whoever went offline is dialed again.
+  function noteResume() {
+    if (!up()) return;
+    try {
+      link.checkNow();
+    } catch {
+      warn("the wake-up check failed");
+    }
+    if (up()) redial();
+  }
+
   // Messages for later phases (visits, the ball): handler(friendId, message).
   function on(type, handler) {
     if (typeof type !== "string" || typeof handler !== "function") return () => {};
@@ -779,7 +792,7 @@ function createFriendsService({
     }
   }
 
-  return { sync, snapshot, action, noteProfileChanged, noteParty, on, send, dispose };
+  return { sync, snapshot, action, noteProfileChanged, noteParty, noteResume, on, send, dispose };
 }
 
 module.exports = { createFriendsService, parseAddress, listAddresses };
