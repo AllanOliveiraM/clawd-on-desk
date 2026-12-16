@@ -154,3 +154,10 @@ test("a seal that fails does not use up a frame number", () => {
   assert.throws(() => client.seal({ t: "wave", n: 1n }));
   assert.deepEqual(server.open(client.seal({ t: "wave" })), { t: "wave" });
 });
+
+test("a message that turns into no JSON at all does not use up a frame number", () => {
+  const key = sessionKey();
+  const client = createSession({ ...key, role: "client" }), server = createSession({ ...key, role: "server" });
+  assert.throws(() => client.seal({ toJSON: () => undefined }), TypeError);
+  assert.deepEqual(server.open(client.seal({ t: "wave" })), { t: "wave" });
+});
