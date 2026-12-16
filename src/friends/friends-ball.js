@@ -69,6 +69,17 @@ const MISS_MAX = 0.7;
 const MISS_BY_PERSONALITY = Object.freeze({ playful: -0.03, shy: 0.03 });
 // Waiting for the ball to come back (or for its end): spec "6 s sem resposta".
 const ANSWER_MS = 6000;
+// A friend's serves, each friend on his own (as a friend's visit asks in
+// friends-visit.js): after a rally he served ends, however it ended, his next
+// serves are turned down for SERVE_REST_MS; and no more than
+// SERVES_PER_WINDOW of his are heard in SERVE_WINDOW_MS. A turned-down serve
+// holds nothing and opens nothing, so a friend who serves again the moment
+// each rally ends cannot keep our pet catching.
+const SERVE_REST_MS = 20_000;
+const SERVE_WINDOW_MS = 600_000;
+const SERVES_PER_WINDOW = 6;
+// A clock set back by more than this ends a rest, or a window entry, too.
+const CLOCK_BACK_MS = 2_000;
 const WATCH_MS = 500;
 const FRAME_MS = 16;
 // Edge to pet (or pet to edge) at speed 0 and at speed 1.
@@ -215,9 +226,10 @@ function createRally({
   onRefused = () => {},
   onChange = () => {},
 } = {}) {
-  let game = null; // { friendId, rallyId, phase, sent, got, timer, frame, flight, scene, aim, ballAt, result }
+  let game = null; // { friendId, rallyId, phase, sent, got, timer, frame, flight, scene, aim, ballAt, result, served }
   let disposed = false;
   let watchTimer = null;
+  const serveLog = new Map(); // friend id -> { heard: [when], restSince: when | null }
   const records = new Map(); // friend id -> the best rally so far
 
   // ── small helpers ──
@@ -420,8 +432,35 @@ function createRally({
   function newGame(friendId, rallyId, phase) {
     return {
       friendId, rallyId, phase, sent: 0, got: 0, timer: null, frame: null, flight: 0,
-      scene: null, aim: null, ballAt: null, result: null,
+      scene: null, aim: null, ballAt: null, result: null, served: false,
     };
+  }
+
+  // ── a friend's serves: the budget ──
+
+  const ran = (since, at, max) => at - since > max || at < since - CLOCK_BACK_MS;
+
+  // Whether this serve of the friend's is heard at all (SERVE_REST_MS,
+  // SERVES_PER_WINDOW); one that is counts towards the window.
+  function serveHeard(friendId) {
+    const at = Number(valueOf(now));
+    if (!Number.isFinite(at)) return false;
+    const entry = serveLog.get(friendId) || { heard: [], restSince: null };
+    if (entry.restSince !== null && ran(entry.restSince, at, SERVE_REST_MS)) entry.restSince = null;
+    entry.heard = entry.heard.filter((since) => !ran(since, at, SERVE_WINDOW_MS));
+    const heard = entry.restSince === null && entry.heard.length < SERVES_PER_WINDOW;
+    if (heard) entry.heard.push(at);
+    if (entry.restSince === null && !entry.heard.length) serveLog.delete(friendId);
+    else serveLog.set(friendId, entry);
+    return heard;
+  }
+
+  // A rally the friend served is over: his next serve waits a while.
+  function restServes(friendId) {
+    const at = Number(valueOf(now));
+    const entry = serveLog.get(friendId) || { heard: [], restSince: null };
+    entry.restSince = Number.isFinite(at) ? at : null;
+    serveLog.set(friendId, entry);
   }
 
   function begin(g) {
@@ -441,6 +480,7 @@ function createRally({
     ballDoes("close");
     petDoes("setSocial", false);
     watchTimer = cancelTimer(watchTimer);
+    if (g.served) restServes(g.friendId);
     if (result) {
       const before = records.get(g.friendId) || 0;
       const best = Math.max(before, result.n);
@@ -655,14 +695,16 @@ function createRally({
       comeIn(g, y, speed);
       return;
     }
-    // A ball we cannot play: one rally at a time, a pet that cannot, or a
-    // rally we no longer know. Its sender hears it is off, and no score.
-    if (g || disposed || n !== 1 || !startable() || !body() || !area()) {
+    // A ball we cannot play: one rally at a time, a friend who served too
+    // often (serveHeard), a pet that cannot, or a rally we no longer know.
+    // Its sender hears it is off, and no score.
+    if (g || disposed || n !== 1 || !serveHeard(friendId) || !startable() || !body() || !area()) {
       if (!disposed) tell(friendId, { t: "ball-end", rally, n: Math.min(MAX_N, n + 1) });
       return;
     }
     const fresh = newGame(friendId, rally, "in");
     fresh.got = 1;
+    fresh.served = true;
     begin(fresh);
     comeIn(fresh, y, speed);
   }
@@ -724,6 +766,7 @@ function createRally({
     if (g) callOff(g);
     disposed = true;
     watchTimer = cancelTimer(watchTimer);
+    serveLog.clear();
   }
 
   return {

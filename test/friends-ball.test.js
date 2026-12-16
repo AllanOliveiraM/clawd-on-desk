@@ -487,6 +487,7 @@ test("the record with each friend only goes up", () => {
   const pair = rallyPair({ missAt: 5, auto: false });
   const { a, b, world } = pair;
   const play = (missAt) => {
+    world.advance(20_001); // B rests after each rally A served him
     pair.aim(missAt);
     const before = a.ends.length;
     assert.deepEqual(a.serve(b.id), { ok: true });
@@ -500,6 +501,80 @@ test("the record with each friend only goes up", () => {
   assert.deepEqual(b.ends.map((e) => [e.n, e.record]), [[5, 5], [3, 5], [9, 9]]);
   assert.equal(a.rally.record(B_ID), 9);
   assert.equal(a.rally.record("c".repeat(16)), 0, "each friend has his own");
+});
+
+test("a friend's serves have a budget: 20 s of rest after each of his rallies, and 6 heard in 10 minutes", () => {
+  // A friend who serves again the moment each rally ends cannot keep our pet
+  // catching: past either limit his serve is turned down (ball-end, no
+  // score), with no window, nothing played and no bubble.
+  const C_ID = "c".repeat(16);
+  const world = makeWorld();
+  const b = makeSide(world, "b", B_ID, { outer: "left", random: () => 0.99 }); // he never misses
+  let k = 0;
+  const serveFrom = (friend = A_ID) => {
+    const rally = `r${++k}`;
+    b.rally.receive(friend, { t: "ball", rally, n: 1, y: 0.5, speed: 0.5 });
+    return rally;
+  };
+  // B returns it, and the friend misses it: the rally ends with a score.
+  const playOut = (rally, friend = A_ID) => {
+    world.until(() => b.balls().some((m) => m.rally === rally));
+    b.rally.receive(friend, { t: "ball-end", rally, n: 2 });
+    assert.equal(b.rally.active(), false);
+  };
+  const turnedDown = (rally, label) => {
+    assert.equal(b.rally.active(), false, label);
+    assert.deepEqual(b.endsSent().at(-1), { t: "ball-end", rally, n: 2 }, label);
+  };
+
+  playOut(serveFrom());
+  assert.equal(b.ends.length, 1, "scored");
+  const endedAt = world.now();
+  const before = { opened: b.opened, played: b.played.length, social: b.social.length };
+  turnedDown(serveFrom(), "again at once: he rests");
+  assert.deepEqual({ opened: b.opened, played: b.played.length, social: b.social.length }, before,
+    "no window, no catch, the pet not even held");
+  assert.equal(b.ends.length, 1, "no score");
+  assert.deepEqual(b.refusals, [], "and no bubble here");
+
+  // Another friend is not held by A's rest; his rally called off midway
+  // (work, a visit) is a rally that ended too: C rests, not A.
+  serveFrom(C_ID);
+  assert.equal(b.rally.active(), true, "each friend has his own");
+  b.rally.cancel();
+  turnedDown(serveFrom(C_ID), "C rests after his rally was called off");
+
+  world.advance(endedAt + 19_999 - world.now());
+  turnedDown(serveFrom(), "19.999 s after: still resting");
+  world.advance(2);
+  playOut(serveFrom()); // the 2nd heard in this window
+  // Up to 6 in 10 minutes, each after its 20 s of rest.
+  for (let heard = 3; heard <= 6; heard++) {
+    world.advance(20_001);
+    playOut(serveFrom());
+  }
+  assert.equal(b.ends.length, 6);
+  world.advance(20_001);
+  turnedDown(serveFrom(), "a 7th within 10 minutes");
+  world.advance(20_001);
+  turnedDown(serveFrom(), "still");
+  // Once the first one heard is 10 minutes old, one more is.
+  world.advance(600_001 - world.now());
+  const r = serveFrom();
+  assert.equal(b.rally.active(), true, "heard again");
+  playOut(r);
+
+  // Serves that come while a rally is on, and balls past the first, cost
+  // nothing: they are turned down before they are counted.
+  const w2 = makeWorld();
+  const b2 = makeSide(w2, "b", B_ID, { outer: "left", random: () => 0.99 });
+  b2.rally.receive(C_ID, { t: "ball", rally: "c1", n: 1, y: 0.5, speed: 0.5 });
+  for (let i = 1; i <= 8; i++) b2.rally.receive(A_ID, { t: "ball", rally: `a${i}`, n: 1, y: 0.5, speed: 0.5 });
+  b2.rally.receive(A_ID, { t: "ball", rally: "a3", n: 3, y: 0.5, speed: 0.5 });
+  assert.deepEqual(b2.rally.state(), { friendId: C_ID, n: 1 });
+  b2.rally.cancel();
+  b2.rally.receive(A_ID, { t: "ball", rally: "a9", n: 1, y: 0.5, speed: 0.5 });
+  assert.deepEqual(b2.rally.state(), { friendId: A_ID, n: 1 }, "A's first heard serve");
 });
 
 test("a pet in mini mode or hidden does not play", () => {

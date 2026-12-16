@@ -2089,6 +2089,7 @@ test("a friend going offline ends the rally with no score and no ball left; so d
 
   h.link.up(bia.id);
   h.link.emit("message", { id: bia.id, message: profileOf("Bia") });
+  h.clock.advance(20_001); // her serves rest 20 s after a rally of hers
   ballFrom(h, bia, { rally: "r2", n: 1 });
   h.log.length = 0;
   h.config.enabled = false;
@@ -2120,7 +2121,7 @@ test("the end of a rally shows the score and the record in the bubble, never dur
   const shown = h.bubble.shown.at(-1);
   assert.equal(shown.title, "Ball game with \u2068Bia\u2069");
   assert.equal(shown.message, "\u2068Bia\u2069 missed the ball. Touches: 2.\nNew record together: 2!");
-  h.clock.advance(9000);
+  h.clock.advance(20_001); // the bubble is gone, and her serves have rested
   h.bubble.visible = false;
   h.bubble.settle({ action: "dismiss", source: "policy" });
 
@@ -2134,7 +2135,7 @@ test("the end of a rally shows the score and the record in the bubble, never dur
   assert.equal(h.ballWindow.windows, 0);
   const lost = h.bubble.shown.at(-1);
   assert.equal(lost.message, "Your Clawd missed the ball. Touches: 1.\nYour record together: 2.");
-  h.clock.advance(9000);
+  h.clock.advance(20_001);
   h.bubble.visible = false;
   h.bubble.settle({ action: "dismiss", source: "policy" });
 
