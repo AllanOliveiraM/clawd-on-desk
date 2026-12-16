@@ -544,9 +544,8 @@ function createFriendsService({
     else if (message.t === "wave") onWave(id);
     else if (message.t === "party") onParty(id);
     else if ((message.t.startsWith("visit-") || message.t === "hat-back") && visits) {
-      // A visit asked for ends a rally under way, with no score: then it is
-      // answered like any other.
-      if (message.t === "visit-ask" && rallyActive()) rallyDo((r) => r.cancel());
+      // A visit asked for is answered like any other; one that gets its yes
+      // ends a rally under way first, with no score (makeRoom).
       visitsDo((v) => v.receive(id, { ...message }));
     } else if ((message.t === "ball" || message.t === "ball-end") && rally) rallyDo((r) => r.receive(id, { ...message }));
     dispatch(id, message);
@@ -617,8 +616,13 @@ function createFriendsService({
         getFriend: visitFriend,
         pet: hooks.pet,
         openGuest,
-        canHost: () => !rallyActive() && hooks.canHost(visitState().guest !== null),
+        // A rally is no reason to say no to a friend's ask: a yes ends it
+        // (makeRoom). Our own trips wait for it to end.
+        canHost: () => hooks.canHost(visitState().guest !== null),
         canTravel: (mode) => !rallyActive() && hooks.canTravel(mode) === true,
+        makeRoom: () => {
+          if (rallyActive()) rallyDo((r) => r.cancel());
+        },
         timers,
         now,
         random,

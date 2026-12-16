@@ -2066,6 +2066,47 @@ test("a friend's serve starts a rally here; a visit asked for midway ends it wit
   assert.equal(h.service.snapshot().rally, null);
 });
 
+test("a visit asked for midway that is turned down leaves the rally on", async (t) => {
+  const h = setup(t, { visits: true, ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const cid = onlineFriend(h, "Cid");
+  ballFrom(h, bia, { rally: "r1", n: 1 });
+  until(h, () => h.link.messages("ball").length === 1);
+  const ask = (visitId) => h.link.emit("message", { id: cid.id, message: { t: "visit-ask", visitId, mode: "box" } });
+  const stillOn = (label) => {
+    assert.deepEqual(h.service.snapshot().rally, { friend: "Bia", n: 2 }, label);
+    assert.deepEqual(h.link.messages("ball-end"), [], label);
+    assert.equal(h.ballWindow.windows, 1, label);
+  };
+  // Busy (the pet is not free for a new guest): a no, and the game goes on.
+  h.canHost = false;
+  ask("v1");
+  assert.deepEqual(h.link.messages("visit-no").map((s) => s.message.reason), ["busy"]);
+  stillOn("busy");
+  // Visits switched off: "off", and the game goes on.
+  h.canHost = "off";
+  ask("v2");
+  assert.deepEqual(h.link.messages("visit-no").map((s) => s.message.reason), ["busy", "off"]);
+  stillOn("off");
+  // Cid asked too often (6 heard in 10 minutes): not even heard, and the
+  // game goes on.
+  h.canHost = false;
+  for (let i = 3; i <= 6; i++) ask(`v${i}`);
+  h.canHost = true;
+  ask("v7");
+  assert.equal(h.link.messages("visit-no").length, 7);
+  assert.equal(h.link.messages("visit-yes").length, 0);
+  stillOn("asked too often");
+  // An ask that is accepted ends it, with no score, before the yes.
+  const dan = onlineFriend(h, "Dan");
+  h.link.emit("message", { id: dan.id, message: { t: "visit-ask", visitId: "d1", mode: "box" } });
+  assert.deepEqual(h.link.messages("ball-end").map((s) => [s.id, s.message.n]), [[bia.id, 2]]);
+  assert.equal(h.service.snapshot().rally, null);
+  assert.deepEqual(h.link.messages("visit-yes").map((s) => s.id), [dan.id]);
+  assert.deepEqual(h.rallies, []);
+});
+
 test("hosting and travelling wait for the rally to end", async (t) => {
   const h = setup(t, { visits: true, ball: true });
   await h.service.sync();

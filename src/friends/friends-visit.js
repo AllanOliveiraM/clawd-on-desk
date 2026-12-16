@@ -50,7 +50,7 @@
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
 //   canTravel, timers, now, random, onChange, onRefused, onVisited, selfId,
 //   personality, hasArt, skit, setHead, ownHat, friendLevel, onHatTaken,
-//   onHatLoan })
+//   onHatLoan, makeRoom })
 //
 //   send(friendId, message) -> boolean (false: not delivered).
 //   isOnline(friendId) -> boolean.
@@ -93,6 +93,9 @@
 //   onHatTaken(friendId): a hat changed heads in hatHeist with this friend,
 //     once per snatch on each side. onHatLoan(friendId, kind): "lent" (he
 //     went home in our hat) or "borrowed" (we came home in his).
+//   makeRoom(friendId): a friend's ask was heard and is about to get its
+//     yes; whatever else holds our pet (a ball game) ends now, before it.
+//     An ask answered no leaves it alone.
 //
 // -> { go(friendId): { ok, reason? },
 //      throwTo(friendId, { flight, side, speed, etaMs }),
@@ -382,6 +385,7 @@ function createVisits({
   friendLevel = () => 0,
   onHatTaken = () => {},
   onHatLoan = () => {},
+  makeRoom = () => {},
 } = {}) {
   const onlySkit = typeof skit === "string" && skit !== "hello" && Object.hasOwn(SKITS, skit) ? SKITS[skit] : null;
   // The traveler's side: { friendId, visitId, mode, phase, started, timer,
@@ -874,6 +878,11 @@ function createVisits({
     if (answer !== true) {
       no(answer);
       return;
+    }
+    try {
+      makeRoom(friendId);
+    } catch (err) {
+      warn("could not make room for a guest", err);
     }
     const v = {
       friendId, visitId, mode, fly: null, phase: "expecting", started: false, timer: null, guard: null, quick: false,
