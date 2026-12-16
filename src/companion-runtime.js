@@ -208,6 +208,9 @@ function createCompanionRuntime(options = {}) {
     isGrounded = () => false,
     // Told { kind, level } when the party for a milestone starts.
     onMilestone = () => {},
+    // Friends: may a friend's scene start now? Main passes the idle gate, so
+    // it never cuts a click reaction; once playing only the test gate counts.
+    canStartSocial = () => true,
     store = null,
     random = Math.random,
     now: rawNow = Date.now,
@@ -1624,10 +1627,12 @@ function createCompanionRuntime(options = {}) {
   function playSocial(parts, options = {}) {
     if (disposed || !config.enabled || socialEnding) return false;
     const scene = buildScene("social", { parts }, (key) => animationFor(key, getTheme()), random);
-    if (!scene || debugBlockReason()) return false;
+    if (!scene || debugBlockReason() || !canStartSocial()) return false;
     if (isRoamAnimating()) interruptRoam();
     if (getCurrentState() !== "idle") return false;
     debugTakeOver(false);
+    // The cut scene's onEnd just ran and may have turned everything off.
+    if (disposed || !config.enabled) return false;
     scene.social = true;
     scene.onEnd = options && typeof options.onEnd === "function" ? options.onEnd : null;
     scenes.start(scene);
@@ -1637,6 +1642,15 @@ function createCompanionRuntime(options = {}) {
   function stopSocial() {
     const scene = scenes.current();
     if (scene && scene.social) stopPlayback(true);
+  }
+
+  // Called by the main tick in every state (the companion tick runs only in
+  // idle): work, a closed gate or another visual ends a social scene now,
+  // not when its part runs out.
+  function checkSocial() {
+    const scene = disposed ? null : scenes.current();
+    if (!scene || !scene.social) return;
+    if (!isAnimating() || getCurrentState() !== "idle" || debugBlockReason()) stopPlayback(true);
   }
 
   function getMoodSnapshot() {
@@ -1789,6 +1803,7 @@ function createCompanionRuntime(options = {}) {
     debugPlay,
     playSocial,
     stopSocial,
+    checkSocial,
     getRestSpot: () => (restSpot ? { ...restSpot } : null),
   };
 }

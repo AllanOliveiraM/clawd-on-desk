@@ -370,6 +370,13 @@ function runMainTick() {
 function runMainTickOnce() {
     if (!ctx.win || ctx.win.isDestroyed()) return BACKGROUND_TICK_MS;
 
+    // Clawd Amigos: a friend's scene ends as soon as work, sleep or a closed
+    // gate takes over. The companion tick below runs only in idle, so this
+    // runs in every state (a no-op unless a friend's scene plays).
+    if (ctx.companion && typeof ctx.companion.checkSocial === "function") {
+      guarded(() => ctx.companion.checkSocial(), undefined, "companion.checkSocial");
+    }
+
     // ── Idle state edge detection (must run every tick for timer cleanup) ──
     const idleNow = ctx.currentState === "idle" && !ctx.idlePaused;
     const miniIdleNow = ctx.currentState === "mini-idle" && !ctx.idlePaused && !ctx.miniTransitioning;

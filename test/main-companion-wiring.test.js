@@ -159,6 +159,12 @@ it("companion is created with the shared gate, lazy mode and its own state file"
   const h = companionHarness();
   assert.equal(h.out, h.runtime);
   assert.equal(h.runtimeOptions.canPlay, h.ctx.isPetFreeForIdle);
+  // A friend's scene starts only through the idle gate, read at call time,
+  // so it never cuts a click reaction (it only continues under the test gate).
+  assert.equal(h.runtimeOptions.canStartSocial(), "free");
+  h.ctx.isPetFreeForIdle = () => false;
+  assert.equal(h.runtimeOptions.canStartSocial(), false);
+  h.ctx.isPetFreeForIdle = () => "free";
   assert.equal(h.runtimeOptions.store.kind, "store");
   assert.equal(h.storeOptions.filePath, path.join("/user-data", "companion-state.json"));
   assert.equal(h.runtimeOptions.isRoamAnimating(), "roam-animating");

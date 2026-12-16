@@ -6890,6 +6890,9 @@ const _companion = require("./companion-runtime").createCompanionRuntime({
   getTheme: () => getActiveTheme(),
   getCurrentState: () => _state.getCurrentState(),
   canPlay: isPetFreeForIdle,
+  // A friend's scene starts only when idle is free (never over a click
+  // reaction or the menu); once playing, the test gate keeps it.
+  canStartSocial: () => isPetFreeForIdle(),
   restoreIdleVisual: () => _tick.restoreIdleVisual(),
   isVisualGenerationCurrent,
   sendToRenderer: (...args) => nudgeCompanionMood(sendToRenderer(...args)),

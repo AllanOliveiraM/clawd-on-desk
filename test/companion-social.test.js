@@ -21,16 +21,18 @@ const START = new Date(2026, 11, 16, 15).getTime();
 // None of these is a beat (intent) key, so the files list only shows the scene.
 const KEYS = ["wave", "hug", "dance", "bow", "petting", "catch"];
 
-function harness({ personality = "playful", config = {}, keys = KEYS, mode = "roam", options = {} } = {}) {
+function harness({ personality = "playful", config = {}, keys = KEYS, duration = 2000, mode = "roam", options = {} } = {}) {
   let t = START;
   let timers = [];
   const env = { state: "idle", gate: true, block: null, mode, gen: 0, files: [], sends: [], saved: [] };
-  const companionAnimations = Object.fromEntries(keys.map((key) => [key, { files: [`${key}.svg`], duration: 2000 }]));
+  const companionAnimations = Object.fromEntries(keys.map((key) => [key, { files: [`${key}.svg`], duration }]));
   env.runtime = createCompanionRuntime({
     getTheme: () => ({ states: { idle: ["idle.svg"] }, companionAnimations }),
     getCurrentState: () => env.state,
     // canPlay also closes for the open context menu; the test gate does not.
+    // A friend's scene starts only through canPlay, as main wires it.
     canPlay: () => env.gate,
+    canStartSocial: () => env.gate,
     getDebugBlockReason: () => env.block,
     restoreIdleVisual: () => env.files.push("idle"),
     isVisualGenerationCurrent: (generation) => generation === env.gen,
@@ -56,15 +58,18 @@ function harness({ personality = "playful", config = {}, keys = KEYS, mode = "ro
     ...options,
   });
   env.runtime.configure({ enabled: true, personality, autonomy: true, interactions: true, memory: true, mischief: false, ...config });
-  // Ticks every 100 ms, timers included, letting settlements through.
-  env.run = async (ms) => {
+  // Ticks like src/tick.js: checkSocial in every state, the companion tick
+  // only in idle. Every 100 ms by default, timers included, letting
+  // settlements through.
+  env.run = async (ms, step = 100) => {
     for (const end = t + ms; t < end;) {
-      t += 100;
+      t += step;
       for (const timer of timers.filter((other) => other.at <= t)) {
         timers = timers.filter((other) => other !== timer);
         timer.fn();
       }
-      env.runtime.tick(null);
+      env.runtime.checkSocial();
+      if (env.state === "idle") env.runtime.tick(null);
       await null;
       await null;
     }
@@ -156,15 +161,17 @@ describe("a scene on request", () => {
     assert.deepEqual(disposed.files, []);
   });
 
-  it("a state change mid-scene ends it once and leaves the work on screen", async () => {
+  it("a state change mid-scene ends it at the next tick, once, and leaves the work on screen", async () => {
     for (const [label, config, newVisual] of [
-      ["new visual", {}, true], ["state only", {}, false], ["mischief tick", { mischief: true }, true],
+      ["new visual", {}, true], ["state only", {}, false], ["new visual, mischief on", { mischief: true }, true],
     ]) {
       const env = harness({ config });
       const scene = env.play(WAVE_HUG);
       await env.run(500);
       env.state = "working";
       if (newVisual) env.gen += 1; // the work animation took the screen
+      await env.run(100);
+      assert.deepEqual(scene.ends, [false], label);
       await env.run(6000);
       assert.deepEqual(env.files, ["wave.svg"], label);
       assert.deepEqual(scene.ends, [false], label);
@@ -176,22 +183,59 @@ describe("a scene on request", () => {
 
   it("the open context menu does not end it between two parts", async () => {
     const env = harness();
-    env.gate = false; // menu open: canPlay closed, test gate open
     const scene = env.play(WAVE_HUG);
-    assert.equal(scene.ok, true, "it may even start under the menu");
+    await env.run(500);
+    env.gate = false; // menu open: canPlay closed, test gate open
     await env.run(6000);
     assert.deepEqual(env.files, ["wave.svg", "hug.svg", "idle"]);
     assert.deepEqual(scene.ends, [true]);
   });
 
-  it("the test gate closing ends it at the next part", async () => {
+  it("does not start while the idle gate is closed (a click reaction, the menu), nor stop a walk for it", async () => {
+    const env = harness({ options: { isRoamAnimating: () => true, interruptRoam: () => { env.interrupts += 1; } } });
+    Object.assign(env, { gate: false, interrupts: 0 });
+    const scene = env.play(WAVE_HUG);
+    await env.run(3000);
+    assert.equal(scene.ok, false);
+    assert.deepEqual(env.files, []);
+    assert.deepEqual(scene.ends, []);
+    assert.equal(env.interrupts, 0);
+  });
+
+  it("the test gate closing ends it at the next tick, restoring idle while it is still ours", async () => {
     const env = harness();
     const scene = env.play(WAVE_HUG);
     await env.run(500);
     env.block = "dnd";
-    await env.run(6000);
-    assert.equal(env.files.includes("hug.svg"), false);
+    await env.run(100);
     assert.deepEqual(scene.ends, [false]);
+    assert.deepEqual(env.files, ["wave.svg", "idle"]);
+    await env.run(6000);
+    assert.deepEqual(env.files, ["wave.svg", "idle"]);
+  });
+
+  it("another visual taking the screen ends it at the next tick, with no idle over it", async () => {
+    const env = harness();
+    const scene = env.play(WAVE_HUG);
+    await env.run(500);
+    env.gen += 1; // e.g. an idle activity
+    await env.run(100);
+    assert.deepEqual(scene.ends, [false]);
+    assert.deepEqual(env.files, ["wave.svg"]);
+  });
+
+  it("ends within one background tick once work starts, though only the idle tick reaches the companion", async () => {
+    for (const config of [{}, { mischief: true }]) {
+      // Long parts: waiting for the part to run out would take 8 s.
+      const env = harness({ config, duration: 8000 });
+      const scene = env.play(WAVE_HUG);
+      await env.run(1000);
+      env.state = "working";
+      env.gen += 1;
+      await env.run(750, 750); // BACKGROUND_TICK_MS in src/tick.js
+      assert.deepEqual(scene.ends, [false], JSON.stringify(config));
+      assert.deepEqual(env.files, ["wave.svg"], JSON.stringify(config));
+    }
   });
 
   it("a looping part ends at loopMs, then the next part plays", async () => {
@@ -276,6 +320,19 @@ describe("a scene on request", () => {
     assert.deepEqual(env.files, ["wave.svg", "idle", "hug.svg", "idle", "bow.svg", "idle"]);
     assert.deepEqual(scene.ends, [true]);
     assert.equal(env.runtime.playSocial([{ key: "wave" }]), true, "onEnd is optional");
+  });
+
+  it("a cut scene's onEnd that turns Alive off or disposes keeps the new scene from starting", async () => {
+    for (const end of [(env) => env.runtime.configure({ enabled: false }), (env) => env.runtime.dispose()]) {
+      const env = harness();
+      env.runtime.playSocial([{ key: "wave" }], { onEnd: () => end(env) });
+      await env.run(500);
+      const second = env.play([{ key: "hug" }]);
+      assert.equal(second.ok, false);
+      await env.run(3000);
+      assert.deepEqual(env.files, ["wave.svg"]);
+      assert.deepEqual(second.ends, []);
+    }
   });
 
   it("a finished scene may chain the next from onEnd, a cut one may not", async () => {

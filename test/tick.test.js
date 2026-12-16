@@ -2113,6 +2113,44 @@ describe("tick companion coordination", () => {
     assert.ok(companionTicks > ticksBeforeLook, "resumes after idle-look");
   });
 
+  it("checks a friend's scene in every state, where the companion tick does not run", () => {
+    let checks = 0;
+    ctx.companion.checkSocial = () => { checks++; };
+    for (const state of ["working", "sleeping", "dozing"]) {
+      ctx.currentState = state;
+      checks = 0;
+      if (!tickApi) start();
+      else tickApi.scheduleSoon(0);
+      advance(1600);
+      // Background pace (750 ms) outside idle: the scene ends within one tick.
+      assert.ok(checks >= 2, `${state}: ${checks} checks`);
+      assert.equal(companionTicks, 0, `${state}: no companion tick`);
+    }
+    ctx.currentState = "idle";
+    checks = 0;
+    tickApi.scheduleSoon(0);
+    advance(300);
+    assert.ok(checks > 0 && companionTicks > 0, "idle checks too");
+  });
+
+  it("a throwing checkSocial warns once and keeps the loop alive", () => {
+    const warns = [];
+    const realWarn = console.warn;
+    console.warn = (...args) => warns.push(args);
+    let checks = 0;
+    try {
+      ctx.currentState = "working";
+      ctx.companion.checkSocial = () => { checks++; throw new Error("boom"); };
+      start();
+      advance(2000);
+    } finally {
+      console.warn = realWarn;
+    }
+    assert.ok(checks > 1, `loop kept running (checks=${checks})`);
+    const labels = warns.filter((w) => w[0] === "[tick] companion hook threw:").map((w) => w[1]);
+    assert.deepStrictEqual(labels, ["companion.checkSocial"]);
+  });
+
   it("a companion beat suppresses idle-look and eye messages like an idle activity", () => {
     companionPlaying = true;
     ctx.forceEyeResend = true;
