@@ -31,6 +31,10 @@ const SCENE_MAX_DURATION_MS = 8000;
 const ONE_SHOT_MIN_DURATION_MS = 100;
 const FAKE_NAP_MAX_MS = 20000;
 const SIT_EDGE_MAX_MS = 15000;
+// A scene asked for by the friends feature (Clawd Amigos).
+const SOCIAL_MAX_PARTS = 12;
+const SOCIAL_LOOP_MIN_MS = 500;
+const SOCIAL_LOOP_MAX_MS = 60000;
 
 // Reactive scenes answer the user (interactions switch); the rest are the
 // pet's own initiative (autonomy switch).
@@ -143,6 +147,25 @@ function sceneSpec(id, opts, hasKey, random) {
     case "single":
       // Test mode: one theme key played once (a one-shot keeps its own length).
       return typeof opts.key === "string" ? { parts: [{ key: opts.key, once: opts.once === true }] } : null;
+    case "social": {
+      // Friends: the caller's own parts { key, once?, loopMs? }; anything
+      // malformed refuses the whole scene.
+      const list = opts.parts;
+      if (!Array.isArray(list) || list.length === 0 || list.length > SOCIAL_MAX_PARTS) return null;
+      const parts = [];
+      for (const part of list) {
+        if (!part || typeof part.key !== "string" || !part.key) return null;
+        const out = { key: part.key, once: part.once === true };
+        if (part.loopMs !== undefined) {
+          const ms = part.loopMs;
+          if (!Number.isFinite(ms) || ms < SOCIAL_LOOP_MIN_MS || ms > SOCIAL_LOOP_MAX_MS) return null;
+          out.loop = true;
+          out.maxMs = ms;
+        }
+        parts.push(out);
+      }
+      return { parts };
+    }
     case "dayRhythm":
     case "toy":
       return typeof opts.variant === "string" ? { parts: [{ key: opts.variant }] } : null;
@@ -415,7 +438,7 @@ function createScenePlayer(deps) {
     clearPlayback, // () -> drop the current attempt and its timer, no restore
     restoreIdleVisual,
     now,
-    onEnd, // (scene) -> called once when a scene ends on its own
+    onEnd, // (scene, finished) -> called once when a scene ends on its own; finished = every part played
   } = deps;
 
   function current() {
@@ -444,7 +467,7 @@ function createScenePlayer(deps) {
   // dropped). `stillOurs` = state idle and our generation is current.
   function partFinished(scene, stillOurs) {
     if (!stillOurs) {
-      onEnd(scene);
+      onEnd(scene, false);
       return;
     }
     const part = scene.parts[scene.index];
@@ -458,7 +481,7 @@ function createScenePlayer(deps) {
       return;
     }
     restoreIdleVisual();
-    onEnd(scene);
+    onEnd(scene, scene.index >= scene.parts.length);
   }
 
   // External event (cursor approach, hover move): switch the rest of the

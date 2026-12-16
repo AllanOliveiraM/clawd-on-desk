@@ -173,3 +173,43 @@ test("a scene that lost its visual ends at once", () => {
   assert.equal(plays.length, 1);
   assert.deepEqual(ended, ["sitEdge"]);
 });
+
+// ---- social scenes (Clawd Amigos) ----
+
+test("buildScene social keeps the caller's parts and turns loopMs into a cut loop", () => {
+  const resolve = resolverOf(["wave", "dance", "bow"], 600);
+  const scene = buildScene("social", { parts: [{ key: "wave" }, { key: "dance", loopMs: 5000 }, { key: "bow", once: true }] }, resolve, first);
+  assert.deepEqual(scene.parts, [
+    { key: "wave", once: false, file: "wave.svg", duration: 1000 },
+    { key: "dance", once: false, loop: true, maxMs: 5000, file: "dance.svg", duration: 1000 },
+    { key: "bow", once: true, file: "bow.svg", duration: 600 },
+  ]);
+  assert.deepEqual(scene.on, {});
+  const twelve = Array.from({ length: 12 }, () => ({ key: "wave" }));
+  assert.equal(buildScene("social", { parts: twelve }, resolve, first).parts.length, 12);
+  for (const parts of [
+    undefined, [], [...twelve, { key: "wave" }], [null], [{ key: "" }], [{ key: "wave" }, { key: "nope" }],
+    [{ key: "wave", loopMs: 499 }], [{ key: "wave", loopMs: 60001 }], [{ key: "wave", loopMs: "600" }],
+  ]) {
+    assert.equal(buildScene("social", { parts }, resolve, first), null, JSON.stringify(parts));
+  }
+});
+
+test("the player tells onEnd whether every part played", () => {
+  const run = (gate, stillOurs) => {
+    const ends = [];
+    const p = createScenePlayer({
+      play: () => {}, getPlaying: () => null, isOwned: () => true, canContinue: () => gate,
+      stopPlayback: () => {}, clearPlayback: () => {}, restoreIdleVisual: () => {}, now: () => 0,
+      onEnd: (scene, finished) => ends.push(finished),
+    });
+    const scene = { id: "social", parts: [{ file: "a.svg", duration: 100 }, { file: "b.svg", duration: 100 }], on: {} };
+    p.start(scene);
+    p.partFinished(scene, stillOurs);
+    if (!ends.length) p.partFinished(scene, stillOurs);
+    return ends;
+  };
+  assert.deepEqual(run(true, true), [true]);
+  assert.deepEqual(run(false, true), [false], "the gate closed before the last part");
+  assert.deepEqual(run(true, false), [false], "the visual was lost");
+});

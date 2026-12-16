@@ -15,6 +15,9 @@
 // playback protocol (src/companion-scenes.js), triggered by cursor samples the
 // tick already reads, hover gestures, idle entries and roam arrivals. With
 // mischief off every path below behaves exactly like plain Clawd Alive.
+//
+// Friends (playSocial): a scene asked for from outside, under the test-mode
+// gate, that never touches mood, memories or the mischief cooldowns.
 
 const {
   getTraits,
@@ -379,14 +382,34 @@ function createCompanionRuntime(options = {}) {
   }
 
   function stopPlayback(restore) {
+    const scene = playing && playing.kind === "scene" ? playing.scene : null;
     if (playing) startBreather();
-    if (playing && playing.kind === "scene") noteSceneEnded(playing.scene);
+    if (scene) noteSceneEnded(scene);
     const shouldRestore = restore && isAnimating() && getCurrentState() === "idle";
     const wasBeat = playing && (playing.kind === "beat" || playing.kind === "scene");
     clearPlayTimer();
     playing = null;
     if (shouldRestore) restoreIdleVisual();
     if (wasBeat && autonomous()) scheduleBeat();
+    endSocial(scene, false);
+  }
+
+  // A social scene's onEnd, at most once. While a cut scene's onEnd runs,
+  // playSocial refuses: whoever cut it is about to take the screen.
+  let socialEnding = false;
+  function endSocial(scene, finished) {
+    if (!scene || !scene.social || typeof scene.onEnd !== "function") return;
+    const onEnd = scene.onEnd;
+    scene.onEnd = null;
+    const was = socialEnding;
+    socialEnding = !finished;
+    try {
+      onEnd(finished);
+    } catch {
+      // The friends feature must never break the pet.
+    } finally {
+      socialEnding = was;
+    }
   }
 
   // Any end of an edge scene (on its own or killed) queues the return walk.
@@ -467,9 +490,9 @@ function createCompanionRuntime(options = {}) {
     play,
     getPlaying: () => playing,
     isOwned: () => isAnimating(),
-    // A test scene keeps playing under the test gate (no doze guard / menu).
+    // A test or social scene keeps playing under the test gate (no doze guard / menu).
     canContinue: (scene) => getCurrentState() === "idle"
-      && (scene && scene.debug ? config.enabled && !debugBlockReason() : canPlay()),
+      && (scene && (scene.debug || scene.social) ? config.enabled && !debugBlockReason() : canPlay()),
     stopPlayback,
     clearPlayback: () => {
       clearPlayTimer();
@@ -477,13 +500,14 @@ function createCompanionRuntime(options = {}) {
     },
     restoreIdleVisual: () => restoreIdleVisual(),
     now,
-    onEnd: (scene) => {
+    onEnd: (scene, finished) => {
       noteSceneEnded(scene);
       if (scene.id === "fetch" && !scene.debug) {
         rememberMoment("gifts");
         persist();
       }
       if (autonomous()) scheduleBeat();
+      endSocial(scene, finished);
     },
   });
 
@@ -515,7 +539,7 @@ function createCompanionRuntime(options = {}) {
   }
 
   function sceneAllowed(scene) {
-    if (scene.debug) return config.enabled;
+    if (scene.debug || scene.social) return config.enabled;
     if (!OWN_SCENES.has(scene.id) && !mischiefOn()) return false;
     return scene.requires === "interactions" ? config.interactions : config.autonomy;
   }
@@ -1591,6 +1615,30 @@ function createCompanionRuntime(options = {}) {
     return { ok: true };
   }
 
+  // ---- friends (Clawd Amigos) ----
+  // A scene asked for from outside: the test-mode gate, no autonomy,
+  // interactions, mischief or idle mode needed, and no mood, memories or
+  // cooldowns spent. onEnd(finished) comes once for every accepted scene:
+  // true only when the last part ended on its own and idle came back.
+
+  function playSocial(parts, options = {}) {
+    if (disposed || !config.enabled || socialEnding) return false;
+    const scene = buildScene("social", { parts }, (key) => animationFor(key, getTheme()), random);
+    if (!scene || debugBlockReason()) return false;
+    if (isRoamAnimating()) interruptRoam();
+    if (getCurrentState() !== "idle") return false;
+    debugTakeOver(false);
+    scene.social = true;
+    scene.onEnd = options && typeof options.onEnd === "function" ? options.onEnd : null;
+    scenes.start(scene);
+    return true;
+  }
+
+  function stopSocial() {
+    const scene = scenes.current();
+    if (scene && scene.social) stopPlayback(true);
+  }
+
   function getMoodSnapshot() {
     const current = advance(state, now(), traits);
     return {
@@ -1607,6 +1655,7 @@ function createCompanionRuntime(options = {}) {
 
   function cancel() {
     if (disposed) return;
+    const scene = scenes.current();
     clearPetTimer();
     petSession = false;
     clearPlayTimer();
@@ -1616,6 +1665,7 @@ function createCompanionRuntime(options = {}) {
     landing = null;
     partyDue = null;
     clearMischiefWork();
+    endSocial(scene, false);
   }
 
   function stopEverything() {
@@ -1697,6 +1747,7 @@ function createCompanionRuntime(options = {}) {
 
   function dispose() {
     if (disposed) return;
+    const scene = scenes.current();
     clearPetTimer();
     clearPlayTimer();
     petSession = false;
@@ -1704,6 +1755,7 @@ function createCompanionRuntime(options = {}) {
     clearMischiefWork();
     disposed = true;
     if (memoryOn() && store) store.flush();
+    endSocial(scene, false);
   }
 
   return {
@@ -1735,6 +1787,8 @@ function createCompanionRuntime(options = {}) {
     getMoodSnapshot,
     debugCatalog,
     debugPlay,
+    playSocial,
+    stopSocial,
     getRestSpot: () => (restSpot ? { ...restSpot } : null),
   };
 }
