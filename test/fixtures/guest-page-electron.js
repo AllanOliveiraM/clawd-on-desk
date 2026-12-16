@@ -260,7 +260,7 @@ async function main() {
     module: "undefined",
     electronAPI: "undefined",
     ipcRenderer: "undefined",
-    api: ["click", "menu", "onRotation", "onShow", "onWear", "pointer", "ready", "shown"],
+    api: ["click", "menu", "onBehind", "onRotation", "onShow", "onWear", "pointer", "ready", "shown"],
     csp: isolation.csp,
   });
   assert.match(isolation.csp, /default-src 'none'/);
@@ -495,6 +495,44 @@ async function main() {
   sent.length = 0;
   await run(() => document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 0 })));
   await until(() => sent.some((entry) => entry.channel === "guest:click"), "a click with no body");
+
+  // Behind the host he fades out of sight, and the pointer is never on him
+  // there. Anything but a boolean changes nothing.
+  await show("clawd-idle-follow.svg", { body: { left: 0.25, top: 0.6, right: 0.75, bottom: 0.95 } });
+  const sight = async (value) => {
+    win.webContents.send("guest:behind", value);
+    await run(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    return run(() => {
+      const stage = document.getElementById("guest-stage");
+      const style = getComputedStyle(stage);
+      const el = document.elementFromPoint(100, 160);
+      return { opacity: style.opacity, visibility: style.visibility, hit: !!el && stage.contains(el) };
+    });
+  };
+  assert.deepEqual(await sight(false), { opacity: "1", visibility: "visible", hit: true }, "in sight");
+  sent.length = 0;
+  await run(() => document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: 100, clientY: 160 })));
+  assert.deepEqual(await sight(true), { opacity: "0", visibility: "hidden", hit: false }, "behind the host");
+  for (const nonsense of ["false", 0, null, { behind: false }]) {
+    assert.deepEqual(await sight(nonsense), { opacity: "0", visibility: "hidden", hit: false }, `ignored: ${JSON.stringify(nonsense)}`);
+  }
+  await run(() => {
+    const fire = (type, clientX, button = 0) => document.body.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX, clientY: 160, button,
+    }));
+    fire("mousemove", 100);
+    fire("click", 100);
+    fire("contextmenu", 100, 2);
+  });
+  await run(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.deepEqual(sent, [
+    { channel: "guest:pointer", args: [{ onBody: true }] },
+    { channel: "guest:pointer", args: [{ onBody: false }] },
+  ], "going behind the host takes the pointer off him, and nothing there is his");
+  assert.deepEqual(await sight(false), { opacity: "1", visibility: "visible", hit: true }, "in sight again");
+  sent.length = 0;
+  await run(() => document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 100, clientY: 160, button: 0 })));
+  await until(() => sent.some((entry) => entry.channel === "guest:click"), "a click on him in sight");
 
   // One requestAnimationFrame for every piece, and none once nothing is worn.
   const loop = await run(async ({ slots: worn, visual, slow }) => {

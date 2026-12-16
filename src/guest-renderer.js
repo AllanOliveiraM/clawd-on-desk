@@ -14,9 +14,13 @@
     raf: (callback) => window.requestAnimationFrame(callback),
   });
 
+  const stage = document.getElementById("guest-stage");
   // His body in window fractions, as main sent it with the animation on
   // screen; null counts the whole window, as on the companion pets' page.
   let body = null;
+  // While he passes or stands behind the host he fades out of sight, and the
+  // pointer is never on him.
+  let behind = false;
   // Whether the pointer counts as being on him, and what main last heard.
   let onBody = false;
   let reported = false;
@@ -41,7 +45,7 @@
     guest.pointer(onBody);
   }
 
-  const onHim = (event) => hit.pointInRect(bodyInPage(), event.clientX, event.clientY, hit.ENTER_MARGIN);
+  const onHim = (event) => !behind && hit.pointInRect(bodyInPage(), event.clientX, event.clientY, hit.ENTER_MARGIN);
 
   // Only the newest show is reported; one it overtook never reaches the screen.
   let latest = null;
@@ -58,12 +62,18 @@
   });
   guest.onWear((slots) => sprite.wear(slots));
   guest.onRotation((degrees) => sprite.setRotation(degrees));
+  guest.onBehind((value) => {
+    if (typeof value !== "boolean") return;
+    behind = value;
+    stage.classList.toggle("behind", behind);
+    if (behind) report(false);
+  });
 
   // The window lets the mouse through everywhere but on him. Windows and
   // macOS still forward moves to it, so the page tells main when the pointer
   // gets on or off him; on Linux a small hit window over him takes the clicks.
   document.addEventListener("mousemove", (event) => {
-    report(hit.pointerOnBody(bodyInPage(), event.clientX, event.clientY, onBody));
+    report(!behind && hit.pointerOnBody(bodyInPage(), event.clientX, event.clientY, onBody));
   });
   // mouseleave does not bubble, so it is listened to on the root element.
   document.documentElement.addEventListener("mouseleave", () => report(false));

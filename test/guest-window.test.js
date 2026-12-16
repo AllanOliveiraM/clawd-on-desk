@@ -328,6 +328,113 @@ test("he walks to his place at 0.8 window widths a second, facing the way he goe
   assert.equal(await h.guest.walk("curious", "upstairs"), false, "an unknown place does nothing");
 });
 
+test("going behind the host he slips out of sight behind him, never walking through him", async (t) => {
+  const h = harness(t);
+  const w = await h.opened();
+  const host = h.state.host;
+  const told = () => w.sent.filter(([channel]) => channel === "guest:behind").map(([, value]) => value);
+  const hitOf = () => h.hits().filter((x) => !x.destroyed).at(-1);
+  // Every step: where his window was, his body there, what the page was told
+  // last, and whether his hit window was up.
+  const steps = [];
+  const setBounds = w.setBounds.bind(w);
+  w.setBounds = (value) => {
+    setBounds(value);
+    queueMicrotask(() => {
+      const show = w.lastShow();
+      const b = w.bounds;
+      const body = show && show.body
+        ? { left: b.x + show.body.left * b.width, right: b.x + show.body.right * b.width }
+        : null;
+      const hit = hitOf();
+      steps.push({ bounds: { ...b }, body, behind: told().at(-1) === true, hitUp: !!hit && hit.visible === true });
+    });
+  };
+  const beside = h.guest.walk("curious", "beside");
+  await h.clock.advance(20_000);
+  assert.equal(await beside, true);
+  assert.equal(told().some((value) => value === true), false, "beside the host he is in sight");
+  assert.equal(hitOf().visible, true, "and his hit window takes his clicks");
+  // Standing, he shows the theme's idle look, as the host does: the host's
+  // body is that body box, in the host's window.
+  await h.clock.advance(10);
+  const idle = w.lastShow();
+  assert.equal(fileOf(idle), THEME.states.idle[0]);
+  assert.equal(idle.mirror, false);
+  const hostBody = { left: host.x + idle.body.left * host.width, right: host.x + idle.body.right * host.width };
+  const sideBefore = h.guest.side();
+  steps.length = 0;
+
+  const round = h.guest.walk("curious", "behind");
+  await h.clock.advance(20_000);
+  assert.equal(await round, true);
+  assert.notEqual(h.guest.side(), sideBefore, "he went round to the other side");
+  assert.ok(steps.length > 20, `a real walk (${steps.length} steps)`);
+  // Halfway his window is right over the host's: he is out of sight there.
+  const gap = (step) => Math.abs(center(step.bounds) - center(host));
+  const halfway = steps.reduce((best, step) => (gap(step) < gap(best) ? step : best));
+  assert.ok(gap(halfway) < 10, `a step went past the host (${center(halfway.bounds)})`);
+  assert.equal(halfway.behind, true, "halfway he is behind the host");
+  assert.equal(halfway.hitUp, false, "and the clicks there are the host's");
+  // Out of sight exactly while his body overlaps the host's: one stretch,
+  // around the host's middle, shorter than his window is wide, never at
+  // either end of the walk.
+  const hidden = steps.filter((step) => step.behind);
+  assert.ok(hidden.length > 0 && hidden.length < steps.length, `${hidden.length} of ${steps.length} steps behind`);
+  const first = steps.indexOf(hidden[0]);
+  assert.deepEqual(steps.slice(first, first + hidden.length), hidden, "one stretch");
+  assert.equal(steps[0].behind, false);
+  assert.equal(steps.at(-1).behind, false);
+  for (const step of hidden) assert.equal(step.hitUp, false, `no hit window at ${step.bounds.x}`);
+  const span = [Math.min(...hidden.map((step) => center(step.bounds))), Math.max(...hidden.map((step) => center(step.bounds)))];
+  assert.ok(span[0] < center(host) && span[1] > center(host), `hidden around the host's middle: ${span}`);
+  assert.ok(span[1] - span[0] < w.bounds.width, `hidden only while the bodies overlap: ${span}`);
+  // At every step: out of sight exactly when his body overlaps the host's.
+  for (const step of steps) {
+    const overlaps = !!step.body && step.body.left < hostBody.right && step.body.right > hostBody.left;
+    assert.equal(step.behind, overlaps, `at ${step.bounds.x}: behind ${step.behind}, bodies overlap ${overlaps}`);
+  }
+  assert.equal(told().at(-1), false, "beside him again, in sight");
+  assert.equal(hitOf().visible, true, "and his hit window is back");
+
+  // The host dragged onto him while he stands: behind the host, and back in
+  // sight once the host moves off.
+  h.state.host = { ...host, x: w.bounds.x };
+  await h.clock.advance(250);
+  assert.equal(told().at(-1), true, "the host on top of him hides him");
+  h.state.host = { ...host };
+  await h.clock.advance(250);
+  assert.equal(told().at(-1), false);
+  // Each change is told once.
+  const count = told().length;
+  await h.clock.advance(1000);
+  assert.equal(told().length, count, "nothing new, nothing sent");
+  assert.ok(told().every((value, i, all) => i === 0 || value !== all[i - 1]), `told only when it changed: ${told()}`);
+});
+
+test("behind the host he takes no mouse on Windows and macOS either", async (t) => {
+  const h = harness(t, { platform: "win32" });
+  const w = await h.opened();
+  const host = { ...h.state.host };
+  h.guest.play("content", { loopMs: 60_000 });
+  await h.clock.settle();
+  const body = w.lastShow().body;
+  h.state.cursor = {
+    x: w.bounds.x + ((body.left + body.right) / 2) * w.bounds.width,
+    y: w.bounds.y + ((body.top + body.bottom) / 2) * w.bounds.height,
+  };
+  w.page("guest:pointer", { onBody: true });
+  await h.clock.advance(250);
+  assert.equal(w.ignoring(), false, "on him: the window takes the mouse");
+  h.state.host = { ...host, x: w.bounds.x };
+  await h.clock.advance(250);
+  assert.equal(w.sent.filter(([channel]) => channel === "guest:behind").at(-1)[1], true);
+  assert.equal(w.ignoring(), true, "behind the host the mouse goes through him");
+  h.state.host = host;
+  await h.clock.advance(250);
+  assert.equal(w.ignoring(), false, "in sight again, he takes it again");
+});
+
 test("a host who was dragged away is followed on the next walk", async (t) => {
   const h = harness(t);
   const w = await h.opened();

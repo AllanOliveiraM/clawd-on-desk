@@ -12,4 +12,12 @@ html, body {
 #guest-stage {
   position: absolute;
   inset: 0;
+  transition: opacity 120ms linear, visibility 0s linear 0s;
+}
+
+/* Behind the host: out of sight, and out of the way of the pointer. */
+#guest-stage.behind {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms linear, visibility 0s linear 120ms;
 }

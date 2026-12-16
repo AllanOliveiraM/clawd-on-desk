@@ -1,6 +1,6 @@
 "use strict";
 
-// The guest page's only way out: three messages in from main, five out, each
+// The guest page's only way out: four messages in from main, five out, each
 // checked before it leaves.
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld("guest", {
   },
   onRotation(callback) {
     listen("guest:rotation", callback);
+  },
+  // Whether he is behind the host (out of sight) or not.
+  onBehind(callback) {
+    listen("guest:behind", callback);
   },
   ready() {
     ipcRenderer.send("guest:ready");

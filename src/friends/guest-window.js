@@ -36,6 +36,10 @@
 //   windows(): [{ win, getBodyRect, setDodgeFallback }] while he is on
 //     screen, for getGuestPetWindows in src/topmost-runtime.js.
 //
+// The host is always in front: while his body overlaps the host's (going
+// "behind", or the host dragged onto him) he is out of sight, his page fading
+// him out, so he slips behind the host and never walks through him.
+//
 // Only his body takes the mouse. On Windows and macOS his window lets the
 // mouse through and the page, which still hears forwarded moves, says when
 // the pointer is on him. Linux forwards nothing, and under XWayland the
@@ -206,6 +210,11 @@ function createGuestWindow({
   let hitRect = null;
   let hitShape = null;
   let hitShown = false;
+  // The host's body (window fractions) for the theme and host size it was
+  // worked out for; whether he is behind the host, and what the page last heard.
+  let hostBodyMemo = null;
+  let behind = false;
+  let behindSent = null;
 
   const alive = () => !!win && !win.isDestroyed();
 
@@ -311,6 +320,7 @@ function createGuestWindow({
       shown = request.visual;
       if (!shown.body) setWantsMouse(false);
       syncHit();
+      syncBehind();
     }
     request.resolve(seen);
   }
@@ -365,6 +375,61 @@ function createGuestWindow({
     bounds = { x: Math.round(x), y: Math.round(y), width: size.width, height: size.height };
     if (alive()) win.setBounds(bounds);
     syncHit();
+    syncBehind();
+  }
+
+  // The host's body on screen: the theme's body box for his idle look, laid
+  // out in his window as the pet lays it out.
+  function hostBodyOnScreen(host) {
+    const theme = getTheme();
+    if (!hostBodyMemo || hostBodyMemo.theme !== theme
+      || hostBodyMemo.width !== host.width || hostBodyMemo.height !== host.height) {
+      const file = idleFile(theme);
+      let body = null;
+      try {
+        body = file ? bodyFor(theme, file, { width: host.width, height: host.height }, false) : null;
+      } catch (err) {
+        warn("could not find the host's body", err);
+      }
+      hostBodyMemo = { theme, width: host.width, height: host.height, body };
+    }
+    const body = hostBodyMemo.body;
+    if (!body) return null;
+    return {
+      left: host.x + body.left * host.width,
+      right: host.x + body.right * host.width,
+      top: host.y + body.top * host.height,
+      bottom: host.y + body.bottom * host.height,
+    };
+  }
+
+  // Whether his body is behind the host's: the two body boxes overlap.
+  function behindNow() {
+    const mine = bodyOnScreen();
+    const host = mine && readHost();
+    const theirs = host && hostBodyOnScreen(host);
+    if (!theirs) return false;
+    return mine.x < theirs.right && mine.x + mine.width > theirs.left
+      && mine.y < theirs.bottom && mine.y + mine.height > theirs.top;
+  }
+
+  // Tells the page, only when it changed: after every move of his, every new
+  // animation (another body), and, from the watch, every move of the host's.
+  function syncBehind() {
+    if (!alive() || !ready) return;
+    const next = behindNow();
+    if (next !== behind) {
+      behind = next;
+      syncHit();
+      updateMouse();
+    }
+    if (behindSent === behind) return;
+    behindSent = behind;
+    try {
+      win.webContents.send("guest:behind", behind);
+    } catch (err) {
+      warn("could not hide him behind the host", err);
+    }
   }
 
   function side() {
@@ -669,7 +734,7 @@ function createGuestWindow({
   // Only his body takes the mouse; everywhere else in the window it goes
   // through to whatever is behind. On Linux the hit window takes it instead.
   function updateMouse() {
-    setIgnoring(usesHitWindow || dodgeFallback || !wantsMouse);
+    setIgnoring(usesHitWindow || dodgeFallback || behind || !wantsMouse);
   }
 
   function setWantsMouse(on) {
@@ -698,6 +763,7 @@ function createGuestWindow({
     if (!alive() || !ready) return;
     const host = readHost();
     if (host && size && (host.width !== size.width || host.height !== size.height) && !fit()) return;
+    syncBehind();
     if (!usesHitWindow) judgeCursor();
   }
 
@@ -761,7 +827,8 @@ function createGuestWindow({
   // file's body, facing either way), every step of a walk and every move.
   function syncHit() {
     if (!usesHitWindow || !alive() || !onScreen) return;
-    const rect = hitRectNow();
+    // Behind the host, the clicks there are the host's.
+    const rect = behind ? null : hitRectNow();
     if (!rect) {
       if (hitWin && hitShown && !hitWin.isDestroyed()) hitWin.hide();
       hitShown = false;
@@ -870,6 +937,8 @@ function createGuestWindow({
     setIgnoring(true, true);
     sendWear();
     if (requested) sendShow(requested);
+    behindSent = null; // a new page shows him
+    syncBehind();
     if (!onScreen) {
       onScreen = true;
       win.showInactive();
@@ -1026,6 +1095,8 @@ function createGuestWindow({
     onScreen = false;
     requested = null;
     shown = null;
+    behind = false;
+    behindSent = null;
     try {
       if (!w.isDestroyed()) w.destroy();
     } catch (err) {

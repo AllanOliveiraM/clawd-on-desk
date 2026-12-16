@@ -30,6 +30,9 @@ for (const scale of [1, 1.25]) {
     } finally {
       fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
     }
+    // Killed by the timeout, Electron still exits 0: a fixture that hangs
+    // (an error dialog, a wait that never ends) must not pass.
+    assert.equal(result.signal, null, `the fixture was killed (${result.signal}) after ${85_000} ms\n${result.stderr || ""}`.slice(0, 4000));
     assert.equal(result.status, 0,
       [result.error && result.error.message, result.stdout, result.stderr].filter(Boolean).join("\n")
         || `Electron exited ${result.status}`);
