@@ -7,6 +7,7 @@ const { loadTrayNormalIcon } = require("./tray-flash-icon");
 const { createMacDockVisibilityCoordinator } = require("./mac-dock-visibility");
 const { resolveRuntimeDockIconPolicy } = require("./mac-dock-icon-runtime");
 const { MEETING_MODE_DURATIONS_MIN, formatMeetingEndTime } = require("./meeting-mode");
+const { isolateName } = require("./friends-name");
 
 const platform = process.platform;
 const isMac = platform === "darwin";
@@ -711,8 +712,22 @@ module.exports = function initMenu(ctx) {
     }, failed);
   }
 
-  // Clawd Amigos: only with a friend online to wave at. ctx.friends is null
-  // until the feature was first turned on; reading it never starts anything.
+  // Whether the pet can leave on a visit right now (nothing under way, no
+  // work, the clawd theme, idle free): asked once, as the menu is built.
+  function canVisitNow(service, visit) {
+    if (visit.away || visit.guest || typeof service.canVisit !== "function") return false;
+    try {
+      return service.canVisit() === true;
+    } catch (err) {
+      console.warn("Clawd: friends visit check failed:", err && err.message);
+      return false;
+    }
+  }
+
+  // Clawd Amigos: with a friend online to wave at or visit, or a visit under
+  // way. ctx.friends is null until the feature was first turned on; reading
+  // it never starts anything. Visit items wait for the menu to close: an open
+  // menu keeps the pet from being free.
   function buildFriendsMenuItems() {
     const service = ctx.friends;
     if (!service || typeof service.snapshot !== "function") return [];
@@ -725,21 +740,42 @@ module.exports = function initMenu(ctx) {
     }
     if (!snapshot || snapshot.enabled !== true || !Array.isArray(snapshot.friends)) return [];
     const online = snapshot.friends.filter((friend) => friend && friend.online === true && typeof friend.name === "string");
-    if (!online.length) return [];
+    const visit = snapshot.visit && typeof snapshot.visit === "object" ? snapshot.visit : {};
+    const away = typeof visit.away === "string" ? visit.away : null;
+    const guest = typeof visit.guest === "string" ? visit.guest : null;
+    if (!online.length && !away && !guest) return [];
+    // Names come from the network: "&" would mark an access key outside macOS.
+    const escape = (text) => (isMac ? text : text.replace(/&/g, "&&"));
+    const canGo = canVisitNow(service, { away, guest });
+    const visitAction = (payload) => () => runAfterMenuClose(() => runFriendAction(service, payload, () => {}));
+    const visitItems = [];
+    if (away) visitItems.push({ label: t("friendsMenuCallBack"), click: visitAction({ op: "recall" }) });
+    if (guest) {
+      visitItems.push({
+        label: t("friendsMenuSendHome").replace("{name}", () => escape(isolateName(guest))),
+        click: visitAction({ op: "send-home" }),
+      });
+    }
+    if (visitItems.length) visitItems.push({ type: "separator" });
     return [{
       label: t("friendsMenu"),
       submenu: [
+        ...visitItems,
         ...online.map((friend) => ({
-          // Names come from the network: "&" would mark an access key outside macOS.
-          label: isMac ? friend.name : friend.name.replace(/&/g, "&&"),
+          label: escape(friend.name),
           submenu: [{
             label: t("friendsMenuWave"),
             click: () => runFriendAction(service, { op: "wave", id: friend.id }, (s) => {
               if (typeof s.noteWaveFailed === "function") s.noteWaveFailed(friend.id, friend.name);
             }),
+          }, {
+            label: t("friendsMenuVisit"),
+            // Greyed when his profile says he takes no visits, or the pet cannot go now.
+            enabled: canGo && friend.visits === true,
+            click: visitAction({ op: "visit", id: friend.id }),
           }],
         })),
-        { type: "separator" },
+        ...(online.length ? [{ type: "separator" }] : []),
         { label: t("friendsMenuOpen"), click: () => ctx.openSettingsWindow({ tab: "friends" }) },
       ],
     }];

@@ -910,6 +910,10 @@ function safeConsoleError(...args) {
 
 // ── Theme loader ──
 let companionPets = null;
+// Clawd Amigos: the window of a friend's Clawd visiting us
+// (src/friends/guest-window.js), set when a visit opens it. Declared up here:
+// topmost-runtime reads it from the start.
+let _friendsGuest = null;
 const themeLoader = require("./theme-loader");
 const createCodexPetMain = require("./codex-pet-main");
 const createOfficialThemeMain = require("./official-theme-main");
@@ -2354,6 +2358,8 @@ const topmostRuntime = createTopmostRuntime({
   setImeEditingPetDodge: (value) => petWindowRuntime.setImeEditingPetDodge(value),
   // companionPets is only set once the companion pets start, so it is read when a replay runs.
   getCompanionPetWindows: () => companionPets?.windows() || [],
+  // A friend's Clawd on a visit is written like a companion pet.
+  getGuestPetWindows: () => _friendsGuest?.windows() || [],
 });
 const {
   reassertWinTopmost,
@@ -6368,6 +6374,8 @@ function createWindow() {
       if (_sessionHud && typeof _sessionHud.revealFromPet === "function") {
         _sessionHud.revealFromPet();
       }
+      // Clawd Amigos: the first click on the box calls him home.
+      noteFriendsPetClick();
     },
     statPath: (p) => fs.promises.stat(p),
     openTerminalAt: (dir) => openTerminalAt(dir),
@@ -7033,9 +7041,9 @@ Object.defineProperties(this || {}, {}); // no-op placeholder
 const FRIENDS_SYNC_KEYS = ["lanFriendsEnabled", "companionEnabled", "lanFriendsName", "lanFriendsVisits"];
 // What another Clawd sees of ours: the wardrobe, the theme and the personality.
 const FRIENDS_PROFILE_KEYS = ["petAccessory", "petMouthAccessory", "petTint", "petWearables", "theme", "companionPersonality"];
-// Visits are phase B: until this build can host one, friends are told it
-// cannot, whatever lanFriendsVisits says (the preference stays for then).
-const HOSTS_VISITS = false;
+// Visits (phase B): friends are told this Clawd takes them while
+// lanFriendsVisits is on and the theme is clawd.
+const HOSTS_VISITS = true;
 let _friends = null;
 // An open Settings page hears that something changed and pulls the snapshot
 // itself (the service tells at most once per 250 ms). The menus need nothing:
@@ -7098,8 +7106,90 @@ function ensureFriends() {
     // Do Not Disturb keeps invitations in the Settings tab until it ends.
     bubble: { updateBubble: _updateBubble, t, getLang: () => lang, getDoNotDisturb: () => doNotDisturb },
     onChange: friendsChanged,
+    visits: readFriendsVisitHooks(),
   });
   return _friends;
+}
+// A visit needs the clawd theme and a pet no work holds: no agent busy, no
+// permission, DND, mini, drag or hidden pet (getCompanionDebugBlockReason).
+function friendsVisitBlocked() {
+  const theme = getActiveTheme();
+  return !theme || theme._id !== "clawd" || getCompanionDebugBlockReason() !== null;
+}
+// Hosting: "off" while visits are switched off. A new guest also needs the pet
+// free for idle; once one is here only work sends him home (asked every
+// 500 ms then, and the host opening his own menu must not end the visit).
+function canHostFriendsVisit(guestHere) {
+  if (_settingsController.get("lanFriendsVisits") !== true) return "off";
+  if (friendsVisitBlocked()) return false;
+  return guestHere === true || isPetFreeForIdle();
+}
+// Travelling: "Accept visits" is about hosting, so it is not asked here.
+function canTravelToFriend() {
+  return !friendsVisitBlocked() && isPetFreeForIdle();
+}
+// The host draws his guest with the clawd theme's own art.
+function friendsVisitHasArt(key) {
+  const theme = getActiveTheme();
+  const anims = theme && theme._id === "clawd" ? theme.companionAnimations : null;
+  const entry = anims && typeof anims === "object" && Object.hasOwn(anims, key) ? anims[key] : null;
+  return !!entry && Array.isArray(entry.files) && entry.files.length > 0;
+}
+// A friend's Clawd on our screen, beside our pet, written like a companion pet.
+function openFriendsGuest({ friendId, onSendHome, onLost }) {
+  const { createGuestWindow } = require("./friends/guest-window");
+  _friendsGuest = createGuestWindow({
+    BrowserWindow, ipcMain, screen, Menu: require("electron").Menu, t,
+    getTheme: () => getActiveTheme(),
+    getHostBounds: () => getPetWindowBounds(),
+    getWorkArea: (bounds) => getNearestWorkArea(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+    onSendHome,
+    // Quitting closes every window: that loses no visit (the service already
+    // told the friend before bye), and nothing more goes out.
+    onLost: (reason) => {
+      if (!isQuitting) onLost(reason);
+    },
+    // _menu, t and topmostRuntime are read when used, like the companion pets do.
+    popupMenu: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
+    getAlwaysOnTop: () => getPetAlwaysOnTopEffective(),
+    keepOutOfTaskbar,
+    onShown: (win) => topmostRuntime.refreshCompanionPet(win),
+    onGeometryChanged: () => topmostRuntime.syncCompanionDodges(),
+    loader: themeLoader,
+  });
+  return _friendsGuest;
+}
+// What a visit needs from here (src/friends/friends-service.js runs it).
+function readFriendsVisitHooks() {
+  const skit = app.isPackaged ? null : process.env.CLAWD_FRIENDS_SKIT;
+  return {
+    pet: {
+      playSocial: (parts, opts) => _companion.playSocial(parts, opts),
+      stopSocial: () => _companion.stopSocial(),
+      setSocial: (on) => _companion.setSocial(on),
+      startAway: (opts) => _companion.startAway(opts),
+      endAway: () => _companion.endAway(),
+    },
+    openGuest: openFriendsGuest,
+    canHost: canHostFriendsVisit,
+    canTravel: canTravelToFriend,
+    personality: () => readCompanionConfig().personality,
+    hasArt: friendsVisitHasArt,
+    // Every visit here plays hello and this one skit, to look at it (never
+    // in the packaged app; an unknown id is ignored).
+    skit: typeof skit === "string" && skit ? skit : null,
+  };
+}
+// The first click on the box calls him home (spec 2). The session HUD that
+// click reveals still shows; a drag or a click reaction calls him home anyway.
+function noteFriendsPetClick() {
+  if (!_friends || !_companion.isAway()) return;
+  const failed = (err) => console.warn("Clawd friends: calling him back failed:", err && err.message);
+  try {
+    Promise.resolve(_friends.action({ op: "recall" })).catch(failed);
+  } catch (err) {
+    failed(err);
+  }
 }
 function syncFriends() {
   if (isQuitting) return Promise.resolve();

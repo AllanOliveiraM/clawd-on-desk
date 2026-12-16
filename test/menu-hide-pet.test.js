@@ -125,9 +125,9 @@ describe("context menu wardrobe entry", () => {
 });
 
 describe("context menu friends submenu", () => {
-  const friend = (id, name, online) => ({ id, name, online, personality: null, mood: null, look: {}, visits: false });
-  const snapshotWith = (friends, enabled = true) => ({
-    enabled, port: 23390, addresses: [], nearby: [], friends, invite: null, inviteResult: null, incoming: null, error: null,
+  const friend = (id, name, online, visits = false) => ({ id, name, online, personality: null, mood: null, look: {}, visits });
+  const snapshotWith = (friends, enabled = true, visit = { away: null, guest: null }) => ({
+    enabled, port: 23390, addresses: [], nearby: [], friends, invite: null, inviteResult: null, incoming: null, error: null, visit,
   });
   const build = (service, platform = "linux") => {
     const opened = [];
@@ -166,7 +166,7 @@ describe("context menu friends submenu", () => {
     const { submenu } = template[index];
     assert.deepStrictEqual(submenu.map((item) => item.label || item.type), ["Bia", "Caio && Cia", "separator", "Open Friends…"]);
     for (const item of submenu.slice(0, 2)) {
-      assert.deepStrictEqual(item.submenu.map((entry) => entry.label), ["Wave"]);
+      assert.deepStrictEqual(item.submenu.map((entry) => entry.label), ["Wave", "Visit"]);
     }
     submenu[1].submenu[0].click();
     assert.deepStrictEqual(friends.actions, [{ op: "wave", id: "b".repeat(16) }]);
@@ -216,6 +216,87 @@ describe("context menu friends submenu", () => {
     const { template } = build(service(snapshotWith([friend("b".repeat(16), "Caio & Cia", true)])), "darwin");
     const item = template.find((entry) => entry.label === "Friends");
     assert.equal(item.submenu[0].label, "Caio & Cia");
+  });
+
+  // Visits: computed when the menu opens, like the rest of it.
+  const BIA = "a".repeat(16);
+  const CAIO = "b".repeat(16);
+  const visitService = (snapshot, canVisit = true) => {
+    const s = service(snapshot);
+    s.canVisitCalls = 0;
+    s.canVisit = () => {
+      s.canVisitCalls += 1;
+      return canVisit;
+    };
+    return s;
+  };
+  const friendsOf = (template) => template.find((item) => item.label === "Friends").submenu;
+  const visitOf = (submenu, name) => submenu.find((item) => item.label === name).submenu.find((entry) => entry.label === "Visit");
+
+  it("visits an online friend that takes visits, while the pet can go now", async () => {
+    const friends = [friend(BIA, "Bia", true, true), friend(CAIO, "Caio & Cia", true, false), friend("c".repeat(16), "Zé", false, true)];
+    const free = visitService(snapshotWith(friends));
+    const submenu = friendsOf(build(free).template);
+    assert.equal(visitOf(submenu, "Bia").enabled, true);
+    assert.equal(visitOf(submenu, "Caio && Cia").enabled, false, "his profile says he takes no visits");
+    visitOf(submenu, "Bia").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(free.actions, [{ op: "visit", id: BIA }]);
+
+    const busy = visitService(snapshotWith(friends), false);
+    assert.equal(visitOf(friendsOf(build(busy).template), "Bia").enabled, false, "work, DND, the wrong theme...");
+    for (const visit of [{ away: "Bia", guest: null }, { away: null, guest: "Bia" }]) {
+      assert.equal(visitOf(friendsOf(build(visitService(snapshotWith(friends, true, visit))).template), "Bia").enabled, false,
+        `one visit at a time: ${JSON.stringify(visit)}`);
+    }
+    const old = service(snapshotWith(friends)); // no canVisit: never offered
+    assert.equal(visitOf(friendsOf(build(old).template), "Bia").enabled, false);
+    const broken = visitService(snapshotWith(friends));
+    broken.canVisit = () => { throw new Error("boom"); };
+    assert.equal(visitOf(friendsOf(build(broken).template), "Bia").enabled, false, "a failing check keeps the menu");
+  });
+
+  it("a Visit clicked while the menu is still open goes once it has closed", () => {
+    const electron = fakeElectron();
+    let closeMenu = null;
+    electron.Menu.buildFromTemplate = (template) => ({ template, popup: (opts) => { closeMenu = opts.callback; } });
+    const friends = visitService(snapshotWith([friend(BIA, "Bia", true, true)]));
+    const ctx = buildBaseCtx({
+      friends,
+      contextMenuOwner: { isDestroyed: () => false, setBounds() {}, show() {}, focus() {}, hide() {}, isFocused: () => true },
+      win: { isDestroyed: () => false, showInactive() {}, setAlwaysOnTop() {} },
+    });
+    loadMenuWithElectron(electron, { keepOutOfTaskbar: () => {} }, "linux")(ctx).showPetContextMenu();
+    assert.equal(ctx.menuOpen, true);
+    assert.equal(friends.canVisitCalls, 1, "asked once, while the menu was built");
+    visitOf(friendsOf(ctx.contextMenu.template), "Bia").click();
+    assert.deepStrictEqual(friends.actions, [], "the open menu keeps the pet from being free");
+    closeMenu();
+    assert.deepStrictEqual(friends.actions, [{ op: "visit", id: BIA }]);
+  });
+
+  it("calls him back while he is away, and sends a guest home by name", async () => {
+    const online = [friend(BIA, "Bia", true, true)];
+    const away = visitService(snapshotWith(online, true, { away: "Bia", guest: null }));
+    const submenu = friendsOf(build(away).template);
+    assert.deepStrictEqual(submenu.map((item) => item.label || item.type), ["Call back", "separator", "Bia", "separator", "Open Friends…"]);
+    submenu[0].click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(away.actions, [{ op: "recall" }]);
+
+    const host = visitService(snapshotWith(online, true, { away: null, guest: "Caio & Cia" }));
+    const hosting = friendsOf(build(host).template);
+    assert.equal(hosting[0].label, "Send \u2068Caio && Cia\u2069 home", "the name set apart, & escaped");
+    hosting[0].click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(host.actions, [{ op: "send-home" }]);
+    assert.equal(friendsOf(build(host, "darwin").template)[0].label, "Send \u2068Caio & Cia\u2069 home");
+
+    // Nobody online any more, the visit not over yet: he can still be called back.
+    const alone = visitService(snapshotWith([friend(BIA, "Bia", false, true)], true, { away: "Bia", guest: null }));
+    assert.deepStrictEqual(friendsOf(build(alone).template).map((item) => item.label || item.type), ["Call back", "separator", "Open Friends…"]);
+    assert.equal(build(visitService(snapshotWith([], false, { away: "Bia", guest: null }))).template.some((item) => item.label === "Friends"), false,
+      "the network off: no visit either");
   });
 });
 

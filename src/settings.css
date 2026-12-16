@@ -5934,6 +5934,16 @@ html, body {
   margin-top: 4px;
 }
 .friends-result { margin: 0; }
+/* The visit under way: who is where, and the way back home. */
+.friends-visit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 28px;
+}
+.friends-visit-text { min-width: 0; }
+.friends-visit-actions { flex: none; display: flex; gap: 8px; }
 .friends-row { gap: 12px; }
 .friends-row-name { overflow-wrap: anywhere; }
 .friends-row-actions {

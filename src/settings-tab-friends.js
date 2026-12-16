@@ -1,7 +1,8 @@
 "use strict";
 
 // Settings → Friends (Clawd Amigos): turn the network on, name your Clawd,
-// answer and send invitations, wave at friends. What the network knows comes
+// answer and send invitations, wave at friends and visit them, call your
+// Clawd back or send a guest home. What the network knows comes
 // from main as one snapshot (settings:friends-snapshot), pulled again each
 // time main says it changed (settings:friends-changed). Every action goes
 // through settings:friends-action; removing and blocking are confirmed there,
@@ -12,15 +13,16 @@
 (function initSettingsTabFriends(root) {
   const DEFAULT_PORT = 23390;
   const NAME_MAX = 24; // code points, as src/friends-name.js counts them
-  // Visits are phase B: the "Accept visits" row (its preference, string and
-  // code stay) is not shown until this version can host one.
-  const SHOW_VISITS = false;
+  // Visits (phase B): the "Accept visits" row, Visit on each friend, and the
+  // visit under way.
+  const SHOW_VISITS = true;
   // The preferences this page shows. Anything else (his position while he
   // walks, say) must not touch it; only another language rebuilds it.
   const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsName", "companionEnabled"]);
   const OFF = Object.freeze({
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
+    visit: { away: null, guest: null },
   });
   const NETWORK_ERRORS = { "read-only": "friendsErrorReadOnly", "no-port": "friendsErrorNoPort" };
   const RESULTS = {
@@ -42,6 +44,10 @@
     gone: "friendsErrorGone",
     unknown: "friendsErrorUnknown",
     off: "friendsErrorOff",
+    // Visit: one at a time, a friend who takes none, a pet that cannot go now.
+    busy: "friendsErrorVisitBusy",
+    "no-visits": "friendsErrorNoVisits",
+    cannot: "friendsErrorCannotTravel",
   };
 
   let state = null;
@@ -58,6 +64,8 @@
   // end (the link holds one at a time), `waiting` until its code is here.
   let outgoing = { out: false, waiting: null };
   let focusLost = false; // an "Inviting…" Cancel with the keyboard on it went away
+  // The visit under way as the last snapshot told it: who is where, by name.
+  let visiting = { away: null, guest: null };
 
   const t = (key) => helpers.t(key);
   // Fills {name}-style slots; a function replacement keeps "$&" in a name as typed.
@@ -82,6 +90,12 @@
   const readName = () => (state.snapshot && typeof state.snapshot.lanFriendsName === "string" ? state.snapshot.lanFriendsName : "");
   const formatCode = (code) => String(code || "").replace(/^(\d{3})(\d{3})$/, "$1 $2");
   const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+
+  function readVisit(snapshot) {
+    const visit = isObject(snapshot.visit) ? snapshot.visit : {};
+    const name = (value) => (typeof value === "string" && value ? value : null);
+    return { away: name(visit.away), guest: name(visit.guest) };
+  }
 
   function readOutgoing(snapshot) {
     const inviting = isObject(snapshot.inviting) ? snapshot.inviting : null;
@@ -301,6 +315,12 @@
         if (result.status === "ok") ops.showToast(named("friendsWaved", waved));
       }),
     });
+    // Where the visit is under way says so (the visit line): no toast here.
+    const visit = helpers.buildButton({
+      labelKey: "friendsVisit",
+      size: "compact",
+      onClick: () => void busy(visit, () => act({ op: "visit", id: current.id })),
+    });
     const remove = helpers.buildButton({
       labelKey: "friendsRemove",
       size: "compact",
@@ -312,7 +332,7 @@
       tone: "danger",
       onClick: () => void busy(block, () => act({ op: "block", id: current.id })),
     });
-    control.append(wave, remove, block);
+    control.append(wave, visit, remove, block);
 
     // The catalog may come after the row: the doll joins it then.
     function drawDoll(look) {
@@ -338,6 +358,9 @@
         presence.setStatus({ tone: online ? "ok" : "off", text: t(online ? "friendsOnline" : "friendsOffline") });
         helpers.setButtonState(wave, { disabled: !online });
         wave.setAttribute("aria-label", named("friendsWaveName", next));
+        // Online, takes visits, and nobody is away or here already.
+        helpers.setButtonState(visit, { disabled: !online || next.visits !== true || !!visiting.away || !!visiting.guest });
+        visit.setAttribute("aria-label", named("friendsVisitName", next));
         remove.setAttribute("aria-label", named("friendsRemoveName", next));
         block.setAttribute("aria-label", named("friendsBlockName", next));
         drawDoll(next.look && typeof next.look === "object" && !Array.isArray(next.look) ? next.look : {});
@@ -421,6 +444,42 @@
       update(next) {
         setText(title, named("friendsInviting", next));
         setText(code, formatCode(next.code));
+      },
+    };
+  }
+
+  // The visit under way: ours at a friend's (Call back) or a friend's here
+  // (Send home). Built once, patched in place, hidden when there is none.
+  function buildVisitLine() {
+    const element = el("div", "friends-card friends-visit");
+    element.setAttribute("aria-live", "polite");
+    const text = el("p", "friends-card-title friends-visit-text");
+    const control = el("div", "friends-visit-actions");
+    const callBack = helpers.buildButton({
+      labelKey: "friendsCallBack",
+      size: "compact",
+      tone: "accent",
+      onClick: () => void busy(callBack, () => act({ op: "recall" })),
+    });
+    const sendHome = helpers.buildButton({
+      labelKey: "friendsSendHome",
+      size: "compact",
+      tone: "accent",
+      onClick: () => void busy(sendHome, () => act({ op: "send-home" })),
+    });
+    control.append(callBack, sendHome);
+    element.append(text, control);
+    element.hidden = true;
+    return {
+      element,
+      update({ away, guest }) {
+        element.hidden = !away && !guest;
+        callBack.hidden = !away;
+        sendHome.hidden = !!away || !guest;
+        let line = "";
+        if (away) line = named("friendsVisitAway", { name: away });
+        else if (guest) line = named("friendsVisitGuest", { name: guest });
+        setText(text, line);
       },
     };
   }
@@ -539,11 +598,14 @@
       myClawd.push(helpers.buildSwitchRow({
         key: "lanFriendsVisits",
         labelKey: "friendsVisits",
-        descKey: "friendsVisitsSoon",
-        disabled: true,
+        descKey: "friendsVisitsDesc",
       }));
     }
     body.appendChild(helpers.buildSection(t("friendsMyClawd"), myClawd));
+
+    // The visit under way, above everything the network lists.
+    const visitLine = buildVisitLine();
+    body.appendChild(visitLine.element);
 
     // Invitations: one to us, ours, and how the last one ended.
     const invites = el("div", "friends-invites");
@@ -641,7 +703,7 @@
       const alive = aliveOn();
       const on = alive && wanted();
       syncSwitch("lanFriendsEnabled", !alive);
-      if (SHOW_VISITS) syncSwitch("lanFriendsVisits", true);
+      if (SHOW_VISITS) syncSwitch("lanFriendsVisits", false);
       if (alive && needsAlive.isConnected) needsAlive.remove();
       else if (!alive && !needsAlive.isConnected) masterRows.appendChild(needsAlive);
       body.hidden = !on;
@@ -650,10 +712,12 @@
 
       const snapshot = network || OFF;
       outgoing = readOutgoing(snapshot);
+      visiting = readVisit(snapshot);
       const error = on && NETWORK_ERRORS[snapshot.error] ? snapshot.error : null;
       errorLine.element.hidden = !error;
       errorLine.setStatus({ tone: "bad", text: error ? t(NETWORK_ERRORS[error]) : "" });
       for (const part of [invites, nearby, friends, addressSection]) part.hidden = !!error;
+      visitLine.update(error ? { away: null, guest: null } : visiting);
       syncInvites(snapshot);
       reconcile(nearbyRows, nearby.querySelector(".section-rows"), list(snapshot.nearby), buildNearbyRow, nearbyEmpty);
       reconcile(friendRows, friends.querySelector(".section-rows"), list(snapshot.friends), buildFriendRow, friendsEmpty);

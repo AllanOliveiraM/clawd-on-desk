@@ -10,6 +10,10 @@ const vm = require("node:vm");
 const { it } = require("node:test");
 const { getLook } = require("../src/pet-wardrobe");
 const { isolateName } = require("../src/friends-name");
+const themeLoader = require("../src/theme-loader");
+
+themeLoader.init(path.join(__dirname, "..", "src"));
+const THEME = themeLoader.loadTheme("clawd", { strict: true });
 
 const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8").replace(/\r\n/g, "\n");
 
@@ -40,22 +44,36 @@ function harness(prefs = {}) {
   const subscriptions = new Map();
   const calls = [];
   let serviceOptions = null;
+  const guests = []; // createGuestWindow options, one per window opened
   const service = {
     sync: () => { calls.push("sync"); return Promise.resolve(); },
     noteProfileChanged: () => calls.push("profile"),
     noteParty: () => calls.push("party"),
     noteResume: () => calls.push("resume"),
+    action: async (payload) => { calls.push(["action", payload]); return { status: "ok" }; },
   };
+  const electron = { Menu: { kind: "Menu" } };
   const ctx = {
     require: (id) => {
       required.push(id);
       if (id === "./friends/friends-service") {
         return { createFriendsService: (options) => { serviceOptions = options; return service; } };
       }
+      if (id === "./friends/guest-window") {
+        return {
+          createGuestWindow: (options) => {
+            const window = { options, windows: () => [{ win: { kind: "guest" } }] };
+            guests.push(window);
+            return window;
+          },
+        };
+      }
+      if (id === "electron") return electron;
       throw new Error(`unexpected require ${id}`);
     },
     path,
-    app: { getPath: (name) => (name === "userData" ? "/user-data" : null) },
+    process: { platform: "linux", env: {} },
+    app: { isPackaged: false, getPath: (name) => (name === "userData" ? "/user-data" : null) },
     getLook,
     isolateName,
     isQuitting: false,
@@ -64,11 +82,39 @@ function harness(prefs = {}) {
     t: (key) => `t:${key}`,
     _updateBubble: { kind: "update-bubble" },
     rebuildAllMenus: () => calls.push("menus"),
-    getActiveTheme: () => ({ _id: values.theme || "clawd" }),
+    getActiveTheme: () => ({ _id: values.theme || "clawd", companionAnimations: THEME.companionAnimations }),
+    // What a visit asks of the pet: work (null: none) and whether idle is free.
+    blockReason: null,
+    petFree: true,
+    getCompanionDebugBlockReason: () => ctx.blockReason,
+    isPetFreeForIdle: () => ctx.petFree,
+    readCompanionConfig: () => ({ enabled: values.companionEnabled === true, personality: values.companionPersonality }),
+    away: false,
     _companion: {
       getMoodSnapshot: () => ({ label: "content" }),
       playSocial: (parts, opts) => { calls.push(["play", parts, opts]); return true; },
+      stopSocial: () => calls.push("stopSocial"),
+      setSocial: (on) => calls.push(["setSocial", on]),
+      startAway: (opts) => { calls.push(["startAway", opts]); return true; },
+      endAway: () => calls.push("endAway"),
+      isAway: () => ctx.away,
     },
+    // What the guest window is built with.
+    BrowserWindow: { kind: "BrowserWindow" },
+    ipcMain: { kind: "ipcMain" },
+    screen: { kind: "screen" },
+    themeLoader: { kind: "theme-loader" },
+    keepOutOfTaskbar: () => {},
+    getPetWindowBounds: () => ({ x: 100, y: 200, width: 200, height: 200 }),
+    getNearestWorkArea: (x, y) => ({ near: [x, y] }),
+    getPetAlwaysOnTopEffective: () => ctx.onTop,
+    onTop: true,
+    topmostRuntime: {
+      refreshCompanionPet: (win) => calls.push(["refreshCompanionPet", win]),
+      syncCompanionDodges: () => calls.push("syncCompanionDodges"),
+    },
+    _menu: { popupMenuFromOwner: (menu, onClose) => calls.push(["popupMenuFromOwner", menu, onClose]) },
+    _friendsGuest: null,
     _settingsController: {
       get: (key) => values[key],
       getSnapshot: () => ({ ...values }),
@@ -89,10 +135,11 @@ this._syncFriends = syncFriends;
 this._noteFriendsParty = noteFriendsParty;
 this._noteFriendsResume = noteFriendsResume;
 this._confirmFriendAction = confirmFriendAction;
+this._noteFriendsPetClick = noteFriendsPetClick;
 this._friendsOut = () => _friends;`, ctx);
   const fire = (key) => subscriptions.get(key)(values[key], { ...values });
   return {
-    ctx, values, required, subscriptions, calls, service, fire,
+    ctx, values, required, subscriptions, calls, service, fire, guests,
     get options() { return serviceOptions; },
     sync: () => ctx._syncFriends(),
   };
@@ -108,11 +155,14 @@ it("with the preference off nothing under src/friends/ is ever loaded", async ()
     assert.deepEqual(h.calls, []);
     assert.equal(h.ctx._friendsOut(), null);
   }
-  // main.js requires friends code in one place only: the lazy start.
+  // main.js requires friends code only lazily: the service when it starts,
+  // the guest window when a friend's Clawd comes over.
   const lazy = slice("function ensureFriends() {", "\n}\n");
+  const guest = slice("function openFriendsGuest(", "\n}\n");
   const all = source.match(/require\("\.\/friends\/[^"]+"\)/g) || [];
-  assert.deepEqual(all, ['require("./friends/friends-service")']);
+  assert.deepEqual(all, ['require("./friends/friends-service")', 'require("./friends/guest-window")']);
   assert.ok(lazy.includes('require("./friends/friends-service")'));
+  assert.ok(guest.includes('require("./friends/guest-window")'));
 });
 
 it("turning it on loads the service once, with its file, config, profile, scenes and bubble", async () => {
@@ -133,9 +183,14 @@ it("turning it on loads the service once, with its file, config, profile, scenes
   h.values.companionEnabled = true;
   h.values.lanFriendsVisits = true;
 
+  h.values.lanFriendsVisits = false;
   assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
     name: "Bolinha", personality: "curious", mood: "content", look: { head: "cowboy-hat", tint: "midnight" }, visits: false,
-  }, "this version hosts no visits, whatever the preference says");
+  }, "visits switched off");
+  h.values.lanFriendsVisits = true;
+  assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
+    name: "Bolinha", personality: "curious", mood: "content", look: { head: "cowboy-hat", tint: "midnight" }, visits: true,
+  }, "visits on, with the clawd theme");
   h.values.theme = "calico";
   assert.deepEqual(JSON.parse(JSON.stringify(o.getProfile())), {
     name: "Bolinha", personality: "curious", mood: "content", look: {}, visits: false,
@@ -164,13 +219,156 @@ it("turning it on loads the service once, with its file, config, profile, scenes
     "an open Settings page hears that something changed, and pulls the rest itself");
 });
 
-it("this version tells friends it hosts no visits", () => {
-  assert.ok(/const HOSTS_VISITS = false;/.test(friendsSource), "one switch for phase B");
-  for (const theme of ["clawd", "calico"]) {
-    const h = harness({ lanFriendsEnabled: true, lanFriendsVisits: true, theme });
+it("friends are told this Clawd takes visits: the switch on and the clawd theme", () => {
+  assert.ok(/const HOSTS_VISITS = true;/.test(friendsSource), "phase B is on");
+  for (const [theme, on, expected] of [["clawd", true, true], ["clawd", false, false], ["calico", true, false]]) {
+    const h = harness({ lanFriendsEnabled: true, lanFriendsVisits: on, theme });
     h.sync();
-    assert.equal(h.options.getProfile().visits, false, theme);
+    assert.equal(h.options.getProfile().visits, expected, `${theme} ${on}`);
   }
+});
+
+it("hosting asks the switch, work, the theme and, until a guest is here, a pet free for idle", () => {
+  const h = harness({ lanFriendsEnabled: true });
+  h.sync();
+  const { canHost, canTravel } = h.options.visits;
+  assert.equal(canHost(false), true);
+  assert.equal(canHost(true), true);
+  h.ctx.petFree = false; // the menu is open, a click reaction, the doze guard...
+  assert.equal(canHost(false), false, "a new visit waits for idle");
+  assert.equal(canHost(true), true, "one under way goes on: the host's menu must not end it");
+  h.ctx.petFree = true;
+  for (const reason of ["dnd", "mini", "permission", "agent-busy"]) {
+    h.ctx.blockReason = reason;
+    assert.equal(canHost(false), false, reason);
+    assert.equal(canHost(true), false, `${reason}: work sends the guest home`);
+  }
+  h.ctx.blockReason = null;
+  h.values.theme = "calico";
+  assert.equal(canHost(true), false, "only the clawd theme hosts");
+  h.values.theme = "clawd";
+  h.values.lanFriendsVisits = false;
+  assert.equal(canHost(false), "off", "visits switched off says so");
+  assert.equal(canHost(true), "off");
+  h.values.lanFriendsVisits = true;
+  assert.equal(canHost(false), true);
+
+  // Travelling: the same work and theme, a pet free for idle, and no switch:
+  // "Accept visits" is about hosting.
+  assert.equal(canTravel(), true);
+  h.values.lanFriendsVisits = false;
+  assert.equal(canTravel(), true);
+  h.ctx.petFree = false;
+  assert.equal(canTravel(), false);
+  h.ctx.petFree = true;
+  h.ctx.blockReason = "dnd";
+  assert.equal(canTravel(), false);
+  h.ctx.blockReason = null;
+  h.values.theme = "calico";
+  assert.equal(canTravel(), false);
+});
+
+it("a visit gets the pet, our personality and the clawd art; one skit by name only outside the package", () => {
+  const h = harness({ lanFriendsEnabled: true });
+  h.sync();
+  const { visits } = h.options;
+  const onAway = () => {};
+  visits.pet.playSocial([{ key: "greet" }], { onEnd: onAway });
+  visits.pet.stopSocial();
+  visits.pet.setSocial(true);
+  assert.equal(visits.pet.startAway({ thrown: false, onAway }), true);
+  visits.pet.endAway();
+  assert.deepEqual(h.calls, [
+    "sync", ["play", [{ key: "greet" }], { onEnd: onAway }], "stopSocial", ["setSocial", true],
+    ["startAway", { thrown: false, onAway }], "endAway",
+  ]);
+  assert.equal(visits.personality(), "curious");
+  h.values.companionPersonality = "shy";
+  assert.equal(visits.personality(), "shy", "read when the visit plans");
+  assert.equal(visits.hasArt("boxDrop"), true);
+  assert.equal(visits.hasArt("greetLeft"), true);
+  assert.equal(visits.hasArt("nope"), false);
+  assert.equal(visits.hasArt("constructor"), false);
+  h.values.theme = "calico";
+  assert.equal(visits.hasArt("boxDrop"), false);
+  assert.equal(visits.skit, null);
+
+  const dev = harness({ lanFriendsEnabled: true });
+  dev.ctx.process.env.CLAWD_FRIENDS_SKIT = "coffee";
+  dev.sync();
+  assert.equal(dev.options.visits.skit, "coffee");
+  const packaged = harness({ lanFriendsEnabled: true });
+  packaged.ctx.process.env.CLAWD_FRIENDS_SKIT = "coffee";
+  packaged.ctx.app.isPackaged = true;
+  packaged.sync();
+  assert.equal(packaged.options.visits.skit, null, "never in the packaged app");
+});
+
+it("the guest window stands beside our pet, as a companion does; a window lost while quitting is no lost visit", () => {
+  const h = harness({ lanFriendsEnabled: true });
+  h.sync();
+  assert.deepEqual(h.guests, []);
+  const told = [];
+  const window = h.options.visits.openGuest({
+    friendId: "a".repeat(16), onSendHome: () => told.push("home"), onLost: (reason) => told.push(reason),
+  });
+  assert.equal(h.guests.length, 1);
+  assert.equal(window, h.guests[0]);
+  assert.equal(h.ctx._friendsGuest, window, "topmost-runtime finds it");
+  assert.deepEqual(h.required, ["./friends/friends-service", "./friends/guest-window", "electron"]);
+  const o = window.options;
+  assert.equal(o.BrowserWindow, h.ctx.BrowserWindow);
+  assert.equal(o.ipcMain, h.ctx.ipcMain);
+  assert.equal(o.screen, h.ctx.screen);
+  assert.equal(o.Menu, h.ctx.require("electron").Menu);
+  assert.equal(o.loader, h.ctx.themeLoader);
+  assert.equal(o.keepOutOfTaskbar, h.ctx.keepOutOfTaskbar);
+  assert.equal(o.t("x"), "t:x");
+  assert.equal(o.getTheme()._id, "clawd");
+  assert.deepEqual(o.getHostBounds(), { x: 100, y: 200, width: 200, height: 200 });
+  assert.deepEqual(o.getWorkArea({ x: 100, y: 200, width: 200, height: 100 }), { near: [200, 250] }, "the screen his centre is on");
+  assert.equal(o.getAlwaysOnTop(), true);
+  h.ctx.onTop = false;
+  assert.equal(o.getAlwaysOnTop(), false, "read live");
+  const onClose = () => {};
+  o.popupMenu({ kind: "menu" }, onClose);
+  o.onShown({ kind: "win" });
+  o.onGeometryChanged();
+  assert.deepEqual(h.calls.slice(-3), [
+    ["popupMenuFromOwner", { kind: "menu" }, onClose], ["refreshCompanionPet", { kind: "win" }], "syncCompanionDodges",
+  ]);
+  o.onSendHome();
+  o.onLost("gone");
+  h.ctx.isQuitting = true;
+  o.onLost("gone");
+  assert.deepEqual(told, ["home", "gone"], "Electron closing windows on quit is not a visit lost");
+
+  const topmost = slice("const topmostRuntime = createTopmostRuntime({", "\n});\n");
+  assert.ok(topmost.includes("getGuestPetWindows: () => _friendsGuest?.windows() || [],"));
+  assert.ok(source.indexOf("let _friendsGuest = null;") < source.indexOf("const topmostRuntime = createTopmostRuntime({"),
+    "declared before anything can read it");
+});
+
+it("the first click on the box calls him home, and the session HUD still shows", async () => {
+  const h = harness({ lanFriendsEnabled: true });
+  h.ctx._noteFriendsPetClick();
+  assert.deepEqual(h.calls, [], "the network never started: nothing to call");
+  await h.sync();
+  h.ctx._noteFriendsPetClick();
+  assert.deepEqual(h.calls, ["sync"], "at home: a click is a click");
+  h.ctx.away = true;
+  h.ctx._noteFriendsPetClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), ["sync", ["action", { op: "recall" }]]);
+  h.service.action = () => { throw new Error("sync"); };
+  h.ctx._noteFriendsPetClick();
+  h.service.action = () => Promise.reject(new Error("async"));
+  h.ctx._noteFriendsPetClick();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const reveal = slice("    revealSessionHud: () => {", "\n    },\n");
+  assert.ok(reveal.indexOf("_sessionHud.revealFromPet();") >= 0);
+  assert.ok(reveal.indexOf("noteFriendsPetClick();") > reveal.indexOf("_sessionHud.revealFromPet();"),
+    "the HUD first, then the call home");
 });
 
 it("removing and blocking a friend are asked in a native box over Settings", async () => {

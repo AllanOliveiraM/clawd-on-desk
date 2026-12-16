@@ -3,8 +3,10 @@
 // Clawd Amigos as one service main.js turns on and off: the friends file, the
 // search on the LAN and the private line together. It decides who dials whom,
 // sends our profile, waves and parties, and asks about invitations in the
-// bubble next to the pet. Nothing here logs a name, address, key, code or
-// message body: only message types, counts and error codes.
+// bubble next to the pet. With `visits` it also runs the visits of each
+// session (src/friends/friends-visit.js): they start with the line and end,
+// telling the friend, before it closes. Nothing here logs a name, address,
+// key, code or message body: only message types, counts and error codes.
 
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
@@ -29,6 +31,7 @@ const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const OPS = new Set([
   "invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block", "unblock",
+  "visit", "recall", "send-home",
 ]);
 const TAILSCALE_IF_RE = /^tailscale/i;
 
@@ -102,6 +105,15 @@ function warn(message, error) {
   console.warn(`Clawd friends: ${message}`, (error && error.code) || "");
 }
 
+// visits (optional): what a visit needs from main.js.
+//   pet: { playSocial, stopSocial, setSocial, startAway, endAway }, the
+//     companion runtime;
+//   openGuest({ friendId, onSendHome, onLost }) -> a guest window
+//     (src/friends/guest-window.js);
+//   canHost(guestHere) -> true, "off" or anything else (busy): guestHere is
+//     true once a visit is under way here, which then only checks for work;
+//   canTravel() -> boolean; personality() -> ours; hasArt(key) -> boolean;
+//   skit: a skit id every visit here plays after hello (tests only), or null.
 function createFriendsService({
   filePath,
   getConfig,
@@ -109,14 +121,17 @@ function createFriendsService({
   playSocial,
   bubble = null, // { updateBubble, t, getLang, getDoNotDisturb }
   onChange,
+  visits: visitHooks = null,
   deps = {},
 } = {}) {
   const {
     createStore = require("./friends-store").createFriendsStore,
     createLink = require("./friends-link").createFriendsLink,
     createDiscovery = require("./friends-discovery").createDiscovery,
+    createVisits = null, // src/friends/friends-visit.js, loaded with the first session
     timers = { setTimeout, clearTimeout },
     now = Date.now,
+    random = Math.random,
     networkInterfaces = require("os").networkInterfaces,
   } = deps;
 
@@ -150,6 +165,9 @@ function createFriendsService({
   let waveBubble = null;
   let waveFailedBubble = null;
   let lastWaveFailedAt = -Infinity;
+  let visits = null; // this session's visits, while the line is up and main gave us visitHooks
+  let guest = null; // { friendId, window }: the window the last visit here opened
+  let closing = false; // dispose() ends the visits: nobody is told of that change
   const profiles = new Map(); // friend id -> { personality, mood, look, visits }
   const asked = new Map(); // friend id -> the "host port" last handed to dial()
   const unseenSince = new Map(); // friend id -> since when the search misses it
@@ -195,7 +213,7 @@ function createFriendsService({
   }
 
   function changed() {
-    if (disposed || notifyTimer) return;
+    if (disposed || closing || notifyTimer) return;
     const wait = lastNotifyAt + NOTIFY_MS - now();
     if (wait <= 0) notify();
     else notifyTimer = later(notify, wait);
@@ -392,6 +410,7 @@ function createFriendsService({
     if (friend && typeof message.name === "string" && friend.name !== message.name) {
       store.update(id, { name: message.name });
     }
+    dressGuest(id);
     changed();
   }
 
@@ -435,7 +454,118 @@ function createFriendsService({
     if (message.t === "profile") onProfile(id, message);
     else if (message.t === "wave") onWave(id);
     else if (message.t === "party") onParty(id);
+    else if (message.t.startsWith("visit-") && visits) visitsDo((v) => v.receive(id, { ...message }));
     dispatch(id, message);
+  }
+
+  // ── visits ──
+
+  function visitsDo(fn) {
+    try {
+      return fn(visits);
+    } catch {
+      console.warn("Clawd friends: a visit failed");
+      return undefined;
+    }
+  }
+
+  function visitState() {
+    const state = visits ? visitsDo((v) => v.state()) : null;
+    return state && typeof state === "object" ? state : { away: null, guest: null };
+  }
+
+  // What a visit knows of a friend: whether it takes visits holds only while
+  // it is online, like the snapshot says.
+  function visitFriend(id) {
+    const friend = up() ? store.get(id) : null;
+    if (!friend) return null;
+    const profile = profiles.get(id);
+    return {
+      name: friend.name,
+      look: profile ? { ...profile.look } : {},
+      personality: profile ? profile.personality : null,
+      visits: !!profile && profile.visits === true && onlineIds().has(id),
+    };
+  }
+
+  function openGuest(options) {
+    const window = visitHooks.openGuest(options);
+    guest = window ? { friendId: options.friendId, window } : null;
+    return window;
+  }
+
+  // The friend we host changed clothes: so does the Clawd in our window.
+  function dressGuest(id) {
+    const here = visitState().guest;
+    if (!guest || guest.friendId !== id || !here || here.friendId !== id) return;
+    const profile = profiles.get(id);
+    try {
+      guest.window.wear(profile ? { ...profile.look } : {});
+    } catch {
+      console.warn("Clawd friends: the guest could not change clothes");
+    }
+  }
+
+  function startVisits() {
+    if (!visitHooks || visits) return;
+    const hooks = visitHooks;
+    try {
+      const create = createVisits || require("./friends-visit").createVisits;
+      visits = create({
+        send: (id, message) => send(id, message),
+        isOnline: (id) => onlineIds().has(id),
+        getFriend: visitFriend,
+        pet: hooks.pet,
+        openGuest,
+        canHost: () => hooks.canHost(visitState().guest !== null),
+        canTravel: () => hooks.canTravel() === true,
+        timers,
+        now,
+        random,
+        onChange: () => changed(),
+        selfId: () => selfId,
+        personality: () => hooks.personality(),
+        hasArt: (key) => hooks.hasArt(key) === true,
+        skit: hooks.skit || null,
+      });
+    } catch {
+      visits = null;
+      console.warn("Clawd friends: visits could not start");
+    }
+  }
+
+  // Before the line closes: whoever is away comes home, a guest leaves, and
+  // the friend is told (visit-recall, visit-home or visit-cancel) before bye.
+  function endVisits() {
+    if (!visits) return;
+    visitsDo((v) => v.dispose());
+    visits = null;
+    guest = null;
+  }
+
+  // Nothing under way either way, and the pet can leave now.
+  function canVisit() {
+    if (!up() || !visits) return false;
+    const state = visitState();
+    if (state.away || state.guest) return false;
+    try {
+      return visitHooks.canTravel() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function visitSnapshot() {
+    const state = up() ? visitState() : { away: null, guest: null };
+    const nameOf = (entry) => {
+      const friend = store.get(entry.friendId);
+      return friend ? friend.name : "Clawd";
+    };
+    return {
+      // Climbing back out at home, he is no longer away.
+      away: state.away && state.away.phase !== "returning" ? nameOf(state.away) : null,
+      guest: state.guest ? nameOf(state.guest) : null,
+    };
   }
 
   // ── invitations ──
@@ -523,6 +653,7 @@ function createFriendsService({
       }
       case "offline":
         asked.delete(payload.id);
+        if (visits) visitsDo((v) => v.friendOffline(payload.id));
         redialSoon();
         changed();
         return;
@@ -624,6 +755,7 @@ function createFriendsService({
     if (disposed) return; // dispose() stops the link itself
     running = true;
     error = null;
+    startVisits();
     try {
       await discovery.start();
     } catch (err) {
@@ -639,6 +771,7 @@ function createFriendsService({
   // Stops the search first, then the line (each says bye); both are asked at
   // once so a socket that hangs in one never keeps the other up.
   function stop() {
+    endVisits(); // while the line is still up
     const wasOn = running || error !== null;
     running = false;
     port = null;
@@ -674,6 +807,8 @@ function createFriendsService({
 
   function dispose() {
     if (disposePromise) return disposePromise;
+    closing = true;
+    endVisits(); // before anything closes: the friend hears it before bye
     disposed = true;
     wish += 1; // queued calls do nothing now
     disposePromise = within(stop(), DISPOSE_MS);
@@ -713,6 +848,7 @@ function createFriendsService({
       inviteResult: inviteResult ? { ...inviteResult } : null,
       incoming: incoming ? { inviteId: incoming.inviteId, name: incoming.name, code: incoming.code } : null,
       error,
+      visit: store ? visitSnapshot() : { away: null, guest: null },
     };
   }
 
@@ -764,8 +900,23 @@ function createFriendsService({
       }
       case "wave":
         return wave(id);
+      case "visit": {
+        if (!visits) return fail("off");
+        if (!isId(id)) return fail("unknown");
+        const result = visitsDo((v) => v.go(id));
+        if (result && result.ok === true) return OK;
+        return fail(result && typeof result.reason === "string" ? result.reason : "busy");
+      }
+      // Done either way: nobody away (or here) any more is what was asked.
+      case "recall":
+        if (visits) visitsDo((v) => v.recall());
+        return OK;
+      case "send-home":
+        if (visits) visitsDo((v) => v.sendGuestHome());
+        return OK;
       case "remove": {
         if (!isId(id)) return fail("unknown");
+        if (visits) visitsDo((v) => v.friendOffline(id)); // no visit with someone who is no friend
         const removed = link.removeFriend(id);
         forget(id);
         changed();
@@ -777,6 +928,7 @@ function createFriendsService({
         // are blocked from their invitation ("block-invite").
         const friend = isId(id) ? store.get(id) : null;
         if (!friend) return fail("unknown");
+        if (visits) visitsDo((v) => v.friendOffline(id));
         link.removeFriend(id); // it first stops being a friend
         forget(id);
         const blocked = store.block(id, friend.name);
@@ -825,8 +977,9 @@ function createFriendsService({
     if (waveFailedBubble) lastWaveFailedAt = t;
   }
 
+  // Never from inside the box: he is at a friend's.
   function noteParty() {
-    if (!up()) return;
+    if (!up() || visitState().away) return;
     for (const id of link.online()) link.send(id, { t: "party" });
   }
 
@@ -864,7 +1017,7 @@ function createFriendsService({
     }
   }
 
-  return { sync, snapshot, action, noteWaveFailed, noteProfileChanged, noteParty, noteResume, on, send, dispose };
+  return { sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume, on, send, dispose };
 }
 
 module.exports = { createFriendsService, parseAddress, listAddresses };

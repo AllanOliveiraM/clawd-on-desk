@@ -8,6 +8,7 @@ const path = require("node:path");
 const { createFriendsService, listAddresses } = require("../src/friends/friends-service");
 const { createIdentity, identityId } = require("../src/friends/friends-channel");
 const { createFriendsLink } = require("../src/friends/friends-link");
+const { parseMessage } = require("../src/friends/friends-protocol");
 const { createTranslator } = require("../src/i18n");
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -208,7 +209,66 @@ function fakeDiscovery(opts, hooks) {
   return d;
 }
 
-function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
+// The companion runtime, as a visit uses it: into the box (boxIn 2600 ms,
+// then onAway), out of it (boxOut 2400 ms, then onEnded). `h.log` keeps the
+// order of what the pet, the guest windows and the line did.
+function fakeVisitPet(h) {
+  const pet = { away: null };
+  pet.startAway = (options = {}) => {
+    h.log.push(["startAway"]);
+    const trip = { onAway: options.onAway, onEnded: options.onEnded, timer: null };
+    pet.away = trip;
+    trip.timer = h.clock.timers.setTimeout(() => {
+      trip.timer = null;
+      if (pet.away === trip) trip.onAway();
+    }, 2600);
+    return true;
+  };
+  pet.endAway = () => {
+    h.log.push(["endAway"]);
+    const trip = pet.away;
+    if (!trip) return;
+    if (trip.timer) h.clock.timers.clearTimeout(trip.timer);
+    trip.timer = h.clock.timers.setTimeout(() => {
+      pet.away = null;
+      trip.onEnded("home");
+    }, 2400);
+  };
+  pet.playSocial = (parts) => {
+    h.log.push(["playSocial", parts[0] && parts[0].key]);
+    return false;
+  };
+  pet.stopSocial = () => h.log.push(["stopSocial"]);
+  pet.setSocial = (on) => h.log.push(["setSocial", on]);
+  return pet;
+}
+
+// A guest window (src/friends/guest-window.js) that opens and stays: the
+// visit waits on it, so whatever ends it comes from the test.
+function fakeVisitGuest(h, options) {
+  const g = { options, friendId: options.friendId, worn: [], closed: false, look: null };
+  g.open = (o) => {
+    h.log.push(["guest-open", o.name]);
+    g.look = o.look;
+    return new Promise(() => {});
+  };
+  g.play = () => new Promise(() => {});
+  g.walk = () => new Promise(() => {});
+  g.side = () => "right";
+  g.wear = (look) => g.worn.push(look);
+  g.leave = () => {
+    h.log.push(["guest-leave"]);
+    return new Promise(() => {});
+  };
+  g.close = () => {
+    if (!g.closed) h.log.push(["guest-close"]);
+    g.closed = true;
+  };
+  h.guests.push(g);
+  return g;
+}
+
+function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-service-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = makeClock();
@@ -231,7 +291,13 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
     link: null,
     discovery: null,
     links: 0,
+    log: [],
+    guests: [],
+    canHost: true,
+    canTravel: true,
+    hostAsks: [], // what canHost was asked: a guest here (true) or not yet
   };
+  h.pet = fakeVisitPet(h);
   h.service = createFriendsService({
     filePath: h.filePath,
     getConfig: () => ({ ...h.config }),
@@ -255,12 +321,34 @@ function setup(t, { enabled = true, name = "Ana", lang = "en" } = {}) {
       updateBubble: h.bubble, t: createTranslator(() => lang), getLang: () => lang, getDoNotDisturb: () => h.dnd,
     },
     onChange: () => { h.changes += 1; },
+    visits: visits ? {
+      pet: h.pet,
+      openGuest: (options) => fakeVisitGuest(h, options),
+      canHost: (guestHere) => {
+        h.hostAsks.push(guestHere);
+        return h.canHost;
+      },
+      canTravel: () => h.canTravel,
+      personality: () => "calm",
+      hasArt: () => true,
+    } : undefined,
     deps: {
       timers: clock.timers,
       now: clock.now,
       createLink: (o) => {
         h.links += 1;
         h.link = fakeLink(o, hooks);
+        // The order of what went out and when the line closed.
+        const { send, stop } = h.link;
+        h.link.send = (id, message) => {
+          const sent = send(id, message);
+          if (sent) h.log.push(["send", message.t]);
+          return sent;
+        };
+        h.link.stop = () => {
+          h.log.push(["link-stop"]);
+          return stop();
+        };
         return h.link;
       },
       createDiscovery: (o) => {
@@ -312,6 +400,7 @@ test("off by default: nothing loads, the snapshot is empty", (t) => {
   assert.deepEqual(h.service.snapshot(), {
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
+    visit: { away: null, guest: null },
   });
   assert.equal(h.link, null);
 });
@@ -1333,6 +1422,269 @@ test("no name, address or code is ever logged", async (t) => {
 });
 
 // The real line and file on 127.0.0.1; only the multicast search is faked.
+// ── visits (phase B): the service runs src/friends/friends-visit.js ──
+
+const OK = { status: "ok" };
+const profileOf = (name, extra = {}) => ({ t: "profile", name, personality: "playful", mood: "content", look: {}, visits: true, ...extra });
+
+// A friend online whose profile says it takes visits.
+function onlineFriend(h, name, extra = {}) {
+  const friend = befriend(h, name);
+  h.link.up(friend.id);
+  h.link.emit("message", { id: friend.id, message: profileOf(name, extra) });
+  return friend;
+}
+
+// Our Clawd at the friend's: asked, said yes, and the box closed over him.
+async function travelTo(h, friend) {
+  assert.deepEqual(await h.service.action({ op: "visit", id: friend.id }), OK);
+  const ask = h.link.messages("visit-ask").pop().message;
+  h.link.emit("message", { id: friend.id, message: { t: "visit-yes", visitId: ask.visitId } });
+  h.clock.advance(2600);
+  assert.equal(h.link.messages("visit-start").length, 1, "the box closed: visit-start");
+  return ask.visitId;
+}
+
+// The friend's Clawd here: it asked, we said yes, its box closed.
+function receive(h, friend, visitId = "v1") {
+  h.link.emit("message", { id: friend.id, message: { t: "visit-ask", visitId, mode: "box" } });
+  assert.equal(h.link.messages("visit-yes").length, 1, "we said yes");
+  h.link.emit("message", { id: friend.id, message: { t: "visit-start", visitId } });
+  assert.equal(h.guests.length, 1, "his window opened");
+  return h.guests[0];
+}
+
+test("visit, call back and send home from the snapshot's visit, by name", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  const bia = onlineFriend(h, "Bia");
+  const cid = onlineFriend(h, "Cid", { visits: false });
+  assert.equal(h.service.canVisit(), true, "free, nobody away, nobody here");
+
+  assert.deepEqual(await h.service.action({ op: "visit", id: cid.id }), { status: "error", message: "no-visits" });
+  assert.deepEqual(await h.service.action({ op: "visit", id: "nope" }), { status: "error", message: "unknown" });
+  h.canTravel = false;
+  assert.equal(h.service.canVisit(), false, "the pet is not free");
+  assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "cannot" });
+  h.canTravel = true;
+  assert.equal(h.link.messages("visit-ask").length, 0);
+
+  await travelTo(h, bia);
+  assert.deepEqual(h.service.snapshot().visit, { away: "Bia", guest: null });
+  assert.equal(h.service.canVisit(), false, "one visit at a time");
+  assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "busy" });
+  assert.deepEqual(await h.service.action({ op: "send-home" }), OK, "nobody here: nothing to do");
+  assert.deepEqual(await h.service.action({ op: "recall" }), OK);
+  assert.deepEqual(h.link.messages("visit-recall").map((s) => s.id), [bia.id]);
+  assert.deepEqual(h.log.slice(-2), [["send", "visit-recall"], ["endAway"]], "the friend hears first, then he climbs out");
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null }, "climbing out at home");
+  h.clock.advance(2400);
+  assert.equal(h.pet.away, null);
+
+  // Bia comes over; Send home makes her climb into her box at once.
+  const guest = receive(h, bia, "v2");
+  assert.deepEqual(h.log.filter((e) => e[0] === "guest-open"), [["guest-open", "Bia"]]);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: "Bia" });
+  assert.equal(h.service.canVisit(), false);
+  assert.deepEqual(await h.service.action({ op: "send-home" }), OK);
+  assert.deepEqual(h.log.slice(-1), [["guest-leave"]]);
+  h.clock.advance(4000);
+  assert.equal(guest.closed, true);
+  assert.deepEqual(h.link.messages("visit-home").map((s) => s.message.visitId), ["v2"]);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(await h.service.action({ op: "recall" }), OK, "nobody away: nothing to do");
+
+  // Without the visit hooks (or with the network off) there are no visits.
+  const plain = setup(t);
+  await plain.service.sync();
+  const dan = onlineFriend(plain, "Dan");
+  assert.deepEqual(await plain.service.action({ op: "visit", id: dan.id }), { status: "error", message: "off" });
+  assert.equal(plain.service.canVisit(), false);
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "off" });
+  assert.equal(h.service.canVisit(), false);
+});
+
+test("canHost is asked whether a guest is here: free for idle only matters before one comes", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  h.canHost = "off";
+  h.link.emit("message", { id: bia.id, message: { t: "visit-ask", visitId: "v1", mode: "box" } });
+  assert.deepEqual(h.link.messages("visit-no").map((s) => s.message), [{ t: "visit-no", visitId: "v1", reason: "off" }]);
+  h.canHost = false;
+  h.link.emit("message", { id: bia.id, message: { t: "visit-ask", visitId: "v2", mode: "box" } });
+  assert.deepEqual(h.link.messages("visit-no").map((s) => s.message.reason), ["off", "busy"]);
+  assert.deepEqual(h.hostAsks, [false, false]);
+  h.canHost = true;
+  receive(h, bia, "v3");
+  h.hostAsks.length = 0;
+  h.clock.advance(1000);
+  assert.ok(h.hostAsks.length >= 2 && h.hostAsks.every((here) => here === true), JSON.stringify(h.hostAsks));
+  assert.equal(h.guests[0].closed, false);
+});
+
+test("visit messages reach the visit, and a friend going offline ends it", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const got = [];
+  h.service.on("visit-ask", (id, message) => got.push([id, message.visitId]));
+  const guest = receive(h, bia);
+  assert.deepEqual(got, [[bia.id, "v1"]], "on() handlers still hear them");
+  h.link.down(bia.id);
+  assert.deepEqual(h.log.slice(-1), [["guest-leave"]], "her line is gone: she leaves at once");
+  h.clock.advance(4000);
+  assert.equal(guest.closed, true);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+
+  h.link.up(bia.id);
+  await travelTo(h, bia);
+  h.link.down(bia.id);
+  assert.deepEqual(h.log.slice(-1), [["endAway"]], "nobody to stay with: he comes home");
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+});
+
+test("switching the network off brings everyone home before the line closes", async (t) => {
+  const away = setup(t, { visits: true });
+  await away.service.sync();
+  const bia = onlineFriend(away, "Bia");
+  await travelTo(away, bia);
+  away.log.length = 0;
+  away.config.enabled = false;
+  await away.service.sync();
+  assert.deepEqual(away.log, [["send", "visit-recall"], ["endAway"], ["link-stop"]]);
+  assert.deepEqual(away.service.snapshot().visit, { away: null, guest: null });
+
+  const host = setup(t, { visits: true });
+  await host.service.sync();
+  const cid = onlineFriend(host, "Cid");
+  const guest = receive(host, cid);
+  host.log.length = 0;
+  host.config.enabled = false;
+  await host.service.sync();
+  assert.deepEqual(host.log, [["guest-close"], ["setSocial", false], ["send", "visit-home"], ["link-stop"]]);
+  assert.equal(guest.closed, true);
+
+  // On again: a new session takes visits again.
+  host.config.enabled = true;
+  await host.service.sync();
+  host.link.up(cid.id);
+  host.link.emit("message", { id: cid.id, message: profileOf("Cid") });
+  host.link.emit("message", { id: cid.id, message: { t: "visit-ask", visitId: "v9", mode: "box" } });
+  assert.equal(host.link.messages("visit-yes").pop().message.visitId, "v9");
+});
+
+test("quitting during a visit sends visit-recall or visit-home before bye", async (t) => {
+  const away = setup(t, { visits: true });
+  await away.service.sync();
+  const bia = onlineFriend(away, "Bia");
+  await travelTo(away, bia);
+  away.log.length = 0;
+  const changes = away.changes;
+  await away.service.dispose();
+  assert.deepEqual(away.log, [["send", "visit-recall"], ["endAway"], ["link-stop"]]);
+  assert.equal(away.changes, changes, "nobody is told about a service that is gone");
+
+  const host = setup(t, { visits: true });
+  await host.service.sync();
+  const cid = onlineFriend(host, "Cid");
+  receive(host, cid);
+  host.log.length = 0;
+  await host.service.dispose();
+  assert.deepEqual(host.log, [["guest-close"], ["setSocial", false], ["send", "visit-home"], ["link-stop"]]);
+  assert.equal(host.clock.pending(), 0, "no visit timer left");
+});
+
+test("the guest's change of clothes reaches the window he is in", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia", { look: { head: "cowboy-hat" } });
+  const cid = onlineFriend(h, "Cid");
+  const guest = receive(h, bia);
+  assert.deepEqual(guest.look, { head: "cowboy-hat" }, "she comes as she is");
+  h.link.emit("message", { id: bia.id, message: profileOf("Bia", { look: { head: "party-hat", eyes: "sunglasses" } }) });
+  h.link.emit("message", { id: cid.id, message: profileOf("Cid", { look: { head: "crown" } }) });
+  assert.deepEqual(guest.worn, [{ head: "party-hat", eyes: "sunglasses" }], "hers only");
+  h.service.action({ op: "send-home" });
+  h.clock.advance(4000);
+  h.link.emit("message", { id: bia.id, message: profileOf("Bia", { look: {} }) });
+  assert.equal(guest.worn.length, 1, "gone home: nothing more to wear here");
+});
+
+test("no party goes out while he is away", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  onlineFriend(h, "Cid");
+  await travelTo(h, bia);
+  h.service.noteParty();
+  assert.equal(h.link.messages("party").length, 0);
+  await h.service.action({ op: "recall" });
+  h.clock.advance(2400);
+  h.service.noteParty();
+  assert.equal(h.link.messages("party").length, 2, "home again: everyone online hears it");
+});
+
+// Two services joined by an in-memory line: what one sends the other gets,
+// parsed as the real link parses it, when the test pumps.
+function joinServices(a, b) {
+  const queue = [];
+  const log = [];
+  for (const [from, to] of [[a, b], [b, a]]) {
+    const send = from.link.send;
+    from.link.send = (id, message) => {
+      const sent = send(id, message);
+      if (sent && id === to.selfId()) {
+        log.push([from.name, message.t, message.reason]);
+        queue.push(() => to.link.emit("message", {
+          id: from.selfId(), message: parseMessage(JSON.parse(JSON.stringify(message))),
+        }));
+      }
+      return sent;
+    };
+  }
+  return { log, pump: () => { while (queue.length) queue.shift()(); } };
+}
+
+test("two Clawds asking each other at once: the lower id goes, the other hears busy, nobody vanishes", async (t) => {
+  const ana = setup(t, { visits: true, name: "Ana" });
+  const bia = setup(t, { visits: true, name: "Bia" });
+  ana.name = "Ana";
+  bia.name = "Bia";
+  await ana.service.sync();
+  await bia.service.sync();
+  for (const [h, other] of [[ana, bia], [bia, ana]]) {
+    const { id, publicKey } = other.store().identity();
+    assert.ok(h.store().add({ id, name: other.name, publicKey, pairKey: "c2VjcmV0" }));
+  }
+  const line = joinServices(ana, bia);
+  ana.link.up(bia.selfId());
+  bia.link.up(ana.selfId());
+  line.pump();
+  line.log.length = 0;
+  const [low, high] = ana.selfId() < bia.selfId() ? [ana, bia] : [bia, ana];
+
+  assert.deepEqual(await low.service.action({ op: "visit", id: high.selfId() }), OK);
+  assert.deepEqual(await high.service.action({ op: "visit", id: low.selfId() }), OK);
+  line.pump();
+  low.clock.advance(2600);
+  line.pump();
+  assert.deepEqual(line.log, [
+    [low.name, "visit-ask", undefined],
+    [high.name, "visit-ask", undefined],
+    [high.name, "visit-yes", undefined],
+    [low.name, "visit-no", "busy"],
+    [low.name, "visit-start", undefined],
+  ]);
+  assert.deepEqual(low.service.snapshot().visit, { away: high.name, guest: null }, "the lower id travels");
+  assert.deepEqual(high.service.snapshot().visit, { away: null, guest: low.name }, "the other hosts him");
+  assert.equal(high.guests.length, 1);
+  assert.deepEqual(high.log.filter((e) => e[0] === "startAway"), [], "the other never climbed into a box");
+});
+
 test("two real Clawds: invite by address, become friends, swap profiles and wave", async (t) => {
   const made = [];
   const make = (name, personality) => {

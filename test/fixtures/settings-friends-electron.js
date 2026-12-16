@@ -45,10 +45,12 @@ const FULL = {
   inviteResult: null,
   incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" },
   error: null,
+  visit: { away: null, guest: null },
 };
 const OFF = {
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
+  visit: { away: null, guest: null },
 };
 
 // Runs inside the page.
@@ -249,14 +251,26 @@ async function main() {
       blockedButtons: page.$$("button", page.row("blocked", "4444444444444444")).map((node) => node.textContent),
       presence: [bia, caio].map((row) => page.$(".settings-status-text", row).textContent),
       wave: [bia, caio].map((row) => page.button(row, "friendsWave").disabled),
+      visit: [bia, caio].map((row) => page.button(row, "friendsVisit").disabled),
+      visitLabel: page.button(bia, "friendsVisit").getAttribute("aria-label"),
+      buttons: page.$$("button", bia).map((node) => node.textContent),
       painted: pictures.map((img) => img.getAttribute("src").split("/").pop().replace(".svg", "")),
       broken: pictures.filter((img) => !img.naturalWidth).map((img) => img.src),
       incoming: page.$(".friends-incoming .friends-card-title").textContent,
       code: page.$(".friends-incoming .friends-code").textContent,
       incomingButtons: page.$$("button", page.$(".friends-incoming")).map((node) => node.textContent),
       incomingBlockLabel: page.button(page.$(".friends-incoming"), "friendsBlock").getAttribute("aria-label"),
-      visits: !!page.switchOf("lanFriendsVisits")
-        || page.$$("#content .row-label").some((node) => node.textContent === page.t("friendsVisits")),
+      visits: (() => {
+        const meta = page.switchOf("lanFriendsVisits");
+        const row = meta && meta.element.closest(".row");
+        return meta ? {
+          shown: page.shown(meta.element),
+          checked: meta.element.getAttribute("aria-checked"),
+          disabled: meta.element.getAttribute("aria-disabled"),
+          text: row ? row.textContent : "",
+        } : null;
+      })(),
+      visitLine: page.shown(page.$(".friends-visit")),
       myClawdRows: page.$$(".friends-name-row").length,
       here: page.$(".friends-here").textContent,
     };
@@ -272,6 +286,9 @@ async function main() {
   assert.deepEqual(on.blockedButtons, ["Unblock"]);
   assert.deepEqual(on.presence, ["Online", "Offline"]);
   assert.deepEqual(on.wave, [false, true], "no waving at someone offline");
+  assert.deepEqual(on.visit, [false, true], "a visit to someone online who takes visits, none to someone offline");
+  assert.equal(on.visitLabel, "Visit \u2068Bia\u2069");
+  assert.deepEqual(on.buttons, ["Wave", "Visit", "Remove", "Block"]);
   assert.deepEqual(on.painted, ["clawd-static-base", "sunglasses", "cowboy-hat"], "the friend's own look, from the shared doll");
   assert.deepEqual(on.broken, []);
   // A name inside a sentence is set apart (U+2068 ... U+2069); alone, it is not.
@@ -279,7 +296,11 @@ async function main() {
   assert.equal(on.code, "482 913");
   assert.deepEqual(on.incomingButtons, ["Accept", "Not now", "Block"]);
   assert.equal(on.incomingBlockLabel, "Block \u2068Nina\u2069");
-  assert.equal(on.visits, false, "no visits row until this version can host one");
+  assert.deepEqual(on.visits, { shown: true, checked: "true", disabled: "false", text: on.visits && on.visits.text },
+    "Accept visits, on by default, in My Clawd");
+  assert.match(on.visits.text, /^Accept visits/);
+  assert.match(on.visits.text, /box/);
+  assert.equal(on.visitLine, false, "no visit under way: no visit line");
   assert.equal(on.myClawdRows, 1, "My Clawd keeps the name");
   assert.equal(on.here, "This computer: 192.168.0.12, 100.64.0.3");
 
@@ -525,6 +546,95 @@ async function main() {
     { op: "block", id: "cccccccccccccccc" },
   ]);
 
+  // Visits: Visit on a friend's row; while one is under way the page says
+  // who is where, with Call back or Send home, and no other Visit.
+  const visits = await run(async () => {
+    const bia = page.row("friend", "aaaaaaaaaaaaaaaa");
+    const visit = page.button(bia, "friendsVisit");
+    await page.press(bia, "friendsVisit");
+    const seen = { ok: page.toasts.splice(0) };
+    seen.failed = [];
+    for (const message of ["cannot", "no-visits", "busy", "offline"]) {
+      page.results.visit = { status: "error", message };
+      await page.press(bia, "friendsVisit");
+      seen.failed.push(...page.toasts.splice(0));
+    }
+    delete page.results.visit;
+
+    await page.push({ visit: { away: "Bia", guest: null } });
+    const line = page.$(".friends-visit");
+    seen.away = {
+      shown: page.shown(line),
+      text: page.$(".friends-visit-text", line).textContent,
+      buttons: page.$$("button", line).filter((node) => page.shown(node)).map((node) => node.textContent),
+      visit: visit.disabled,
+      kept: page.row("friend", "aaaaaaaaaaaaaaaa") === bia,
+    };
+    await page.press(line, "friendsCallBack");
+    await page.push({ visit: { away: null, guest: "Caio & Cia" } });
+    seen.guest = {
+      same: page.$(".friends-visit") === line,
+      text: page.$(".friends-visit-text", line).textContent,
+      buttons: page.$$("button", line).filter((node) => page.shown(node)).map((node) => node.textContent),
+      visit: visit.disabled,
+    };
+    await page.press(line, "friendsSendHome");
+    seen.actions = page.actions.splice(0);
+    seen.toasts = page.toasts.splice(0);
+    return seen;
+  });
+  assert.deepEqual(visits.ok, [], "the visit line says it, no toast");
+  assert.deepEqual(visits.failed, [
+    { text: "Your Clawd is busy right now. Try again in a moment.", error: true },
+    { text: "That friend doesn’t take visits right now.", error: true },
+    { text: "A visit is already under way.", error: true },
+    { text: "That friend is offline right now.", error: true },
+  ]);
+  assert.deepEqual(visits.away, {
+    shown: true, text: "Your Clawd is visiting \u2068Bia\u2069.", buttons: ["Call back"], visit: true, kept: true,
+  });
+  assert.deepEqual(visits.guest, {
+    same: true, text: "\u2068Caio & Cia\u2069 is visiting your Clawd.", buttons: ["Send home"], visit: true,
+  });
+  assert.deepEqual(visits.toasts, []);
+  assert.deepEqual(visits.actions, [
+    { op: "visit", id: "aaaaaaaaaaaaaaaa" },
+    { op: "visit", id: "aaaaaaaaaaaaaaaa" },
+    { op: "visit", id: "aaaaaaaaaaaaaaaa" },
+    { op: "visit", id: "aaaaaaaaaaaaaaaa" },
+    { op: "visit", id: "aaaaaaaaaaaaaaaa" },
+    { op: "recall" },
+    { op: "send-home" },
+  ]);
+  for (const [width, height] of [[800, 640], [1040, 860]]) {
+    win.setContentSize(width, height);
+    await run(async () => page.settle());
+    const seen = await run(measure);
+    assert.ok(seen.sideways <= 1, `visiting at ${width}x${height} scrolls sideways by ${seen.sideways}`);
+    assert.deepEqual([seen.clipped, seen.outside], [[], []], `visiting at ${width}x${height}`);
+  }
+  if (shots) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(shots, "friends-page-visit.png"), (await win.webContents.capturePage()).toPNG());
+  }
+  const over = await run(async () => {
+    await page.push({ visit: { away: null, guest: null } });
+    const seen = {
+      line: page.shown(page.$(".friends-visit")),
+      visit: page.button(page.row("friend", "aaaaaaaaaaaaaaaa"), "friendsVisit").disabled,
+    };
+    // The switch writes the preference, like the others.
+    const control = page.switchOf("lanFriendsVisits");
+    control.element.click();
+    await page.settle();
+    seen.off = page.prefs().lanFriendsVisits;
+    control.element.click();
+    await page.settle();
+    seen.on = page.prefs().lanFriendsVisits;
+    return seen;
+  });
+  assert.deepEqual(over, { line: false, visit: false, off: false, on: true });
+
   // Unblocking: asked of main, no box; the section goes when the list is empty.
   const unblock = await run(async () => {
     const row = page.row("blocked", "4444444444444444");
@@ -736,7 +846,7 @@ async function main() {
   assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Bloqueados", "Conectar por endereço"]);
   assert.equal(portuguese.incoming, "\u2068Nina\u2069 quer ser amigo do seu Clawd");
   assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
-  assert.deepEqual(portuguese.buttons, ["Acenar", "Remover", "Bloquear"]);
+  assert.deepEqual(portuguese.buttons, ["Acenar", "Visitar", "Remover", "Bloquear"]);
   const fits = await run(measure);
   assert.ok(fits.sideways <= 1, `pt-BR scrolls sideways by ${fits.sideways}`);
   assert.deepEqual([fits.clipped, fits.outside], [[], []], "pt-BR at 800x640");

@@ -340,7 +340,7 @@ function fakeGuest(clock, durations, { onSendHome, onLost } = {}, side) {
 
 // Clawds on one line. `manual` ones have no visits of their own: the test
 // speaks for them and reads what they are sent.
-function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed = 7, has = () => true, selfIds = true } = {}) {
+function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed = 7, has = () => true, selfIds = true, skit } = {}) {
   const clock = fakeClock();
   const log = [];
   const down = new Set();
@@ -388,6 +388,7 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
       onChange: () => { node.changes += 1; },
       personality: () => node.personality,
       hasArt: has,
+      skit,
     });
   });
   const between = (x, y) => log.filter((m) => (m.from === x && m.to === y) || (m.from === y && m.to === x));
@@ -474,6 +475,23 @@ test("a whole visit: ask, yes, start, home, and both Clawds end where they began
   assert.equal(w.clock.count(B), 0);
   assert.ok(a.changes > 0 && b.changes > 0, "onChange told");
   assert.deepEqual(w.violations(), []);
+});
+
+test("a skit asked for by name (CLAWD_FRIENDS_SKIT) is the one after hello; an unknown id changes nothing", async () => {
+  for (const id of ["coffee", "boo", "napTwo"]) {
+    const w = world({ skit: id });
+    assert.deepEqual(w.nodes[A].visits.go(B), { ok: true });
+    assert.ok(await until(w, () => idle(w.nodes[A]) && idle(w.nodes[B])), id);
+    assert.deepEqual(w.sent(B, "visit-home")[0].skits, ["hello", id]);
+  }
+  for (const id of ["nope", "hello", "constructor", "__proto__", 7, ""]) {
+    const w = world({ skit: id });
+    assert.deepEqual(w.nodes[A].visits.go(B), { ok: true });
+    assert.ok(await until(w, () => idle(w.nodes[A]) && idle(w.nodes[B])), String(id));
+    const { skits } = w.sent(B, "visit-home")[0];
+    assert.equal(skits[0], "hello");
+    assert.ok(skits.length === 3 || skits.length === 4, `${String(id)}: ${skits.join()}`);
+  }
 });
 
 test("the host turns @ parts towards the side his guest is on", async () => {

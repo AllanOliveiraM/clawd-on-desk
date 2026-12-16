@@ -22,7 +22,7 @@
 // climb into his box and float away at once; visit-home follows as usual.
 //
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
-//   canTravel, timers, now, random, onChange, selfId, personality, hasArt })
+//   canTravel, timers, now, random, onChange, selfId, personality, hasArt, skit })
 //
 //   send(friendId, message) -> boolean (false: not delivered).
 //   isOnline(friendId) -> boolean.
@@ -44,6 +44,9 @@
 //     both asks are refused, and nobody vanishes.
 //   personality() -> our own personality; hasArt(key) -> boolean, the
 //     host's theme has that animation (the guest is drawn with it too).
+//   skit: the id of a skit every visit here plays right after hello, in
+//     place of the drawn ones (CLAWD_FRIENDS_SKIT, outside the packaged app,
+//     to look at one skit). An unknown id is ignored.
 //
 // -> { go(friendId): { ok, reason? }, recall(), sendGuestHome(),
 //      receive(friendId, message), friendOffline(friendId), state(), dispose() }
@@ -61,7 +64,7 @@
 //   dispose(): ends whatever is under way at once, telling the friend
 //     (visit-cancel, visit-recall or visit-home), and leaves no timer.
 
-const { planVisit, resolveSkit } = require("./friends-skits");
+const { SKITS, planVisit, resolveSkit } = require("./friends-skits");
 const { facing } = require("./guest-window");
 
 // No answer to an ask, or no visit-start after a yes: give up.
@@ -107,7 +110,9 @@ function createVisits({
   selfId = null,
   personality = () => "balanced",
   hasArt = () => true,
+  skit = null,
 } = {}) {
+  const onlySkit = typeof skit === "string" && skit !== "hello" && Object.hasOwn(SKITS, skit) ? SKITS[skit] : null;
   let trip = null; // the traveler's side: { friendId, visitId, phase, started, timer, leftAt, returnedAt }
   let host = null; // the host's side: see onAsk
   let disposed = false;
@@ -472,7 +477,9 @@ function createVisits({
     } catch (err) {
       warn("could not be planned", err);
     }
-    return Array.isArray(skits) ? skits.slice(0, MAX_SKITS) : [];
+    if (!Array.isArray(skits)) return [];
+    if (onlySkit && skits.length) return [skits[0], onlySkit];
+    return skits.slice(0, MAX_SKITS);
   }
 
   function nextSkit(v) {

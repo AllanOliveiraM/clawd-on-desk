@@ -569,6 +569,7 @@ test("the wardrobe page gets its pieces as plain data", async () => {
 const FRIENDS_OFF = {
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
+  visit: { away: null, guest: null },
 };
 
 test("the friends page gets an off snapshot without the service, and the service only when it exists", async () => {
@@ -595,11 +596,15 @@ test("the friends page gets an off snapshot without the service, and the service
     { op: "answer-invite", inviteId: "d".repeat(16), accept: true },
     { op: "cancel-invite" },
     { op: "unblock", id: "b".repeat(16) },
+    { op: "visit", id: "a".repeat(16) },
+    { op: "recall" },
+    { op: "send-home" },
   ]) {
     assert.deepStrictEqual(await harness.ipcMain.invoke("settings:friends-action", payload), { status: "error", message: "too-soon" });
   }
-  assert.deepStrictEqual(calls.map((payload) => payload.op), ["wave", "invite-address", "answer-invite", "cancel-invite", "unblock"],
-    "unblocking needs no box");
+  assert.deepStrictEqual(calls.map((payload) => payload.op),
+    ["wave", "invite-address", "answer-invite", "cancel-invite", "unblock", "visit", "recall", "send-home"],
+    "unblocking and visits need no box");
 
   const working = service;
   service = { snapshot: () => { throw new Error("broken"); }, action: async () => { throw new Error("broken"); } };
