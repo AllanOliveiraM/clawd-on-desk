@@ -12,7 +12,9 @@ const {
 } = require("./friends-channel");
 
 const VERSION = 1;
-const MAX_INBOUND = 12;
+const MAX_SOCKETS = 32; // inbound WebSockets, each counted until it is really closed
+const MAX_TCP = 40; // every TCP connection to the server, upgraded or not
+const MAX_UNPROVEN_PER_IP = 4; // inbound sockets that have not proven a key yet
 const MAX_FRIENDS = 24; // same cap as the store
 const MAX_PLAIN_BYTES = 1024;
 const STEP_MS = 10_000;
@@ -28,7 +30,10 @@ const PAIR_IPS_MAX = 256;
 const REDIAL_MS = [5_000, 15_000, 60_000, 300_000];
 const HANDSHAKE_MS = 5000;
 const SHUTDOWN_MS = 250;
+const CHECK_INTERVAL_MS = 1000; // how often Node enforces the header timeout
+const CLOSE_LINGER_MS = 1000; // how long a peer gets to answer our close frame
 const OPEN = 1; // WebSocket.OPEN
+const CLOSED = 3; // WebSocket.CLOSED
 const TAG_BYTES = 16;
 
 const CLOSE = Object.freeze({
@@ -40,7 +45,12 @@ const CLOSE = Object.freeze({
   PROTOCOL: 4002, // a frame that does not open or does not fit the step
   REFUSED: 4003, // not a friend, wrong id, bad pairing
   EXPIRED: 4008, // the invitation ran out
+  CROSSED: 4009, // both invited each other: the other invitation goes on
 });
+
+// Closes for a peer that broke a rule: if it never proved a key it gets no
+// close handshake to stall on.
+const HARD_CLOSES = new Set([CLOSE.POLICY, CLOSE.TIMEOUT, CLOSE.PROTOCOL, CLOSE.REFUSED]);
 
 const STATUS_TEXT = { 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable" };
 const PEER_ID_RE = /^[0-9a-f]{16}$/;
@@ -124,8 +134,12 @@ function createFriendsLink({
 
   const pendingTimers = new Set();
   const sockets = new Set(); // every ws we hold, until its close event
+  const inbound = new Map(); // server-side ws -> its conn, until its close event
   const conns = new Set(); // live connections
-  const sessions = new Map(); // friend id -> the conn that carries the friendship
+  const sessions = new Map(); // friend id -> the proven conn that carries the friendship
+  // Friends still shown online after the peer closed their line with 4000:
+  // it kept another line, which has not proven its key here yet.
+  const limbo = new Set();
   const dials = new Map(); // friend id -> { target, tries, timer }
   const pairTries = new Map(); // remote ip -> times of pairing attempts
 
@@ -204,22 +218,46 @@ function createFriendsLink({
       times: [],
       session: null,
       ready: false,
-      friendId: null, // who this line is for: dialed id, or the id a hello proved
+      friendId: null, // who this line is for: the dialed id, or the id its hello named
       nonce: null,
       lastFrameAt: 0,
       noRedial: false,
       pair: null, // pairing state on the invited side
       invite: null, // our invitation, on the inviting side
+      newFriend: null, // a pairing waiting for its first sealed frame: { id, name, publicKey, pairKey, address? }
+      accepted: null, // on the invited side, the invitation it belongs to: { inviteId }
     };
     conns.add(conn);
     sockets.add(ws);
+    if (role === "server") inbound.set(ws, conn);
     ws.on("error", () => {}); // a close always follows
     ws.on("message", (data, isBinary) => onFrame(conn, data, isBinary));
     ws.on("close", (code) => {
       sockets.delete(ws);
+      inbound.delete(ws);
       drop(conn, null, code);
     });
     return conn;
+  }
+
+  function endSocket(conn, code) {
+    const ws = conn.ws;
+    if (!conn.ready && HARD_CLOSES.has(code)) {
+      try { ws.terminate(); } catch {}
+      return;
+    }
+    try {
+      ws.close(code);
+    } catch {
+      try { ws.terminate(); } catch {}
+      return;
+    }
+    if (ws.readyState === CLOSED) return;
+    // A peer that never answers our close frame must not keep the socket.
+    const linger = later(() => {
+      try { ws.terminate(); } catch {}
+    }, CLOSE_LINGER_MS);
+    ws.once("close", () => cancel(linger));
   }
 
   function openClient(target) {
@@ -247,14 +285,23 @@ function createFriendsLink({
     return conn.role === "client" ? self.id : conn.friendId;
   }
 
-  // When the peer closed the line it kept the other one: hand over silently.
-  function heirFor(id) {
-    let best = null;
-    for (const conn of conns) {
-      if (conn.friendId !== id) continue;
-      if (!best || (conn.session && !best.session)) best = conn;
+  function hasLineFor(id) {
+    for (const conn of conns) if (conn.friendId === id) return true;
+    return false;
+  }
+
+  // A line to a friend is gone: say offline, unless the peer closed it with
+  // 4000 and the line it kept is still on its way here. Only a line that
+  // proved the key ever carries the friendship.
+  function lineGone(conn, id, remoteCode) {
+    if (sessions.get(id) === conn) {
+      sessions.delete(id);
+      if (remoteCode === CLOSE.DUPLICATE && hasLineFor(id)) limbo.add(id);
+      else fire("offline", { id });
+    } else if (limbo.has(id) && !hasLineFor(id)) {
+      limbo.delete(id);
+      fire("offline", { id });
     }
-    return best;
   }
 
   // Ends a connection once; code null means the socket is already closing.
@@ -263,25 +310,27 @@ function createFriendsLink({
     conn.closed = true;
     conns.delete(conn);
     conn.step = cancel(conn.step);
-    if (code) {
-      try { conn.ws.close(code); } catch { try { conn.ws.terminate(); } catch {} }
-    }
+    if (code) endSocket(conn, code);
     if (incoming && incoming.conn === conn) {
       const inv = incoming;
       incoming = null;
       cancel(inv.timer);
       if (inv.inviteId) fire("invite-closed", { inviteId: inv.inviteId });
     }
+    if (conn.accepted) {
+      // Accepted here, but the inviter never proved the key.
+      const { inviteId } = conn.accepted;
+      conn.accepted = null;
+      fire("invite-closed", { inviteId });
+    }
     if (outgoing && outgoing.conn === conn) {
-      finishInvite(outgoing, remoteCode === CLOSE.EXPIRED && conn.phase === "revealed" ? "expired" : "unreachable");
+      let status = "unreachable";
+      if (remoteCode === CLOSE.CROSSED) status = "crossed";
+      else if (remoteCode === CLOSE.EXPIRED && conn.phase === "revealed") status = "expired";
+      finishInvite(outgoing, status);
     }
     const id = conn.friendId;
-    if (id && sessions.get(id) === conn) {
-      sessions.delete(id);
-      const heir = remoteCode === CLOSE.DUPLICATE ? heirFor(id) : null;
-      if (heir) sessions.set(id, heir);
-      else fire("offline", { id });
-    }
+    if (id) lineGone(conn, id, remoteCode);
     if (id && !conn.noRedial) redialLater(id);
   }
 
@@ -350,14 +399,21 @@ function createFriendsLink({
     arm(conn);
   }
 
+  // The key a line uses: the one a pairing on this socket just made, else the stored one.
+  function keyFor(conn, id) {
+    if (conn.newFriend) return conn.newFriend.id === id ? conn.newFriend.pairKey : null;
+    const friend = store.get(id);
+    return friend ? friend.pairKey : null;
+  }
+
   function acceptHello(conn, msg) {
-    if (conn.phase === "await-hello" && msg.id !== conn.pair.id) return drop(conn, CLOSE.REFUSED);
-    const friend = store.get(msg.id);
-    if (!friend || store.isBlocked(msg.id) || msg.id === self.id) return drop(conn, CLOSE.REFUSED);
+    if (conn.phase === "await-hello" && msg.id !== conn.newFriend.id) return drop(conn, CLOSE.REFUSED);
+    const pairKey = keyFor(conn, msg.id);
+    if (!pairKey || store.isBlocked(msg.id) || msg.id === self.id) return drop(conn, CLOSE.REFUSED);
     const nonce = randomNonce();
     let session;
     try {
-      session = createSession({ pairKey: friend.pairKey, nonceClient: msg.nonce, nonceServer: nonce, role: "server" });
+      session = createSession({ pairKey, nonceClient: msg.nonce, nonceServer: nonce, role: "server" });
     } catch {
       return drop(conn, CLOSE.REFUSED);
     }
@@ -367,11 +423,11 @@ function createFriendsLink({
   }
 
   function helloAnswered(conn, msg) {
-    const friend = msg.id === conn.friendId ? store.get(msg.id) : null;
-    if (!friend || store.isBlocked(msg.id)) return drop(conn, CLOSE.REFUSED);
+    const pairKey = msg.id === conn.friendId ? keyFor(conn, msg.id) : null;
+    if (!pairKey || store.isBlocked(msg.id)) return drop(conn, CLOSE.REFUSED);
     let session;
     try {
-      session = createSession({ pairKey: friend.pairKey, nonceClient: conn.nonce, nonceServer: msg.nonce, role: "client" });
+      session = createSession({ pairKey, nonceClient: conn.nonce, nonceServer: msg.nonce, role: "client" });
     } catch {
       return drop(conn, CLOSE.REFUSED);
     }
@@ -390,25 +446,69 @@ function createFriendsLink({
   // proves nothing, so a stranger can never push a real friend off.
   function claim(conn) {
     const id = conn.friendId;
-    const current = sessions.get(id);
-    if (current && current !== conn) {
+    const current = sessions.get(id); // proven lines only
+    if (current) {
       if (clientOf(current) < clientOf(conn)) {
         conn.noRedial = true;
         drop(conn, CLOSE.DUPLICATE);
-        return;
+        return false;
       }
       sessions.set(id, conn);
       current.noRedial = true;
       drop(current, CLOSE.DUPLICATE);
+    } else {
+      sessions.set(id, conn);
     }
     const entry = dials.get(id);
     if (entry) {
       entry.tries = 0;
       entry.timer = cancel(entry.timer);
     }
-    if (!current) {
-      sessions.set(id, conn);
-      fire("online", { id });
+    if (!current && !limbo.delete(id)) fire("online", { id });
+    return true;
+  }
+
+  // The first sealed frame of a pairing opened: only now is the other side
+  // known to hold the private key, so only now is the friend written down.
+  function savePairing(conn) {
+    const pal = conn.newFriend;
+    conn.newFriend = null;
+    const record = { id: pal.id, name: pal.name, publicKey: pal.publicKey, pairKey: pal.pairKey };
+    if (conn.role === "client") record.address = pal.address;
+    const saved = store.get(pal.id)
+      ? store.rekey(pal.id, record) // an old friend keeps points and history
+      : store.add({ address: null, ...record });
+    const inv = conn.role === "client" && outgoing && outgoing.conn === conn ? outgoing : null;
+    if (!saved) {
+      if (inv) finishInvite(inv, "full");
+      conn.noRedial = true;
+      drop(conn, CLOSE.NORMAL); // the invited side says invite-closed from drop()
+      return false;
+    }
+    if (conn.role === "server") {
+      conn.accepted = null;
+      fire("friend-added", { id: pal.id });
+      return !conn.closed;
+    }
+    const entry = dials.get(pal.id);
+    if (entry) {
+      entry.target = inv ? inv.target : entry.target;
+      entry.timer = cancel(entry.timer);
+    } else if (inv) {
+      dials.set(pal.id, { target: inv.target, tries: 0, timer: null });
+    }
+    conn.invite = null;
+    if (inv) finishInvite(inv, "accepted", { id: pal.id, name: pal.name });
+    return !conn.closed;
+  }
+
+  // bye and unfriend end every line to that friend, proven or not.
+  function endFriendLines(id, code) {
+    undial(id);
+    for (const conn of [...conns]) {
+      if (conn.friendId !== id) continue;
+      conn.noRedial = true;
+      drop(conn, code);
     }
   }
 
@@ -422,8 +522,8 @@ function createFriendsLink({
     if (!conn.ready) {
       conn.ready = true;
       conn.step = cancel(conn.step);
-      claim(conn);
-      if (conn.closed) return;
+      if (conn.newFriend && !savePairing(conn)) return;
+      if (!claim(conn) || conn.closed) return;
     }
     const msg = parseMessage(raw);
     if (!msg) return; // unknown or malformed: ignored, the line stays
@@ -435,14 +535,10 @@ function createFriendsLink({
       case "pong":
         return;
       case "bye":
-        undial(id);
-        conn.noRedial = true;
-        drop(conn, CLOSE.NORMAL);
+        endFriendLines(id, CLOSE.NORMAL);
         return;
       case "unfriend":
-        undial(id);
-        conn.noRedial = true;
-        drop(conn, CLOSE.NORMAL);
+        endFriendLines(id, CLOSE.NORMAL);
         if (store.remove(id)) fire("friend-removed", { id });
         return;
       default:
@@ -558,6 +654,33 @@ function createFriendsLink({
     return true;
   }
 
+  // Another pairing with the same peer in progress here, if any.
+  function otherPairing(id, conn) {
+    if (outgoing && outgoing.conn !== conn && outgoing.peer && outgoing.peer.id === id) {
+      return { conn: outgoing.conn, mine: true };
+    }
+    if (incoming && incoming.conn !== conn && incoming.peer && incoming.peer.id === id) {
+      return { conn: incoming.conn, mine: false };
+    }
+    for (const c of conns) {
+      if (c !== conn && c.role === "server" && c.newFriend && c.newFriend.id === id) return { conn: c, mine: false };
+    }
+    return null;
+  }
+
+  // Both invited each other. Both ends apply the same rule: the invitation
+  // whose inviter has the lower id goes on, the other ends without a bubble.
+  // Returns true when the pairing on `conn` (ours when `mine`) is the one that ends.
+  function settleCrossing(conn, id, mine) {
+    const other = otherPairing(id, conn);
+    if (!other || other.mine === mine) return false;
+    const keepThis = (mine ? self.id : id) < (other.mine ? self.id : id);
+    const loser = keepThis ? other : { conn, mine };
+    if (loser.mine && outgoing && outgoing.conn === loser.conn) finishInvite(outgoing, "crossed");
+    drop(loser.conn, CLOSE.CROSSED);
+    return !keepThis;
+  }
+
   function pairKeys(conn, msg) {
     const inv = conn.invite;
     if (!inv || outgoing !== inv) return drop(conn, CLOSE.PROTOCOL);
@@ -575,6 +698,7 @@ function createFriendsLink({
       finishInvite(inv, "full");
       return drop(conn, CLOSE.NORMAL);
     }
+    if (settleCrossing(conn, id, true) || conn.closed) return undefined;
     inv.peer = { id, name: msg.name, publicKey: msg.pub, pairKey };
     sendPlain(conn, { t: "pair-reveal", pub: self.publicKey, r: inv.r });
     conn.phase = "revealed";
@@ -594,27 +718,15 @@ function createFriendsLink({
     return drop(conn, CLOSE.NORMAL);
   }
 
+  // Accepted: the same socket goes on with a hello under the new key. The
+  // friend is written down, and the result told, only once that key is proven.
   function pairAccepted(conn) {
     const inv = conn.invite;
     if (!inv || outgoing !== inv || !inv.peer) return drop(conn, CLOSE.PROTOCOL);
-    const { id, name } = inv.peer;
-    if (!store.add({ ...inv.peer, address: inv.target.label })) {
-      finishInvite(inv, "full");
-      return drop(conn, CLOSE.NORMAL);
-    }
-    // The same socket goes on as the line to the new friend, dialed by us.
-    conn.invite = null;
-    conn.friendId = id;
-    const entry = dials.get(id);
-    if (entry) {
-      entry.target = inv.target;
-      entry.timer = cancel(entry.timer);
-    } else {
-      dials.set(id, { target: inv.target, tries: 0, timer: null });
-    }
-    finishInvite(inv, "accepted", { id, name });
-    if (!conn.closed) sendHello(conn);
-    return undefined;
+    inv.timer = cancel(inv.timer); // the 10 s steps take over
+    conn.friendId = inv.peer.id;
+    conn.newFriend = { ...inv.peer, address: inv.target.label };
+    return sendHello(conn);
   }
 
   // ── invitations, their side (we are B, the server) ──
@@ -645,7 +757,7 @@ function createFriendsLink({
       return drop(conn, CLOSE.NORMAL);
     }
     const r = randomNonce();
-    conn.pair = { name: msg.name, commit: msg.commit, r, id: null };
+    conn.pair = { name: msg.name, commit: msg.commit, r };
     incoming = { conn, inviteId: null, peer: null, timer: null };
     sendPlain(conn, { t: "pair-keys", name: myName(), pub: self.publicKey, r });
     conn.phase = "keys-sent";
@@ -665,9 +777,9 @@ function createFriendsLink({
     } catch {
       return drop(conn, CLOSE.REFUSED);
     }
+    if (settleCrossing(conn, id, false) || conn.closed) return undefined;
     conn.step = cancel(conn.step);
     conn.phase = "asked";
-    pair.id = id;
     const inviteId = crypto.randomBytes(8).toString("hex");
     const inv = incoming;
     inv.inviteId = inviteId;
@@ -692,16 +804,19 @@ function createFriendsLink({
       drop(conn, CLOSE.NORMAL);
       return true;
     }
-    if (!store.add({ ...inv.peer, address: null })) {
+    if (!store.get(inv.peer.id) && store.list().length >= MAX_FRIENDS) {
       sendPlain(conn, { t: "pair-decline", reason: "full" });
       drop(conn, CLOSE.NORMAL);
       fire("invite-closed", { inviteId });
       return true;
     }
+    // Nothing is stored yet: the inviter must first prove it holds the private
+    // key, with a hello and a sealed frame under the new pair key.
+    conn.newFriend = inv.peer;
+    conn.accepted = { inviteId };
     sendPlain(conn, { t: "pair-accept" });
-    conn.phase = "await-hello"; // the inviter goes on with a hello on this socket
+    conn.phase = "await-hello";
     arm(conn);
-    fire("friend-added", { id: inv.peer.id });
     return true;
   }
 
@@ -713,7 +828,7 @@ function createFriendsLink({
   }
 
   function online() {
-    return [...sessions.keys()];
+    return [...sessions.keys(), ...limbo];
   }
 
   function removeFriend(id) {
@@ -736,10 +851,11 @@ function createFriendsLink({
     if (req.url !== WS_PATH) return refuse(socket, 404);
     // Only browsers send Origin: a web page must never reach the Clawd.
     if (req.headers.origin !== undefined || req.headers["sec-websocket-origin"] !== undefined) return refuse(socket, 403);
-    let inbound = 0;
-    for (const conn of conns) if (conn.role === "server") inbound += 1;
-    if (inbound >= MAX_INBOUND) return refuse(socket, 503);
     const ip = String((req.socket && req.socket.remoteAddress) || "").replace(/^::ffff:/, "");
+    // Sockets count until their close event, so one closing slowly still holds its slot.
+    let unproven = 0;
+    for (const conn of inbound.values()) if (conn.ip === ip && !conn.ready) unproven += 1;
+    if (inbound.size >= MAX_SOCKETS || unproven >= MAX_UNPROVEN_PER_IP) return refuse(socket, 503);
     return wss.handleUpgrade(req, socket, head, (ws) => {
       if (state !== "running") {
         ws.terminate();
@@ -773,9 +889,17 @@ function createFriendsLink({
 
   async function boot() {
     self = store.identity();
-    const srv = http.createServer({ headersTimeout: STEP_MS, requestTimeout: STEP_MS }, (req, res) => {
+    const srv = http.createServer({
+      headersTimeout: STEP_MS, requestTimeout: STEP_MS, connectionsCheckingInterval: CHECK_INTERVAL_MS,
+    }, (req, res) => {
       res.writeHead(404, { Connection: "close", "Content-Length": "0" });
       res.end();
+    });
+    srv.maxConnections = MAX_TCP; // Node drops any connection past this at once
+    // A connection that sends nothing at all is not covered by the header
+    // timeout. ws clears this timer once the socket is upgraded.
+    srv.on("connection", (socket) => {
+      socket.setTimeout(STEP_MS, () => socket.destroy());
     });
     srv.on("upgrade", onUpgrade);
     srv.on("clientError", (error, socket) => {
@@ -876,6 +1000,8 @@ function createFriendsLink({
     }
     for (const handle of pendingTimers) timers.clearTimeout(handle.id);
     pendingTimers.clear();
+    sessions.clear(); // already empty: every line was dropped above
+    limbo.clear();
     const srv = server;
     const socketServer = wss;
     server = null;

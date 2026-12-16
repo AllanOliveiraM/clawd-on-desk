@@ -119,6 +119,7 @@ function befriend(x, y) {
   const ix = x.store.identity(), iy = y.store.identity();
   assert.ok(x.store.add({ id: iy.id, name: "Friend", publicKey: iy.publicKey, pairKey, address: null }));
   assert.ok(y.store.add({ id: ix.id, name: "Friend", publicKey: ix.publicKey, pairKey, address: null }));
+  return pairKey;
 }
 
 async function connect(x, y) {
@@ -139,6 +140,77 @@ function closedPort() {
 function closedOf(ws) {
   if (ws.readyState === WebSocket.CLOSED) return Promise.resolve();
   return new Promise((resolve) => ws.once("close", resolve));
+}
+
+function within(promise, ms, what) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error(`${what}: not within ${ms} ms`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// A WebSocket client done by hand over TCP: it never answers a close frame.
+function rawTcp(t, port, localAddress = HOST) {
+  const socket = net.connect({ port, host: HOST, localAddress });
+  socket.on("error", () => {});
+  t.after(() => socket.destroy());
+  let buffer = Buffer.alloc(0);
+  let upgraded = false;
+  let isClosed = false;
+  const frames = [];
+  const closed = new Promise((resolve) => socket.on("close", () => { isClosed = true; resolve(); }));
+  const status = new Promise((resolve) => {
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!upgraded) {
+        const end = buffer.indexOf("\r\n\r\n");
+        if (end === -1) return;
+        upgraded = true;
+        resolve(Number(buffer.subarray(0, end).toString().split(" ")[1]));
+        buffer = buffer.subarray(end + 4);
+      }
+      while (buffer.length >= 2) { // server frames are not masked
+        let len = buffer[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buffer.length < 4) return;
+          len = buffer.readUInt16BE(2);
+          off = 4;
+        }
+        if (buffer.length < off + len) return;
+        frames.push({ opcode: buffer[0] & 0x0f, payload: buffer.subarray(off, off + len).toString() });
+        buffer = buffer.subarray(off + len);
+      }
+    });
+  });
+  socket.write([
+    `GET ${WS_PATH} HTTP/1.1`, `Host: ${HOST}:${port}`, "Upgrade: websocket", "Connection: Upgrade",
+    `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}`, "Sec-WebSocket-Version: 13", "", "",
+  ].join("\r\n"));
+  const send = (opcode, payload) => {
+    const body = Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload));
+    const head = body.length < 126
+      ? Buffer.from([0x80 | opcode, 0x80 | body.length])
+      : Buffer.from([0x80 | opcode, 0x80 | 126, body.length >> 8, body.length & 0xff]);
+    socket.write(Buffer.concat([head, Buffer.alloc(4), body])); // a zero mask
+  };
+  return { socket, status, closed, frames, send, isClosed: () => isClosed };
+}
+
+// A hand-driven client holding a friend's pair key: it can prove the line.
+async function rawFriend(t, port, id, pairKey, { prove = true, trusted = true } = {}) {
+  const line = raw(t, port);
+  await line.opened;
+  const nonceClient = randomNonce();
+  line.send({ t: "hello", v: 1, id, nonce: nonceClient });
+  const hello = JSON.parse(await line.recv());
+  line.session = createSession({ pairKey, nonceClient, nonceServer: hello.nonce, role: "client" });
+  line.receiveSealed = async () => line.session.open(await line.recv());
+  const first = await line.receiveSealed();
+  if (trusted) assert.deepEqual(first, { t: "ping" }); // a wrong key cannot read it
+  if (prove) line.send(line.session.seal({ t: "ping" }));
+  return line;
 }
 
 // A hand-driven client that speaks to a link.
@@ -394,23 +466,23 @@ test("a stranger who claims a friend's id cannot talk", async (t) => {
   });
   eve.send(guess.seal({ t: "ping" }));
   eve.send(guess.seal({ t: "wave" }));
-  assert.equal(await eve.closed, 4002);
+  await within(eve.closed, 2000, "the stranger is cut");
 
   // Someone who is no friend at all does not even get a hello back.
   const nobody = raw(t, a.port);
   await nobody.opened;
   nobody.send({ t: "hello", v: 1, id: "0123456789abcdef", nonce: randomNonce() });
-  assert.equal(await nobody.closed, 4003);
+  await within(nobody.closed, 2000, "a non-friend is cut");
 
   // Binary frames and oversized plain frames are not part of the protocol.
   const binary = raw(t, a.port);
   await binary.opened;
   binary.ws.send(Buffer.from(JSON.stringify({ t: "hello", v: 1, id: b.id, nonce: randomNonce() })));
-  assert.equal(await binary.closed, 4002);
+  await within(binary.closed, 2000, "a binary frame is cut");
   const chatty = raw(t, a.port);
   await chatty.opened;
   chatty.send({ t: "pair-request", v: 1, name: "x".repeat(1100), commit: commitOf(createIdentity().publicKey, randomNonce()) });
-  assert.equal(await chatty.closed, 4002);
+  await within(chatty.closed, 2000, "an oversized frame is cut");
 
   // The real friend still gets in, and nothing leaked out before.
   await connect(b, a);
@@ -444,22 +516,77 @@ test("a connection with an Origin header gets 403", async (t) => {
   assert.equal(await upgradeStatus(url), 101);
 });
 
-test("a 13th open socket gets 503", async (t) => {
+async function statusSoon(url, want, options = {}) {
+  let status = 0;
+  for (let i = 0; i < 50 && status !== want; i++) {
+    status = await upgradeStatus(url, options);
+    if (status !== want) await sleep(20);
+  }
+  return status;
+}
+
+test("32 open sockets at most, and 4 unproven ones per address", async (t) => {
   const a = await makeLink(t);
   const url = `ws://${HOST}:${a.port}${WS_PATH}`;
   const open = [];
-  for (let i = 0; i < 12; i++) open.push(raw(t, a.port));
+  for (let i = 0; i < 4; i++) open.push(raw(t, a.port, { localAddress: "127.0.0.2" }));
   await Promise.all(open.map((s) => s.opened));
-  assert.equal(await upgradeStatus(url), 503);
+  assert.equal(await upgradeStatus(url, { localAddress: "127.0.0.2" }), 503, "a 5th from one address");
+  for (let i = 4; i < 32; i++) open.push(raw(t, a.port, { localAddress: `127.0.0.${3 + (i % 7)}` }));
+  await Promise.all(open.map((s) => s.opened));
+  assert.equal(await upgradeStatus(url), 503, "the 33rd");
   open[0].ws.close();
   await open[0].closed;
-  // The link frees the slot when it sees the close.
-  let status = 0;
-  for (let i = 0; i < 50 && status !== 101; i++) {
-    status = await upgradeStatus(url);
-    if (status !== 101) await sleep(20);
+  assert.equal(await statusSoon(url, 101), 101, "the slot is free once the socket closed");
+});
+
+test("a peer that never answers the close frame does not hold a slot", async (t) => {
+  const a = await makeLink(t);
+  const url = `ws://${HOST}:${a.port}${WS_PATH}`;
+  const rogues = [];
+  for (let i = 0; i < 32; i++) rogues.push(rawTcp(t, a.port, `127.0.0.${2 + (i % 8)}`));
+  assert.deepEqual(await Promise.all(rogues.map((r) => r.status)), Array(32).fill(101));
+  assert.equal(await upgradeStatus(url), 503, "they fill every slot");
+  for (const rogue of rogues) rogue.send(0x2, "binary"); // breaks the rules, then goes deaf
+  // Cut at once: well before the 1 s a polite peer gets to answer a close.
+  await within(Promise.all(rogues.map((r) => r.closed)), 500, "rogue sockets cut");
+  assert.equal(await statusSoon(url, 101), 101);
+});
+
+test("a decline that is never answered is cut after 1 s", async (t) => {
+  const clock = makeClock();
+  const { a, b } = await twoLinks(t, { b: { clock } });
+  a.link.invite({ address: HOST, port: b.port });
+  await b.next("invite");
+  await a.next("invite-code");
+  const late = rawTcp(t, b.port);
+  assert.equal(await late.status, 101);
+  late.send(0x1, { t: "pair-request", v: 1, name: "L", commit: commitOf(createIdentity().publicKey, randomNonce()) });
+  await waitFor(() => late.frames.some((f) => f.opcode === 0x8));
+  assert.deepEqual(JSON.parse(late.frames[0].payload), { t: "pair-decline", reason: "busy" });
+  clock.advance(999);
+  await sleep(50);
+  assert.equal(late.isClosed(), false, "still waiting for the close answer");
+  clock.advance(1);
+  await within(late.closed, 2000, "cut after 1 s");
+});
+
+test("no more than 40 TCP connections, even before any upgrade", async (t) => {
+  const a = await makeLink(t);
+  const idle = [];
+  for (let i = 0; i < 40; i++) {
+    const socket = net.connect(a.port, HOST);
+    socket.on("error", () => {});
+    t.after(() => socket.destroy());
+    await new Promise((resolve) => socket.once("connect", resolve));
+    idle.push(socket);
   }
-  assert.equal(status, 101);
+  await sleep(50);
+  const extra = net.connect(a.port, HOST);
+  extra.on("error", () => {});
+  t.after(() => extra.destroy());
+  await within(new Promise((resolve) => extra.once("close", resolve)), 2000, "the 41st is dropped");
+  assert.ok(idle.every((s) => !s.destroyed), "the first 40 stay");
 });
 
 test("a socket that says nothing for 10 s is closed", async (t) => {
@@ -508,6 +635,166 @@ test("a reveal that does not match its commit, or a weak key, ends the pairing",
   a.link.invite({ address: HOST, port: fake.address().port });
   assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
   assert.equal(a.count("invite-code"), 0);
+});
+
+test("someone who only knows a friend's public key cannot change that friend", async (t) => {
+  const { a, b } = await twoLinks(t);
+  befriend(a, b);
+  b.store.update(a.id, { points: 42, address: "10.0.0.5:23390" });
+  b.store.flush();
+  const before = b.store.get(a.id);
+  const anaKey = a.store.identity().publicKey; // anyone can learn it from a pair-keys answer
+  const mallory = raw(t, b.port);
+  await mallory.opened;
+  const r = randomNonce();
+  mallory.send({ t: "pair-request", v: 1, name: "Ana", commit: commitOf(anaKey, r) });
+  assert.equal(JSON.parse(await mallory.recv()).t, "pair-keys");
+  mallory.send({ t: "pair-reveal", pub: anaKey, r });
+  const asked = await b.next("invite");
+  assert.equal(b.link.answerInvite(asked.inviteId, true), true);
+  assert.equal(JSON.parse(await mallory.recv()).t, "pair-accept");
+  const nonceClient = randomNonce();
+  mallory.send({ t: "hello", v: 1, id: a.id, nonce: nonceClient });
+  const hello = JSON.parse(await mallory.recv());
+  const guess = createSession({
+    pairKey: crypto.randomBytes(32).toString("base64"), nonceClient, nonceServer: hello.nonce, role: "client",
+  });
+  mallory.send(guess.seal({ t: "ping" }));
+  await within(mallory.closed, 2000, "mallory is cut");
+  assert.deepEqual(await b.next("invite-closed"), { inviteId: asked.inviteId });
+  assert.deepEqual(b.store.get(a.id), before);
+  assert.deepEqual([b.count("friend-added"), b.count("online")], [0, 0]);
+});
+
+test("an invitee who answers with a friend's public key cannot change that friend", async (t) => {
+  const a = await makeLink(t, { name: "Ana" });
+  const victim = createIdentity();
+  const victimId = identityId(victim.publicKey);
+  assert.ok(a.store.add({
+    id: victimId, name: "Vic", publicKey: victim.publicKey, pairKey: crypto.randomBytes(32).toString("base64"), address: "10.0.0.9:23390",
+  }));
+  a.store.update(victimId, { points: 42 });
+  a.store.flush();
+  const before = a.store.get(victimId);
+  const fake = new WebSocket.WebSocketServer({ host: HOST, port: 0 });
+  t.after(() => new Promise((resolve) => {
+    for (const client of fake.clients) client.terminate();
+    fake.close(() => resolve());
+  }));
+  await new Promise((resolve) => fake.once("listening", resolve));
+  fake.on("connection", (ws) => ws.on("message", (data) => {
+    let msg;
+    try { msg = JSON.parse(data.toString()); } catch { return; } // sealed frames are not JSON
+    if (msg.t === "pair-request") ws.send(JSON.stringify({ t: "pair-keys", name: "Vic", pub: victim.publicKey, r: randomNonce() }));
+    if (msg.t === "pair-reveal") ws.send(JSON.stringify({ t: "pair-accept" }));
+    if (msg.t === "hello") {
+      ws.send(JSON.stringify({ t: "hello", v: 1, id: victimId, nonce: randomNonce() }));
+      ws.send(crypto.randomBytes(40).toString("base64"));
+    }
+  }));
+  a.link.invite({ address: HOST, port: fake.address().port });
+  await a.next("invite-code");
+  assert.deepEqual(await a.next("invite-result"), { status: "unreachable" });
+  assert.deepEqual(a.store.get(victimId), before);
+  assert.equal(a.count("online"), 0);
+});
+
+test("pairing again with a friend keeps points and history", async (t) => {
+  const { a, b } = await twoLinks(t);
+  const oldKey = befriend(a, b);
+  a.store.update(b.id, { points: 42, address: "10.1.1.1:23391", counts: { wave: 2 } });
+  b.store.update(a.id, { points: 7, address: "10.2.2.2:23390" });
+  a.store.flush();
+  b.store.flush();
+  const [beforeA, beforeB] = [a.store.get(b.id), b.store.get(a.id)];
+  a.link.invite({ address: HOST, port: b.port });
+  const asked = await b.next("invite");
+  await a.next("invite-code");
+  b.link.answerInvite(asked.inviteId, true);
+  assert.equal((await a.next("invite-result")).status, "accepted");
+  await Promise.all([a.next("online"), b.next("online")]);
+  const [afterA, afterB] = [a.store.get(b.id), b.store.get(a.id)];
+  assert.notEqual(afterA.pairKey, oldKey);
+  assert.equal(afterA.pairKey, afterB.pairKey);
+  assert.deepEqual(afterA, { ...beforeA, pairKey: afterA.pairKey, name: "Bia", address: `127.0.0.1:${b.port}` });
+  assert.deepEqual(afterB, { ...beforeB, pairKey: afterB.pairKey, name: "Ana" }, "b keeps the address it had");
+});
+
+test("crossing invitations end in one friendship with the same key", async (t) => {
+  const { a, b } = await twoLinks(t);
+  a.link.invite({ address: HOST, port: b.port });
+  b.link.invite({ address: HOST, port: a.port });
+  const [low, high] = a.id < b.id ? [a, b] : [b, a];
+  // The invitation from the lower id goes on; the other ends on both sides.
+  assert.deepEqual(await high.next("invite-result"), { status: "crossed" });
+  const asked = await high.next("invite");
+  high.link.answerInvite(asked.inviteId, true);
+  assert.equal((await low.next("invite-result")).status, "accepted");
+  await Promise.all([a.next("online"), b.next("online")]);
+  await sleep(100);
+  assert.equal(a.store.get(b.id).pairKey, b.store.get(a.id).pairKey);
+  assert.equal(high.count("invite"), 1);
+  assert.ok(low.count("invite") <= 1);
+  assert.equal(low.count("invite-closed"), low.count("invite"), "a bubble for the losing one is taken back");
+  assert.deepEqual([a.count("invite-result"), b.count("invite-result"), a.count("online"), b.count("online")], [1, 1, 1, 1]);
+});
+
+test("inviting someone whose bubble for us is up: the lower id's invitation still wins", async (t) => {
+  for (const lowFirst of [true, false]) {
+    const { a, b } = await twoLinks(t);
+    const [low, high] = a.id < b.id ? [a, b] : [b, a];
+    const [first, second] = lowFirst ? [low, high] : [high, low];
+    first.link.invite({ address: HOST, port: second.port });
+    const shown = await second.next("invite");
+    await first.next("invite-code");
+    second.link.invite({ address: HOST, port: first.port });
+    assert.deepEqual(await high.next("invite-result"), { status: "crossed" });
+    if (!lowFirst) assert.deepEqual(await low.next("invite-closed"), { inviteId: shown.inviteId });
+    const asked = lowFirst ? shown : await high.next("invite");
+    high.link.answerInvite(asked.inviteId, true);
+    assert.equal((await low.next("invite-result")).status, "accepted");
+    await Promise.all([low.next("online"), high.next("online")]);
+    assert.equal(a.store.get(b.id).pairKey, b.store.get(a.id).pairKey);
+    assert.deepEqual([high.count("invite"), low.count("invite")], [1, lowFirst ? 0 : 1]);
+    if (lowFirst) assert.equal(high.count("invite-code"), 0, "ended before any code was shown");
+  }
+});
+
+test("the line is handed over only to one that proved the key", async (t) => {
+  const a = await makeLink(t);
+  const friend = createIdentity();
+  const id = identityId(friend.publicKey);
+  const pairKey = crypto.randomBytes(32).toString("base64");
+  assert.ok(a.store.add({ id, name: "F", publicKey: friend.publicKey, pairKey, address: null }));
+
+  const first = await rawFriend(t, a.port, id, pairKey);
+  assert.deepEqual(await a.next("online"), { id });
+  const stranger = await rawFriend(t, a.port, id, crypto.randomBytes(32).toString("base64"), { prove: false, trusted: false });
+  first.ws.close(4000); // "I kept another line"
+  await first.closed;
+  await sleep(50);
+  assert.deepEqual(a.link.online(), [id], "still online while a line is on its way");
+  assert.equal(a.link.send(id, { t: "wave" }), false, "nothing goes to a line that proved nothing");
+
+  const second = await rawFriend(t, a.port, id, pairKey);
+  await waitFor(() => a.link.send(id, { t: "wave" }));
+  assert.deepEqual(await second.receiveSealed(), { t: "pong" });
+  assert.deepEqual(await second.receiveSealed(), { t: "wave" });
+  stranger.send(stranger.session.seal({ t: "ping" })); // wrong key
+  await within(stranger.closed, 2000, "the stranger is cut");
+  await sleep(50);
+  assert.deepEqual([a.count("online"), a.count("offline")], [1, 0]);
+});
+
+test("unfriend closes every line to that friend", async (t) => {
+  const { a, b } = await twoLinks(t);
+  const pairKey = befriend(a, b);
+  await connect(b, a);
+  const pending = await rawFriend(t, a.port, b.id, pairKey, { prove: false });
+  b.link.removeFriend(a.id);
+  assert.deepEqual(await a.next("friend-removed"), { id: b.id });
+  await within(pending.closed, 2000, "the line still on its way is closed too");
+  assert.deepEqual([a.count("online"), a.count("offline"), a.link.online().length], [1, 1, 0]);
 });
 
 test("both dial at once: one connection stays, started by the lower id", async (t) => {
