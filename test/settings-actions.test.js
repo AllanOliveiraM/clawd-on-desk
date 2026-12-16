@@ -3887,10 +3887,11 @@ describe("Clawd Amigos validators", () => {
 
   it("setLanFriendsName takes any text up to 64 characters and stores it cleaned", () => {
     const set = (value) => commandRegistry.setLanFriendsName(value, { snapshot: {} });
-    assert.deepStrictEqual(set("  Bo  linha \u202e "), { status: "ok", commit: { lanFriendsName: "Bo linha" } });
-    assert.deepStrictEqual(set(""), { status: "ok", commit: { lanFriendsName: "" } });
-    assert.deepStrictEqual(set("   "), { status: "ok", commit: { lanFriendsName: "" } }, "blank means the default");
-    assert.deepStrictEqual(set("x".repeat(64)), { status: "ok", commit: { lanFriendsName: "x".repeat(24) } });
+    // The answer carries the cleaned name: the page shows it, whatever comes first.
+    assert.deepStrictEqual(set("  Bo  linha \u202e "), { status: "ok", commit: { lanFriendsName: "Bo linha" }, name: "Bo linha" });
+    assert.deepStrictEqual(set(""), { status: "ok", commit: { lanFriendsName: "" }, name: "" });
+    assert.deepStrictEqual(set("   "), { status: "ok", commit: { lanFriendsName: "" }, name: "" }, "blank means the default");
+    assert.deepStrictEqual(set("x".repeat(64)), { status: "ok", commit: { lanFriendsName: "x".repeat(24) }, name: "x".repeat(24) });
     for (const bad of ["x".repeat(65), 7, null, undefined, {}]) {
       assert.strictEqual(set(bad).status, "error", JSON.stringify(bad));
     }
@@ -3914,8 +3915,9 @@ describe("Clawd Amigos validators", () => {
     const controller = require("../src/settings-controller").createSettingsController({ prefsPath: null, loadResult: { snapshot: prefs.getDefaults() } });
     assert.match(controller.applyUpdate("lanFriendsName", "Bolinha").message, /command-only/);
     assert.match(controller.applyBulk({ lanFriendsName: "Bolinha" }).message, /command-only/);
-    assert.strictEqual((await controller.applyCommand("setLanFriendsName", "  Bolinha ")).status, "ok");
+    assert.deepStrictEqual(await controller.applyCommand("setLanFriendsName", "  Bolinha "), { status: "ok", message: undefined, name: "Bolinha" });
     assert.strictEqual(controller.get("lanFriendsName"), "Bolinha");
+    assert.strictEqual((await controller.applyCommand("setLanFriendsName", " Bolinha")).name, "Bolinha", "unchanged, still told");
   });
 });
 

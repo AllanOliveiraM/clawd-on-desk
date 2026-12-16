@@ -86,7 +86,14 @@ async function setup(SRC_DIR, prefsPath, shell, off) {
   };
   core.tabs.pet = { render(panel) { panel.appendChild(document.createElement("h1")).textContent = "pet"; } };
   core.state.activeTab = "friends";
-  controller.subscribe(({ changes, snapshot }) => core.ops.applyChanges({ changes, snapshot }));
+  // page.held: preference broadcasts kept back, so a command's reply can come first.
+  page.held = null;
+  controller.subscribe((event) => (page.held ? page.held.push(event) : core.ops.applyChanges(event)));
+  page.release = () => {
+    const held = page.held || [];
+    page.held = null;
+    for (const event of held) core.ops.applyChanges(event);
+  };
 
   const t = (key) => core.helpers.t(key);
   page.t = t;
@@ -633,9 +640,39 @@ async function main() {
     page.blur(input);
     await page.settle();
     const blurred = { pref: page.prefs().lanFriendsName, value: input.value };
+
+    // The command's reply first, the preference's broadcast later.
+    page.held = [];
+    page.type(input, "  Zé  da Silva ");
+    page.enter(input);
+    await page.settle();
+    const replyFirst = { value: input.value, focused: document.activeElement === input, pref: page.prefs().lanFriendsName };
+    page.release();
+    await page.settle();
+    replyFirst.after = input.value;
+    // The broadcast first, the reply later.
+    const command = window.settingsAPI.command;
+    let answer;
+    const gate = new Promise((resolve) => { answer = resolve; });
+    window.settingsAPI.command = async (...args) => {
+      const result = await command(...args);
+      await gate;
+      return result;
+    };
+    page.type(input, " Ana  Lu ");
+    page.enter(input);
+    await page.settle();
+    const broadcastFirst = { value: input.value, pref: page.prefs().lanFriendsName };
+    answer();
+    await page.settle();
+    broadcastFirst.after = input.value;
+    window.settingsAPI.command = command;
+    page.blur(input);
+    await page.settle();
+
     await page.controller.applyCommand("setLanFriendsName", "");
     await page.settle();
-    return { before, crabs, letters, typing, entered, blurred, outside: input.value };
+    return { before, crabs, letters, typing, entered, blurred, replyFirst, broadcastFirst, outside: input.value };
   });
   assert.deepEqual(name.before, { placeholder: "Clawd", max: -1, value: "" }, "no cap in UTF-16 units");
   assert.deepEqual(name.crabs, { points: 24, units: 48 }, "24 emoji fit, as the name is cleaned");
@@ -643,6 +680,9 @@ async function main() {
   assert.deepEqual(name.typing, { value: "  Bo  linha ", focused: true, pref: "Outro" }, "a change from outside never overwrites typing");
   assert.deepEqual(name.entered, { pref: "Bo linha", value: "Bo linha" });
   assert.deepEqual(name.blurred, { pref: "Nina", value: "Nina" });
+  assert.deepEqual(name.replyFirst, { value: "Zé da Silva", focused: true, pref: "Zé da Silva", after: "Zé da Silva" },
+    "the reply's cleaned name, before the broadcast");
+  assert.deepEqual(name.broadcastFirst, { value: " Ana  Lu ", pref: "Ana Lu", after: "Ana Lu" }, "typing kept until the reply");
   assert.equal(name.outside, "", "unfocused, it follows the preference");
 
   // A network that could not start says why instead of showing lists.

@@ -2993,13 +2993,16 @@ function deletePetOutfit(payload, deps = {}) {
 }
 
 // Clawd Amigos: any text the user typed (up to 64 characters), stored as the
-// cleaned name other Clawds will see; blank means the default name.
+// cleaned name other Clawds will see; blank means the default name. The
+// answer carries that cleaned name (`name`): the Friends page shows it at
+// once, whether the preference's broadcast came before the answer or not.
 const MAX_LAN_FRIENDS_NAME_INPUT = 64;
 function setLanFriendsName(value) {
   if (typeof value !== "string" || Array.from(value).length > MAX_LAN_FRIENDS_NAME_INPUT) {
     return { status: "error", message: `setLanFriendsName: a text of up to ${MAX_LAN_FRIENDS_NAME_INPUT} characters is required` };
   }
-  return { status: "ok", commit: { lanFriendsName: cleanNameText(value) } };
+  const name = cleanNameText(value);
+  return { status: "ok", commit: { lanFriendsName: name }, name };
 }
 
 const commandRegistry = {

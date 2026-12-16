@@ -472,7 +472,9 @@
       return;
     }
     // Saved cleaned: show what other Clawds will see, unless typing went on.
-    if (input.isConnected && input.value === value) input.value = readName();
+    // From the answer itself: the preference's broadcast may not be here yet.
+    const saved = typeof result.name === "string" ? result.name : readName();
+    if (input.isConnected && input.value === value) input.value = saved;
   }
 
   function syncSwitch(key, disabled) {
