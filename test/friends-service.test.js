@@ -84,6 +84,30 @@ function fakeUpdateBubble() {
   return b;
 }
 
+// Like main.js's update bubble: told to hide, its window goes 250 ms later
+// (src/update-bubble.js hideUpdateBubble); a new prompt cancels that.
+function hideLikeTheRealBubble(h) {
+  const b = h.bubble;
+  const show = b.showUpdateBubble;
+  let timer = null;
+  const stop = () => {
+    if (timer) h.clock.timers.clearTimeout(timer);
+    timer = null;
+  };
+  b.hideUpdateBubble = () => {
+    b.hides += 1;
+    stop();
+    timer = h.clock.timers.setTimeout(() => {
+      timer = null;
+      b.visible = false;
+    }, 250);
+  };
+  b.showUpdateBubble = (payload) => {
+    stop();
+    return show(payload);
+  };
+}
+
 function fakeLink(opts, hooks) {
   const link = {
     opts,
@@ -507,22 +531,31 @@ test("a menu wave that did not get there says so in the bubble, at most once per
   await h.service.sync();
   const bia = befriend(h, "Bia");
   const line = (name) => `\u2068${name}\u2069 didn't get your wave. Try again in a moment.`;
+  hideLikeTheRealBubble(h);
   h.service.noteWaveFailed(bia.id, "Bia");
   assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia")]);
   h.clock.advance(2999);
   h.service.noteWaveFailed(bia.id, "Bia");
   assert.equal(h.bubble.shown.length, 1, "once per 3 s");
-  // Its own line still up: the new one takes its place, with the stored name.
+  // Its own line is still up and already says so: it stays. (Closing it to
+  // show a new one would leave nothing: the window hides 250 ms later.)
   h.store().update(bia.id, { name: "Bia Nova" });
   h.clock.advance(1);
   h.service.noteWaveFailed(bia.id, "Bia");
+  h.clock.advance(250);
+  assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia")]);
+  assert.deepEqual([h.bubble.visible, h.bubble.hides], [true, 0], "the warning is not erased");
+  h.clock.advance(1750);
+  assert.equal(h.bubble.hides, 1, "it goes by itself after 5 s");
+  h.clock.advance(250);
+  assert.equal(h.bubble.visible, false);
+  // Gone: the next failure shows again, with the name the friend has now.
+  h.service.noteWaveFailed(bia.id, "Bia");
   assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia"), line("Bia Nova")]);
-  assert.equal(h.bubble.visible, true);
-  h.clock.advance(5000);
-  assert.equal(h.bubble.visible, false, "it goes by itself");
+  h.clock.advance(5250);
+  assert.equal(h.bubble.visible, false);
 
   // Someone else's prompt on screen, or Do Not Disturb: nothing.
-  h.clock.advance(3000);
   h.bubble.visible = true;
   h.service.noteWaveFailed(bia.id, "Bia");
   h.bubble.visible = false;
@@ -534,13 +567,13 @@ test("a menu wave that did not get there says so in the bubble, at most once per
   h.store().remove(bia.id);
   h.service.noteWaveFailed(bia.id, "Bia");
   assert.equal(h.bubble.shown[2].message, line("Bia"));
-  h.clock.advance(5000);
-  h.clock.advance(3000);
+  h.clock.advance(5250);
   h.service.noteWaveFailed("nope", undefined);
   assert.equal(h.bubble.shown[3].message, line("Clawd"));
   // Turned off meanwhile: it goes with the rest.
   h.config.enabled = false;
   await h.service.sync();
+  h.clock.advance(250);
   assert.equal(h.bubble.visible, false);
 });
 

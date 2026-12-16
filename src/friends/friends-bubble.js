@@ -75,7 +75,7 @@ function isBusy(updateBubble) {
 }
 
 // Shows a payload and reports how it ended, once. close() takes it away only
-// while it is still ours on screen.
+// while it is still ours on screen; isOpen() says whether it still is.
 function present(updateBubble, payload, onSettle) {
   let open = true;
   let shown;
@@ -101,6 +101,7 @@ function present(updateBubble, payload, onSettle) {
       if (typeof updateBubble.hideForPolicy === "function") updateBubble.hideForPolicy();
       else updateBubble.hideUpdateBubble();
     },
+    isOpen: () => open,
   };
 }
 
@@ -210,6 +211,7 @@ function showBriefly(payload, ms, { updateBubble, timers = { setTimeout, clearTi
       timer = null;
       shown.close();
     },
+    isOpen: () => shown.isOpen(),
   };
 }
 

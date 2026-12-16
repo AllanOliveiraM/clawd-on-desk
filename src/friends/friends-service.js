@@ -810,13 +810,15 @@ function createFriendsService({
   // The pet menu's Wave did not get there ("too-soon", "offline", an error):
   // one short line in the friends bubble, at most once per 3 s, by the name
   // the friend has now (else the one the menu showed). Never during Do Not
-  // Disturb or over someone else's prompt; our own previous line makes way.
+  // Disturb or over someone else's prompt. Our own line, still up, stays: it
+  // already says so, and closing it would leave nothing, since the bubble
+  // window hides 250 ms after it is told to (src/update-bubble.js).
   function noteWaveFailed(id, shownName) {
     if (disposed || !bubble || !bubble.updateBubble || quiet()) return;
+    if (waveFailedBubble && waveFailedBubble.isOpen()) return;
     const t = now();
     if (t - lastWaveFailedAt < WAVE_FAILED_GAP_MS) return;
     const friend = store && isId(id) ? store.get(id) : null;
-    if (waveFailedBubble) waveFailedBubble.close();
     waveFailedBubble = showWaveFailedBubble(friend ? friend.name : shownName, {
       updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
     });

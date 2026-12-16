@@ -308,8 +308,10 @@ test("the line about a failed wave takes only a free bubble and goes by itself a
   assert.deepEqual(bubble.shown.map((p) => p.message), ["friendsWaveFailed"]);
   clock.advance(4999);
   assert.equal(bubble.visible, true);
+  assert.equal(handle.isOpen(), true, "still ours on screen");
   clock.advance(1);
   assert.equal(bubble.visible, false);
+  assert.equal(handle.isOpen(), false);
   assert.equal(clock.pending(), 0);
   handle.close(); // already gone: nothing more
   assert.equal(bubble.hides, 1);
