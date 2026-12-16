@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { it } = require("node:test");
+const { createDisplayedVisualProjection } = require("../src/displayed-visual-projection");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8").replace(/\r\n/g, "\n");
 
@@ -638,41 +639,65 @@ it("the companion's sendToRenderer hands the visual request back to the arbiter"
   assert.deepEqual(calls, [["state-change", "idle", "x.svg"], "nudge"]);
 });
 
-// Runs the real sendToRenderer: every visual request it registers asks the
-// companion to check a friend's scene, so work or a reaction ends it in the
-// same turn instead of at the next tick (the tick stays as the fallback).
-it("every registered visual request asks the companion to check a friend's scene", () => {
-  const sendSource = slice("let checkCompanionSocial = null;", "\nfunction sendToHitWin(");
+// Runs the real request path with a real projection: every request that
+// requestDisplayedVisual registers asks the companion to check a friend's
+// scene, whoever asked for it (a state change, a click or drag reaction, the
+// companion's own send), so work or a reaction ends the scene in the same
+// turn instead of at the next tick (the tick stays as the fallback).
+it("every visual request main registers asks the companion to check a friend's scene, once", () => {
+  const requestSource = slice("let checkCompanionSocial = null;", "\nfunction sendToHitWin(");
+  const theme = {
+    _id: "test",
+    states: { idle: ["rest.svg"], working: ["work.svg"] },
+    reactions: { drag: { file: "held.svg", fileLeft: "left.svg" } },
+  };
+  const current = { name: "idle", file: "rest.svg" };
   const log = [];
   const ctx = {
-    companionPets: null,
-    // A routine refresh under a held drag pose is dropped before any request.
-    keepHeldDragForRefresh: (state) => state === "held",
-    requestDisplayedVisual: (state, file) => {
-      log.push(`request ${file}`);
-      return file === "invalid.svg" ? null : { visualGeneration: 9 };
+    isWin: true, doNotDisturb: false, pendingPermissions: [], roamHeadingLeft: false, petOnRightSide: false,
+    companionPets: { sync() {}, scheduleSync() {} },
+    getActiveTheme: () => theme,
+    collectRequiredAssetFiles: () => ["rest.svg", "work.svg", "held.svg", "left.svg", "click.svg"],
+    _state: {
+      getCurrentState: () => current.name, getCurrentSvg: () => current.file,
+      isSettingsPreviewVisual: () => false, resolveHitBoxForSvg: () => ({ width: 100, height: 100 }),
     },
-    sendRawToRenderer: (channel) => log.push(`raw ${channel}`),
+    petWindowRuntime: { isDragLocked: () => true, isPetEffectivelyHidden: () => false },
+    _mini: { getMiniMode: () => false, getMiniEdge: () => "right", getMiniTransitioning: () => false },
+    themeRuntime: { isReloadInProgress: () => false },
+    syncPetScreenSide: () => {},
+    inferVisualSource: () => "state",
+    resolveMirroredFile: (_theme, file) => file,
+    isVisualMirrored: () => false,
+    sendRawToRenderer: (channel) => { log.push(channel); return true; },
+    displayedVisualProjection: createDisplayedVisualProjection({ setTimeout: () => 1, clearTimeout() {} }),
   };
-  const api = vm.runInNewContext(
-    `${sendSource}\n({ sendToRenderer, setCheck: (fn) => { checkCompanionSocial = fn; } })`, ctx,
-  );
+  const setCheck = vm.runInNewContext(`${requestSource}\n(fn) => { checkCompanionSocial = fn; }`, ctx);
+
   // Before the companion exists: no check, nothing thrown.
-  assert.equal(api.sendToRenderer("state-change", "idle", "early.svg").visualGeneration, 9);
-  assert.deepEqual(log, ["request early.svg"]);
+  assert.ok(ctx.sendToRenderer("state-change", "idle", "rest.svg"));
+  assert.deepEqual(log, ["state-change"]);
 
-  api.setCheck(() => log.push("check"));
-  log.length = 0;
-  const request = api.sendToRenderer("state-change", "idle", "beat.svg", { onLogicalSettlement() {} });
-  assert.equal(request.visualGeneration, 9, "the request still goes back to the sender");
-  api.sendToRenderer("state-change", "working", "work.svg");
-  assert.deepEqual(log, ["request beat.svg", "check", "request work.svg", "check"], "after the request is registered");
+  setCheck(() => log.push("check"));
+  for (const [label, ask, channel] of [
+    ["a state change", () => ctx.sendToRenderer("state-change", "working", "work.svg"), "state-change"],
+    ["the companion's own send", () => ctx.sendToRenderer("state-change", "idle", "beat.svg", { onLogicalSettlement() {} }), "state-change"],
+    ["a click reaction", () => ctx.requestClickReaction("click.svg", 500), "play-click-reaction"],
+    ["a drag reaction", () => ctx.requestDragReaction("left"), "start-drag-reaction"],
+  ]) {
+    log.length = 0;
+    const request = ask();
+    assert.ok(request && Number.isSafeInteger(request.visualGeneration), `${label}: the request goes back to the caller`);
+    assert.deepEqual(log, [channel, "check"], `${label}: one check, after the request is registered`);
+  }
 
   log.length = 0;
-  api.sendToRenderer("state-change", "held", "held.svg");
-  api.sendToRenderer("state-change", "idle", "invalid.svg");
-  api.sendToRenderer("pet-hidden-change", true);
-  assert.deepEqual(log, ["request invalid.svg", "raw pet-hidden-change"], "no request registered, no check");
+  ctx.requestDragReaction("left"); // the same pose again: nothing new registered
+  ctx.sendToRenderer("state-change", "idle", "rest.svg"); // a routine refresh under the held pose is dropped
+  assert.equal(ctx.requestClickReaction("unknown.svg", 500), null);
+  assert.equal(ctx.sendToRenderer("state-change", "idle", "../bad.svg"), null);
+  ctx.sendToRenderer("pet-hidden-change", true);
+  assert.deepEqual(log, ["start-drag-reaction", "pet-hidden-change"], "no request registered, no check");
 });
 
 it("the companion's check runs a microtask after the request, and a failure only warns", async () => {
@@ -689,10 +714,10 @@ it("the companion's check runs a microtask after the request, and a failure only
   assert.equal(h.warnings.length, 1);
   assert.ok(h.warnings[0].includes("boom"), h.warnings[0]);
 
-  // Declared before sendToRenderer (no temporal dead zone there), assigned
-  // only after _companion is created.
+  // Declared before requestDisplayedVisual (no temporal dead zone there),
+  // assigned only after _companion is created.
   const declared = source.indexOf("let checkCompanionSocial = null;");
-  assert.ok(declared >= 0 && declared < source.indexOf("function sendToRenderer("));
+  assert.ok(declared >= 0 && declared < source.indexOf("function requestDisplayedVisual("));
   const created = source.indexOf('const _companion = require("./companion-runtime").createCompanionRuntime({');
   const assigned = source.indexOf("checkCompanionSocial = () =>");
   assert.ok(created >= 0 && assigned > created, "assigned after _companion exists");

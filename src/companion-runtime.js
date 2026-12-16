@@ -1635,8 +1635,9 @@ function createCompanionRuntime(options = {}) {
   //   cut it is about to take the screen. A caller that wants to retry defers
   //   it (a timer); the deferred retry is asked like any other.
   // - Work, a closed test gate or another visual ends it with onEnd(false) at
-  //   the next checkSocial(): main asks right after every visual request, the
-  //   tick in every state as the fallback.
+  //   the next checkSocial(): main asks right after every visual request it
+  //   registers (state changes, click and drag reactions, refreshes), the tick
+  //   in every state as the fallback.
 
   // The milestone party is the only scene with id "party" (the test menu's
   // party is a single-key scene), the whole of it, also after it counted.
@@ -1665,10 +1666,11 @@ function createCompanionRuntime(options = {}) {
   }
 
   // Work, a closed gate or another visual ends a social scene now, not when
-  // its part runs out. Main calls it from a microtask after every visual
-  // request (the companion's own request is its playing attempt by then, so
-  // it plays on) and from the tick in every state (the companion tick runs
-  // only in idle) for gate changes that send no visual.
+  // its part runs out. Main calls it from a microtask after every request its
+  // requestDisplayedVisual registers: state changes, click and drag reactions,
+  // refreshes and the companion's own sends (its own request is its playing
+  // attempt by then, so it plays on). The main tick calls it in every state
+  // (the companion tick runs only in idle) for gate changes that send no visual.
   function checkSocial() {
     const scene = disposed ? null : scenes.current();
     if (!scene || !scene.social) return;

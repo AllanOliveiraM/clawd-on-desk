@@ -22,7 +22,8 @@ const DAY = 24 * 60 * 60 * 1000;
 // None of these is a beat (intent) key, so the files list only shows the scene.
 const KEYS = ["wave", "hug", "dance", "bow", "petting", "catch"];
 
-// checkAfterSend: like main, every visual request asks checkSocial from a
+// checkAfterSend: like main's requestDisplayedVisual, every visual request
+// (the companion's own sends and env.request) asks checkSocial from a
 // microtask. settleLater: the renderer commits at the next tick, not in a
 // microtask, so main's check sees the request still in flight.
 function harness({
@@ -35,7 +36,8 @@ function harness({
   // A caller's own timer (not the runtime's), run by env.run like the rest.
   env.later = (fn, ms = 0) => { timers.push({ fn, at: t + ms }); };
   const checkSoon = () => { if (checkAfterSend) queueMicrotask(() => env.runtime.checkSocial()); };
-  // Another module's visual through main's request path (a click reaction, work).
+  // Another module's visual registered by main's requestDisplayedVisual (a
+  // click or drag reaction, work), which asks the same check.
   env.request = (file) => {
     env.gen += 1;
     env.files.push(file);
