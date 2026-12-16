@@ -290,7 +290,7 @@ test("before-quit stops the Discord presence bridge before tearing down session 
   // Source-text guard: a refactor that
   // drops this cleanup would otherwise silently strand presence on quit again.
   const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
-  const start = source.indexOf('app.on("before-quit"');
+  const start = source.indexOf('app.on("before-quit", (event) =>');
   const end = source.indexOf('app.on("window-all-closed"', start);
   const block = source.slice(start, end);
   const bridgeStop = block.indexOf("discordPresenceBridge.stop()");

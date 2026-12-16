@@ -82,7 +82,7 @@ describe("built-in accessory capability contracts", () => {
     const usages = projectThemeVisualUsages(raw);
     const files = collectRequiredAssetFiles(raw);
 
-    assert.strictEqual(usages.length, 130);
+    assert.strictEqual(usages.length, 133);
     assert.strictEqual(files.length, 128);
     assert.deepStrictEqual(
       new Set(files),
