@@ -348,6 +348,55 @@ test("start twice does nothing the second time; start after stop works again", a
   assert.equal(env.discovery.peers().length, 1);
 });
 
+test("peers are capped at 64; a new id beyond the cap is ignored until room frees up", async () => {
+  const env = await started();
+  env.clock.advance(3000);
+  const id = (n) => n.toString(16).padStart(16, "0");
+  for (let n = 1; n <= 64; n++) env.hear({ id: id(n), name: "P", port: 23391 });
+  assert.equal(env.discovery.peers().length, 64);
+  const changes = env.changes;
+  const sends = env.sends().length;
+  env.clock.advance(2000);
+  env.hear({ id: id(100), name: "Extra", port: 23391 });
+  assert.equal(env.discovery.peers().length, 64);
+  assert.equal(env.changes, changes);
+  assert.equal(env.sends().length, sends);
+  env.hear({ id: id(1), bye: true });
+  env.hear({ id: id(100), name: "Extra", port: 23391 });
+  assert.equal(env.discovery.peers().length, 64);
+  assert.ok(env.discovery.peers().some((p) => p.id === id(100)));
+});
+
+test("stop() then start() without waiting keeps each socket's own jobs", async () => {
+  const env = makeEnv();
+  await env.discovery.start();
+  env.clock.advance(0);
+  const first = env.sock();
+  const stopping = env.discovery.stop();
+  const starting = env.discovery.start();
+  await Promise.all([stopping, starting]);
+  const second = env.sock();
+  assert.notEqual(first, second);
+  assert.equal(first.closed, true);
+  assert.equal(second.closed, false);
+  assert.ok(first.log.some((e) => e.op === "send" && parseAnnouncement(e.buf).bye));
+  assert.equal(second.log.filter((e) => e.op === "send").length, 0);
+});
+
+test("a late bind error on a socket stopped while binding leaves the new socket alone", async () => {
+  const env = makeEnv();
+  const starting = env.discovery.start();
+  const first = env.sock();
+  const stopping = env.discovery.stop();
+  env.bindError = null;
+  await env.discovery.start();
+  const second = env.sock();
+  first.emit("error", Object.assign(new Error("late"), { code: "EADDRINUSE" }));
+  await Promise.allSettled([starting, stopping]);
+  second.emit("message", buildAnnouncement({ id: P1, name: "Pip", port: 23391 }), { address: "192.168.1.20", port: 1 });
+  assert.equal(env.discovery.peers().length, 1);
+});
+
 test("a fatal bind error makes start() reject", async () => {
   const env = makeEnv();
   env.bindError = Object.assign(new Error("in use"), { code: "EADDRINUSE" });
@@ -389,6 +438,9 @@ test("two real instances on this machine see each other in under 2 s", async (t)
       const s = dgramReal.createSocket(opts);
       const orig = s.addMembership.bind(s);
       s.addMembership = (...a) => { orig(...a); memberships++; };
+      // keep test announcements on this machine (loopback), never on the LAN
+      const origTtl = s.setMulticastTTL.bind(s);
+      s.setMulticastTTL = () => origTtl(0);
       return s;
     },
   };

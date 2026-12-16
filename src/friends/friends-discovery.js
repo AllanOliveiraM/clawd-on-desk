@@ -11,6 +11,7 @@ const JITTER_MS = 5000;
 const PEER_TTL_MS = 95000;
 const SWEEP_MS = 5000;
 const REPLY_GAP_MS = 2000;
+const MAX_PEERS = 64;
 
 function createDiscovery({
   getSelf,
@@ -66,14 +67,15 @@ function createDiscovery({
     const step = () => {
       const job = queue.shift();
       if (!job) { pumping = false; return; }
+      const sock = job.sock;
       if (job.close) {
-        const s = socket;
-        socket = null;
-        try { s.close(() => { job.done(); step(); }); } catch { job.done(); step(); }
+        if (socket === sock) socket = null;
+        try { sock.close(() => { job.done(); step(); }); } catch { job.done(); step(); }
         return;
       }
+      if (socket !== sock && !job.bye) { step(); return; } // stale: socket is gone
       const addrs = externalAddresses();
-      if (!job.bye) joinNew(addrs);
+      if (!job.bye && socket === sock) joinNew(addrs);
       let i = 0;
       const next = () => {
         if (i >= addrs.length) { step(); return; }
@@ -81,8 +83,8 @@ function createDiscovery({
         let called = false;
         const after = () => { if (!called) { called = true; next(); } };
         try {
-          socket.setMulticastInterface(addr);
-          socket.send(job.buf, MULTICAST.port, MULTICAST.group, after);
+          sock.setMulticastInterface(addr);
+          sock.send(job.buf, MULTICAST.port, MULTICAST.group, after);
         } catch { after(); }
       };
       next();
@@ -99,7 +101,7 @@ function createDiscovery({
     if (state !== "running") return;
     let buf;
     try { buf = buildAnnouncement(getSelf()); } catch { return; }
-    enqueue({ buf });
+    enqueue({ sock: socket, buf });
   }
 
   function scheduleAnnounce(index) {
@@ -138,6 +140,7 @@ function createDiscovery({
       return;
     }
     if (!peer) {
+      if (peers.size >= MAX_PEERS) return;
       peers.set(info.id, { id: info.id, name: info.name, address, port: info.port, lastSeen: t, addrSeen: t });
       notify();
       if (t - lastReply >= REPLY_GAP_MS) {
@@ -179,9 +182,11 @@ function createDiscovery({
       s.on("error", (err) => {
         if (!bound) {
           bound = true;
-          state = "idle";
-          socket = null;
-          startPromise = null;
+          if (socket === s) {
+            state = "idle";
+            socket = null;
+            startPromise = null;
+          }
           try { s.close(); } catch {}
           reject(err);
           return;
@@ -218,9 +223,9 @@ function createDiscovery({
     if (!socket) return Promise.resolve();
     return new Promise((resolve) => {
       if (wasRunning) {
-        try { enqueue({ bye: true, buf: buildAnnouncement({ id: getSelf().id, bye: true }) }); } catch {}
+        try { enqueue({ sock: socket, bye: true, buf: buildAnnouncement({ id: getSelf().id, bye: true }) }); } catch {}
       }
-      enqueue({ close: true, done: resolve });
+      enqueue({ sock: socket, close: true, done: resolve });
     });
   }
 
