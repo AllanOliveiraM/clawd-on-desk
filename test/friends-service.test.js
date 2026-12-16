@@ -1598,6 +1598,69 @@ test("quitting during a visit sends visit-recall or visit-home before bye", asyn
   assert.equal(host.clock.pending(), 0, "no visit timer left");
 });
 
+test("a visit refused later, or an ask nobody answers, says so once in the bubble, never over Do Not Disturb", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const line = (name) => `\u2068${name}\u2069 can't take a visit right now.`;
+  const ask = async () => {
+    assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), OK);
+    return h.link.messages("visit-ask").pop().message.visitId;
+  };
+  const no = (visitId, reason) => h.link.emit("message", { id: bia.id, message: { t: "visit-no", visitId, reason } });
+
+  let visitId = await ask();
+  no(visitId, "busy");
+  assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia")]);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  no(visitId, "busy");
+  assert.equal(h.bubble.shown.length, 1, "once");
+  h.clock.advance(5000);
+  assert.equal(h.bubble.visible, false, "it goes by itself");
+
+  visitId = await ask();
+  no(visitId, "off");
+  assert.equal(h.bubble.shown.length, 2);
+  assert.equal(h.bubble.shown[1].message, line("Bia"));
+  h.clock.advance(5000);
+
+  // Nobody answers: 10 s, then the same line.
+  await ask();
+  h.clock.advance(9999);
+  assert.equal(h.bubble.shown.length, 2);
+  h.clock.advance(1);
+  assert.equal(h.bubble.shown.length, 3);
+  h.clock.advance(5000);
+
+  // Do Not Disturb, or someone else's prompt on screen: nothing, and nothing later.
+  h.dnd = true;
+  no(await ask(), "busy");
+  h.dnd = false;
+  h.bubble.visible = true;
+  no(await ask(), "busy");
+  h.bubble.visible = false;
+  h.clock.advance(20_000);
+  assert.equal(h.bubble.shown.length, 3);
+
+  // A yes is no refusal; nor is calling him back while asking.
+  h.link.emit("message", { id: bia.id, message: { t: "visit-yes", visitId: await ask() } });
+  h.clock.advance(2600);
+  await h.service.action({ op: "recall" });
+  h.clock.advance(2400);
+  await ask();
+  await h.service.action({ op: "recall" });
+  h.clock.advance(20_000);
+  assert.equal(h.bubble.shown.length, 3);
+
+  // Turned off with the line still up: it goes with the rest.
+  no(await ask(), "busy");
+  assert.equal(h.bubble.shown.length, 4);
+  assert.equal(h.bubble.visible, true);
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.equal(h.bubble.visible, false);
+});
+
 test("the guest's change of clothes reaches the window he is in", async (t) => {
   const h = setup(t, { visits: true });
   await h.service.sync();
@@ -1681,6 +1744,7 @@ test("two Clawds asking each other at once: the lower id goes, the other hears b
   ]);
   assert.deepEqual(low.service.snapshot().visit, { away: high.name, guest: null }, "the lower id travels");
   assert.deepEqual(high.service.snapshot().visit, { away: null, guest: low.name }, "the other hosts him");
+  assert.deepEqual([low.bubble.shown.length, high.bubble.shown.length], [0, 0], "a crossed ask that gave way is no refusal");
   assert.equal(high.guests.length, 1);
   assert.deepEqual(high.log.filter((e) => e[0] === "startAway"), [], "the other never climbed into a box");
 });

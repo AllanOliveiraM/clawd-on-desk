@@ -361,7 +361,7 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
   ids.forEach((id, index) => {
     const node = {
       id, can: { host: true, travel: true }, guests: [], changes: 0, personality: "balanced", deaf: false, noVisits: new Set(),
-      offline: new Set(),
+      offline: new Set(), refused: [], refusedThrows: false,
     };
     nodes[id] = node;
     if (manual.includes(id)) return;
@@ -386,6 +386,10 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
       now: clock.now,
       random: seeded(seed * 31 + index),
       onChange: () => { node.changes += 1; },
+      onRefused: (friendId, reason) => {
+        node.refused.push([friendId, reason]);
+        if (node.refusedThrows) throw new Error("bubble broke");
+      },
       personality: () => node.personality,
       hasArt: has,
       skit,
@@ -933,6 +937,73 @@ test("the ask gives up after 10 s without an answer, and the host after 10 s wit
     assert.equal(b.guests.length, 0);
     assert.ok(idle(b));
     assert.equal(w.clock.count(B), 0);
+  }
+});
+
+test("a no that comes later, or an ask nobody answers, is told once with its reason, and nothing else is", async () => {
+  for (const [can, reason] of [[false, "busy"], ["off", "off"]]) {
+    const w = world();
+    w.nodes[B].can.host = can;
+    assert.deepEqual(w.nodes[A].visits.go(B), { ok: true });
+    assert.deepEqual(w.nodes[A].refused, [], "nothing yet: the ask is on its way");
+    await w.clock.advance(3 * LATENCY_MS);
+    assert.deepEqual(w.nodes[A].refused, [[B, reason]], reason);
+    assert.deepEqual(w.nodes[B].refused, [], reason);
+    // The same no again, or one for an ask that is over: nothing more.
+    w.say(B, A, { t: "visit-no", visitId: w.sent(A, "visit-ask")[0].visitId, reason });
+    w.say(B, A, { t: "visit-no", visitId: "old", reason });
+    assert.deepEqual(w.nodes[A].refused, [[B, reason]], reason);
+  }
+  {
+    const w = world();
+    w.nodes[B].deaf = true;
+    w.nodes[A].visits.go(B);
+    await w.clock.advance(9_900);
+    assert.deepEqual(w.nodes[A].refused, []);
+    await w.clock.advance(200);
+    assert.deepEqual(w.nodes[A].refused, [[B, "timeout"]]);
+    assert.ok(idle(w.nodes[A]));
+  }
+  // A no from someone we are not asking, or for another ask, changes nothing.
+  {
+    const w = world({ ids: [A, B, C] });
+    w.nodes[A].visits.go(B);
+    w.say(C, A, { t: "visit-no", visitId: w.sent(A, "visit-ask")[0].visitId, reason: "busy" });
+    w.say(B, A, { t: "visit-no", visitId: "another", reason: "busy" });
+    assert.deepEqual(w.nodes[A].refused, []);
+    assert.equal(w.nodes[A].visits.state().away.phase, "asking");
+  }
+  // Not refusals: a whole visit, crossed asks, an ask taken back, a friend
+  // gone while asking, a dispose while asking.
+  {
+    const w = world();
+    w.nodes[A].visits.go(B);
+    assert.ok(await until(w, () => w.sent(B, "visit-home").length === 1 && idle(w.nodes[A])));
+    w.nodes[A].visits.go(B);
+    w.nodes[B].visits.go(A);
+    assert.ok(await until(w, () => w.sent(B, "visit-home").length === 2 && idle(w.nodes[A]) && idle(w.nodes[B])));
+    assert.equal(w.sent(A, "visit-no").length, 1, "the crossed ask was answered busy");
+    w.nodes[A].visits.go(B);
+    w.nodes[A].visits.recall();
+    w.nodes[A].visits.go(B);
+    w.nodes[A].visits.friendOffline(B);
+    w.nodes[A].visits.go(B);
+    w.nodes[A].visits.dispose();
+    await w.clock.advance(20_000);
+    assert.deepEqual(w.nodes[A].refused, []);
+    assert.deepEqual(w.nodes[B].refused, []);
+  }
+  // A report that throws breaks nothing.
+  {
+    const w = world();
+    w.nodes[A].refusedThrows = true;
+    w.nodes[B].can.host = false;
+    w.nodes[A].visits.go(B);
+    await w.clock.advance(3 * LATENCY_MS);
+    assert.deepEqual(w.nodes[A].refused, [[B, "busy"]]);
+    assert.ok(idle(w.nodes[A]));
+    w.nodes[B].can.host = true;
+    assert.deepEqual(w.nodes[A].visits.go(B), { ok: true }, "the next visit goes ahead");
   }
 });
 

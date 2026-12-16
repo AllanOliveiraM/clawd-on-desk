@@ -22,7 +22,8 @@
 // climb into his box and float away at once; visit-home follows as usual.
 //
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
-//   canTravel, timers, now, random, onChange, selfId, personality, hasArt, skit })
+//   canTravel, timers, now, random, onChange, onRefused, selfId, personality,
+//   hasArt, skit })
 //
 //   send(friendId, message) -> boolean (false: not delivered).
 //   isOnline(friendId) -> boolean.
@@ -39,6 +40,10 @@
 //   timers { setTimeout, clearTimeout }, now() (wall clock, ms), random()
 //     in [0, 1): the visit id, the skits and their roles.
 //   onChange(): state() may have changed.
+//   onRefused(friendId, reason): our ask came to nothing after go() said
+//     ok, once per ask: the friend answered visit-no ("busy" or "off"), or
+//     nobody answered within ASK_MS ("timeout"). Taking the ask back, a
+//     crossed ask that gives way, or the friend going offline are no refusal.
 //   selfId: our own friend id (or a function giving it). Two Clawds asking
 //     each other at once: the ask of the lower id goes ahead. Without it
 //     both asks are refused, and nobody vanishes.
@@ -107,6 +112,7 @@ function createVisits({
   now = Date.now,
   random,
   onChange = () => {},
+  onRefused = () => {},
   selfId = null,
   personality = () => "balanced",
   hasArt = () => true,
@@ -147,6 +153,15 @@ function createVisits({
       onChange();
     } catch (err) {
       warn("could not report a change", err);
+    }
+  }
+
+  // After the trip is over: whatever the report does, the visit is done.
+  function refused(friendId, reason) {
+    try {
+      onRefused(friendId, reason);
+    } catch (err) {
+      warn("could not report a refusal", err);
     }
   }
 
@@ -253,6 +268,7 @@ function createVisits({
       if (trip !== t || t.phase !== "asking") return;
       tell(friendId, { t: "visit-cancel", visitId: t.visitId });
       endTrip(t);
+      refused(friendId, "timeout");
     }, ASK_MS);
     if (!tell(friendId, { t: "visit-ask", visitId: t.visitId, mode: "box" })) {
       endTrip(t);
@@ -678,9 +694,11 @@ function createVisits({
     if (t && t.friendId === friendId && t.visitId === visitId) comeHome(t, false);
   }
 
-  function onNo(friendId, visitId) {
+  function onNo(friendId, visitId, reason) {
     const t = trip;
-    if (t && t.friendId === friendId && t.visitId === visitId && t.phase === "asking") endTrip(t);
+    if (!t || t.friendId !== friendId || t.visitId !== visitId || t.phase !== "asking") return;
+    endTrip(t);
+    refused(friendId, reason === "off" ? "off" : "busy");
   }
 
   function receive(friendId, message) {
@@ -696,7 +714,7 @@ function createVisits({
         onYes(friendId, visitId);
         return;
       case "visit-no":
-        onNo(friendId, visitId);
+        onNo(friendId, visitId, message.reason);
         return;
       case "visit-start":
         onStart(friendId, visitId);

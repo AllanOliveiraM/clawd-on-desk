@@ -3,7 +3,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, showInviteBubble, showWaveBubble, showWaveFailedBubble,
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble,
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble,
 } = require("../src/friends/friends-bubble");
 const { createTranslator, i18n } = require("../src/i18n");
 
@@ -315,6 +316,44 @@ test("the line about a failed wave takes only a free bubble and goes by itself a
   assert.equal(clock.pending(), 0);
   handle.close(); // already gone: nothing more
   assert.equal(bubble.hides, 1);
+  await flush();
+});
+
+test("a visit the friend cannot take says so in one short line, in every language", () => {
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    const payload = buildVisitRefusedBubble("Bolinha", { t, lang });
+    assert.ok(payload.message.includes("\u2068Bolinha\u2069"), `${lang}: ${payload.message}`);
+    assert.ok(!/friends[A-Z]|\{\w+\}/.test(payload.message + payload.mode), `${lang}: ${payload.message}`);
+    assert.equal(payload.title, "");
+    assert.deepEqual(payload.actions, [], "no buttons");
+    assert.equal(payload.lang, lang);
+  }
+  const say = (lang) => buildVisitRefusedBubble("Bia", { t: createTranslator(() => lang), lang }).message;
+  assert.equal(say("en"), "\u2068Bia\u2069 can't take a visit right now.");
+  assert.equal(say("pt-BR"), "\u2068Bia\u2069 não pode receber visita agora.");
+  // A name written right to left stays inside its own run.
+  assert.ok(buildVisitRefusedBubble("\u202eBia", { t: createTranslator(() => "en"), lang: "en" }).message.startsWith("\u2068"));
+});
+
+test("the line about a refused visit takes only a free bubble and goes by itself after 5 s", async () => {
+  const clock = makeClock();
+  const opts = { t: (k) => k, lang: "en", timers: clock.timers };
+  const busy = fakeUpdateBubble();
+  busy.visible = true;
+  assert.equal(showVisitRefusedBubble("Bia", { ...opts, updateBubble: busy }), null);
+  assert.equal(busy.shown.length, 0);
+
+  const bubble = fakeUpdateBubble();
+  const handle = showVisitRefusedBubble("Bia", { ...opts, updateBubble: bubble });
+  assert.ok(handle);
+  assert.deepEqual(bubble.shown.map((p) => p.message), ["friendsVisitRefused"]);
+  clock.advance(4999);
+  assert.equal(handle.isOpen(), true, "still ours on screen");
+  clock.advance(1);
+  assert.equal(bubble.visible, false);
+  assert.equal(handle.isOpen(), false);
+  assert.equal(clock.pending(), 0);
   await flush();
 });
 

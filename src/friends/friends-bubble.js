@@ -2,7 +2,7 @@
 
 // The small bubbles of Clawd Amigos, in the update bubble next to the pet
 // (same style as src/companion-milestone-bubble.js): someone wants to be
-// friends, or a friend waved. Names come from the network: they are cleaned
+// friends, a friend waved, or a wave or a visit did not happen. Names come from the network: they are cleaned
 // here again, set apart from the sentence around them (isolateName), and the
 // bubble page only ever sets them as text.
 
@@ -12,6 +12,7 @@ const INVITE_WAIT_MS = 90_000; // an invitation lives 90 s on the other side
 const RETRY_MS = 2000;
 const WAVE_SHOW_MS = 6000;
 const WAVE_FAILED_SHOW_MS = 5000;
+const VISIT_REFUSED_SHOW_MS = 5000;
 const CODE_RE = /^\d{6}$/;
 
 function formatCode(code) {
@@ -60,6 +61,21 @@ function buildWaveFailedBubble(name, { t, lang = "en" } = {}) {
     mode: t("friendsBubbleMode"),
     title: "",
     message: t("friendsWaveFailed").replace("{name}", () => isolateName(name)),
+    detail: "",
+    version: "",
+    actions: [],
+    defaultAction: "dismiss",
+    lang,
+    requireAction: true, // held as a prompt, like a wave (see buildWaveBubble)
+  };
+}
+
+// The friend said no to our visit after all, or never answered: one short line.
+function buildVisitRefusedBubble(name, { t, lang = "en" } = {}) {
+  return {
+    mode: t("friendsBubbleMode"),
+    title: "",
+    message: t("friendsVisitRefused").replace("{name}", () => isolateName(name)),
     detail: "",
     version: "",
     actions: [],
@@ -223,6 +239,11 @@ function showWaveFailedBubble(name, { updateBubble, t, lang, timers } = {}) {
   return showBriefly(buildWaveFailedBubble(name, { t, lang }), WAVE_FAILED_SHOW_MS, { updateBubble, timers });
 }
 
+function showVisitRefusedBubble(name, { updateBubble, t, lang, timers } = {}) {
+  return showBriefly(buildVisitRefusedBubble(name, { t, lang }), VISIT_REFUSED_SHOW_MS, { updateBubble, timers });
+}
+
 module.exports = {
-  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, showInviteBubble, showWaveBubble, showWaveFailedBubble,
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble,
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble,
 };

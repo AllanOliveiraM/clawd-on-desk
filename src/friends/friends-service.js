@@ -10,7 +10,7 @@
 
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
-const { showInviteBubble, showWaveBubble, showWaveFailedBubble } = require("./friends-bubble");
+const { showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble } = require("./friends-bubble");
 const { LAN_IF_RE, reachableIPv4 } = require("./friends-interfaces");
 
 const PROFILE_QUIET_MS = 2000;
@@ -165,6 +165,7 @@ function createFriendsService({
   let waveBubble = null;
   let waveFailedBubble = null;
   let lastWaveFailedAt = -Infinity;
+  let visitRefusedBubble = null;
   let visits = null; // this session's visits, while the line is up and main gave us visitHooks
   let guest = null; // { friendId, window }: the window the last visit here opened
   let closing = false; // dispose() ends the visits: nobody is told of that change
@@ -523,6 +524,7 @@ function createFriendsService({
         now,
         random,
         onChange: () => changed(),
+        onRefused: (id) => noteVisitRefused(id),
         selfId: () => selfId,
         personality: () => hooks.personality(),
         hasArt: (key) => hooks.hasArt(key) === true,
@@ -532,6 +534,18 @@ function createFriendsService({
       visits = null;
       console.warn("Clawd friends: visits could not start");
     }
+  }
+
+  // Our visit came to nothing after all (the friend said no, or never
+  // answered): "{name} can't take a visit right now", once, in a free bubble
+  // and never during Do Not Disturb, like the other friends lines.
+  function noteVisitRefused(id) {
+    if (!up() || closing || !bubble || !bubble.updateBubble || quiet()) return;
+    const friend = store.get(id);
+    const handle = showVisitRefusedBubble(friend ? friend.name : "Clawd", {
+      updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
+    });
+    if (handle) visitRefusedBubble = handle;
   }
 
   // Before the line closes: whoever is away comes home, a guest leaves, and
@@ -716,6 +730,8 @@ function createFriendsService({
     waveBubble = null;
     if (waveFailedBubble) waveFailedBubble.close();
     waveFailedBubble = null;
+    if (visitRefusedBubble) visitRefusedBubble.close();
+    visitRefusedBubble = null;
     inviting = null;
     invite = null;
     invitedName = null;
