@@ -21,6 +21,10 @@
 // visit-recall (the traveler, after it). Either one makes the host's guest
 // climb into his box and float away at once; visit-home follows as usual.
 //
+// A friend whose ask came to nothing before visit-start is answered busy for
+// the next 30 s, and no friend is heard more than 6 times in 10 minutes
+// (ASK_REST_MS, ASKS_PER_WINDOW): those answers hold and open nothing.
+//
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
 //   canTravel, timers, now, random, onChange, onRefused, selfId, personality,
 //   hasArt, skit })
@@ -95,6 +99,15 @@ const LEAVE_MAX_MS = 10_000;
 const WATCH_MS = 500;
 // A clock set back by more than this is a jump too.
 const CLOCK_BACK_MS = 2_000;
+// A friend's asks, each friend on his own: after an ask of his that never
+// reached visit-start (taken back, run out, the line lost), his next ones are
+// answered busy for ASK_REST_MS; and no more than ASKS_PER_WINDOW are heard
+// in ASK_WINDOW_MS. Those answers hold nothing and open nothing, so a client
+// that asks and cancels in a loop cannot keep the host's pet from its sleep,
+// its roam and its own visits.
+const ASK_REST_MS = 30_000;
+const ASK_WINDOW_MS = 600_000;
+const ASKS_PER_WINDOW = 6;
 const MAX_SKITS = 8;
 const VISIT_ID_RE = /^[a-z0-9-]{1,32}$/;
 const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -123,6 +136,7 @@ function createVisits({
   let host = null; // the host's side: see onAsk
   let disposed = false;
   let watchTimer = null;
+  const askLog = new Map(); // friend id -> { heard: [when], restSince: when | null }
 
   // ── small helpers ──
 
@@ -374,8 +388,33 @@ function createVisits({
 
   // ── the host ──
 
+  // Whether this ask of the friend's is heard at all (ASK_REST_MS,
+  // ASKS_PER_WINDOW); one that is counts towards the window.
+  function askHeard(friendId) {
+    const at = now();
+    const entry = askLog.get(friendId) || { heard: [], restSince: null };
+    if (entry.restSince !== null && ran(entry.restSince, at, ASK_REST_MS)) entry.restSince = null;
+    entry.heard = entry.heard.filter((since) => !ran(since, at, ASK_WINDOW_MS));
+    const heard = entry.restSince === null && entry.heard.length < ASKS_PER_WINDOW;
+    if (heard) entry.heard.push(at);
+    if (entry.restSince === null && !entry.heard.length) askLog.delete(friendId);
+    else askLog.set(friendId, entry);
+    return heard;
+  }
+
+  // The friend's ask came to nothing before visit-start: he waits a while.
+  function restAsks(friendId) {
+    const entry = askLog.get(friendId) || { heard: [], restSince: null };
+    entry.restSince = now();
+    askLog.set(friendId, entry);
+  }
+
   function onAsk(friendId, visitId, mode) {
     const no = (reason) => tell(friendId, { t: "visit-no", visitId, reason });
+    if (!askHeard(friendId)) {
+      no("busy");
+      return;
+    }
     const t = trip;
     if (t && t.phase === "asking" && t.friendId === friendId) {
       // Both asked at once: the ask of the lower id goes ahead.
@@ -655,6 +694,7 @@ function createVisits({
   function endHost(v) {
     if (host !== v) return;
     host = null;
+    if (!v.started) restAsks(v.friendId);
     closeHost(v);
     unwatchIfIdle();
     changed();
@@ -761,6 +801,7 @@ function createVisits({
     disposed = true;
     trip = null;
     host = null;
+    askLog.clear();
     watchTimer = cancel(watchTimer);
     if (t) {
       t.timer = cancel(t.timer);

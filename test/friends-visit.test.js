@@ -1007,6 +1007,172 @@ test("a no that comes later, or an ask nobody answers, is told once with its rea
   }
 });
 
+// ── a friend who asks too often ──
+
+// The host's side, with the real module, of a paired friend whose client
+// sends visit-ask and its visit-cancel 90 ms later, every 100 ms, for
+// `seconds`. Meanwhile the host's own user tries a visit of his own in the
+// middle of every ask.
+function askLoop(seconds) {
+  let now = 1_000_000;
+  const timers = [];
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const handle = { fn, at: now + ms };
+      timers.push(handle);
+      return handle;
+    },
+    clearTimeout: (handle) => {
+      const index = timers.indexOf(handle);
+      if (index >= 0) timers.splice(index, 1);
+    },
+  };
+  function advance(ms) {
+    const end = now + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers[0];
+      if (!next || next.at > end) break;
+      timers.shift();
+      now = next.at;
+      next.fn();
+    }
+    now = end;
+  }
+  let social = false;
+  let heldMs = 0;
+  let lastFlip = now;
+  const sent = [];
+  const stats = { setSocial: 0, opened: 0, hostAsked: 0, ownBusy: 0, ownTried: 0 };
+  const visits = createVisits({
+    send: (id, message) => {
+      sent.push(message);
+      return true;
+    },
+    isOnline: () => true,
+    getFriend: () => ({ name: "Mallory", look: {}, personality: "balanced", visits: true }),
+    pet: {
+      playSocial: () => true,
+      stopSocial() {},
+      setSocial: (on) => {
+        stats.setSocial += 1;
+        if (social) heldMs += now - lastFlip;
+        lastFlip = now;
+        social = on === true;
+      },
+      startAway: () => true,
+      endAway() {},
+    },
+    openGuest: () => {
+      stats.opened += 1;
+      throw new Error("no window in this loop");
+    },
+    canHost: () => {
+      stats.hostAsked += 1;
+      return true;
+    },
+    canTravel: () => true,
+    timers: clock,
+    now: () => now,
+    random: seeded(3),
+    selfId: A,
+  });
+  for (let i = 0; i < seconds * 10; i++) {
+    const visitId = `v${i}`;
+    visits.receive(B, { t: "visit-ask", visitId, mode: "box" });
+    advance(45);
+    stats.ownTried += 1;
+    if (visits.go(C).reason === "busy") stats.ownBusy += 1;
+    else visits.recall();
+    advance(45);
+    visits.receive(B, { t: "visit-cancel", visitId });
+    advance(10);
+  }
+  if (social) heldMs += now - lastFlip;
+  const answers = sent.filter((m) => m.t === "visit-yes" || m.t === "visit-no");
+  return {
+    ...stats,
+    yes: answers.filter((m) => m.t === "visit-yes").map((m) => Number(m.visitId.slice(1))),
+    noReasons: [...new Set(answers.filter((m) => m.t === "visit-no").map((m) => m.reason))],
+    answered: answers.length,
+    held: heldMs / (seconds * 1000),
+    timers: timers.length,
+    state: visits.state(),
+  };
+}
+
+test("a friend who asks and takes it back in a loop is answered busy: no hold on the pet, no window", () => {
+  const minute = askLoop(60);
+  assert.equal(minute.answered, 600, "every ask is answered");
+  // The first ask, and the first one 30 s after it was taken back.
+  assert.deepEqual(minute.yes, [0, 301]);
+  assert.deepEqual(minute.noReasons, ["busy"]);
+  assert.equal(minute.setSocial, 4, "the pet was held for the two yeses only");
+  assert.ok(minute.held < 0.01, `the pet was held ${(minute.held * 100).toFixed(1)}% of the minute`);
+  assert.equal(minute.hostAsked, 2, "main is not even asked about the others");
+  assert.equal(minute.opened, 0);
+  assert.equal(minute.ownBusy, 2, "the host's own visits go ahead");
+  assert.equal(minute.timers, 0);
+  assert.deepEqual(minute.state, { away: null, guest: null });
+
+  // Ten minutes: no more than 6 asks are heard, however long each wait was.
+  const ten = askLoop(600);
+  assert.deepEqual(ten.yes, [0, 301, 602, 903, 1204, 1505]);
+  assert.equal(ten.answered, 6000);
+  assert.equal(ten.setSocial, 12);
+  assert.equal(ten.opened, 0);
+});
+
+test("an ask that never reached visit-start keeps that friend's next asks busy for 30 s; a whole visit does not", async () => {
+  const ask = (w, from, visitId) => w.say(from, B, { t: "visit-ask", visitId, mode: "box" });
+  const answer = (w, visitId) => w.sent(B).filter((m) => m.visitId === visitId).map((m) => (m.t === "visit-no" ? `no ${m.reason}` : m.t));
+  // Taken back, let run out, or the line lost before visit-start.
+  const endings = {
+    cancelled: (w) => w.say(A, B, { t: "visit-cancel", visitId: "v1" }),
+    expired: (w) => w.clock.advance(10_100),
+    offline: (w) => w.nodes[B].visits.friendOffline(A),
+  };
+  for (const [name, end] of Object.entries(endings)) {
+    const w = world({ ids: [A, B, C], manual: [A, C] });
+    const b = w.nodes[B];
+    ask(w, A, "v1");
+    assert.deepEqual(answer(w, "v1"), ["visit-yes"], name);
+    await end(w);
+    assert.ok(idle(b), name);
+    const flips = b.pet.count("setSocial");
+    await w.clock.advance(29_000);
+    ask(w, A, "v2");
+    assert.deepEqual(answer(w, "v2"), ["no busy"], `${name}: busy within 30 s`);
+    assert.equal(b.pet.count("setSocial"), flips, `${name}: no hold for a busy answer`);
+    assert.ok(idle(b), name);
+    // Another friend is not kept waiting.
+    ask(w, C, "c1");
+    assert.deepEqual(answer(w, "c1"), ["visit-yes"], `${name}: another friend`);
+    w.say(C, B, { t: "visit-cancel", visitId: "c1" });
+    await w.clock.advance(1_100);
+    ask(w, A, "v3");
+    assert.deepEqual(answer(w, "v3"), ["visit-yes"], `${name}: heard again after 30 s`);
+    assert.equal(b.guests.length, 0, name);
+  }
+  // A visit that reached visit-start, or an ask answered no, keeps nobody waiting.
+  {
+    const w = world({ manual: [A] });
+    const b = w.nodes[B];
+    b.can.host = false;
+    ask(w, A, "v1");
+    assert.deepEqual(answer(w, "v1"), ["no busy"]);
+    b.can.host = true;
+    ask(w, A, "v2");
+    assert.deepEqual(answer(w, "v2"), ["visit-yes"], "a no is no reason to wait");
+    w.say(A, B, { t: "visit-start", visitId: "v2" });
+    assert.ok(await until(w, () => b.visits.state().guest?.phase === "playing"));
+    w.say(A, B, { t: "visit-recall", visitId: "v2" });
+    assert.ok(await until(w, () => idle(b), { max: 8000 }));
+    ask(w, A, "v3");
+    assert.deepEqual(answer(w, "v3"), ["visit-yes"], "after a visit, the next one");
+  }
+});
+
 // ── stale and foreign messages ──
 
 test("a visit-home from an old visit is ignored", async () => {
