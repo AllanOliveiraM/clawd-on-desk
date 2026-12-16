@@ -56,6 +56,9 @@ const { buildPetAccessorySlotsCandidate } = require("../pet-customization-catalo
 const { ENTER_MARGIN, LEAVE_MARGIN } = require("../companion-pet-hit");
 const { IME_EDIT_PET_FADE_OPACITY } = require("../topmost-runtime");
 const { keepOutOfTaskbar: keepOutOfTaskbarDefault } = require("../taskbar");
+// His name as every friend's name is shown: cut after whole characters, with
+// what draws nothing taken out.
+const { cleanName } = require("../friends-name");
 
 const PAGE = path.join(__dirname, "..", "guest.html");
 const PRELOAD = path.join(__dirname, "..", "preload-guest.js");
@@ -89,7 +92,6 @@ const HOLD_KEYS = new Set(["boxIn", "boxAway", "boxDrop", "boxLift"]);
 const SLOTS = Object.freeze(["back", "neck", "eyes", "head", "mouth"]);
 const SAFE_SVG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}\.svg$/;
 const SAFE_PIECE = /^[a-z][a-z0-9-]{0,63}\.svg$/;
-const MAX_NAME_LENGTH = 40;
 
 // `@` keys turned towards the other Clawd (spec 6.4).
 const SIDED = Object.freeze({
@@ -118,12 +120,6 @@ function isRect(value) {
 function isInside(file, dir) {
   const relative = path.relative(dir, file);
   return !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
-}
-
-function cleanName(value) {
-  const name = String(typeof value === "string" ? value : "")
-    .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_LENGTH);
-  return name || "Clawd";
 }
 
 // His body in window fractions, from the theme's hit box for the file, laid
@@ -893,13 +889,19 @@ function createGuestWindow({
     try { onSendHome(); } catch (err) { warn("could not send him home", err); }
   }
 
+  // His name comes from the network: outside macOS a lone "&" would mark an
+  // access key, so it is doubled, as in the tray menu (src/menu.js).
+  function menuText(text) {
+    return platform === "darwin" ? text : text.replace(/&/g, "&&");
+  }
+
   function openMenu() {
     if (!alive() || !ready || menuOpen) return;
     menuOpen = true;
     const onClose = () => { menuOpen = false; };
     try {
       const menu = Menu.buildFromTemplate([
-        { label: name, enabled: false },
+        { label: menuText(name), enabled: false },
         { label: t("friendsGuestSendHome"), click: sendHome },
       ]);
       if (platform === "win32" && typeof popupMenu === "function") {

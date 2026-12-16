@@ -12,6 +12,7 @@ const path = require("node:path");
 const { fileURLToPath } = require("node:url");
 const themeLoader = require("../src/theme-loader");
 const { createGuestWindow, facing } = require("../src/friends/guest-window");
+const { cleanName } = require("../src/friends-name");
 
 const ROOT = path.resolve(__dirname, "..");
 themeLoader.init(path.join(ROOT, "src"));
@@ -593,6 +594,30 @@ test("the menu sends him home, once", async (t) => {
   w.page("guest:menu");
   h.menus[1].items.find((item) => item.label === "friendsGuestSendHome").click();
   assert.equal(h.sentHome.length, 1);
+});
+
+test("his name in the menu is cleaned as friends' names are, and an & in it stays an &", async (t) => {
+  const nameIn = async (platform, name) => {
+    const h = harness(t, { platform });
+    const w = await h.opened({}, name);
+    w.page("guest:menu");
+    assert.equal(h.menus.length, 1, platform);
+    const [first] = h.menus[0].items;
+    assert.equal(first.enabled, false);
+    return first.label;
+  };
+  // Outside macOS a lone & marks an access key: it is doubled, as the tray menu does.
+  assert.equal(await nameIn("linux", "Tom & Jerry"), "Tom && Jerry");
+  assert.equal(await nameIn("win32", "Tom & Jerry"), "Tom && Jerry");
+  assert.equal(await nameIn("darwin", "Tom & Jerry"), "Tom & Jerry");
+  // Cut after 24 whole characters, never in the middle of an emoji; marks
+  // that draw nothing (bidi overrides, zero-width spaces) are gone.
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const name of ["a".repeat(39) + "\u{1F600}", "\u{1F600}".repeat(30), "\u202eSnow\u200b  Ball", "   "]) {
+    const label = await nameIn("linux", name);
+    assert.equal(label, cleanName(name).replace(/&/g, "&&"), JSON.stringify(name));
+    assert.ok(!lone.test(label), `half an emoji in ${JSON.stringify(label)}`);
+  }
 });
 
 test("leave({ quick: true }) puts him in the box and lifts it away within 4 s", async (t) => {
