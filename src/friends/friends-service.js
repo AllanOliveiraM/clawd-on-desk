@@ -133,6 +133,8 @@ function createFriendsService({
   let resultTimer = null;
   let notifyTimer = null;
   let lastNotifyAt = -Infinity;
+  let redialTimer = null;
+  let lastRedialAt = -Infinity;
   let lastSnapshotKey = null;
   let invite = null; // our own invitation, once its code is known: { name, code }
   let inviteResult = null; // how the last one ended, for 10 s: { status, name? }
@@ -306,8 +308,10 @@ function createFriendsService({
   // The link keeps redialing on its own once asked. It is asked again after
   // the friend went offline, came back into sight, or moved.
   function redial() {
+    redialTimer = cancel(redialTimer); // this pass is the one that was waiting
     if (!up()) return;
     const t = now();
+    lastRedialAt = t;
     const online = new Set(link.online());
     const seen = new Map(peers().map((p) => [p.id, p]));
     const friends = store.list();
@@ -337,6 +341,16 @@ function createFriendsService({
     }
     const ids = new Set(friends.map((f) => f.id));
     for (const id of [...unseenSince.keys(), ...seenAt.keys()]) if (!ids.has(id)) forget(id);
+  }
+
+  // Events come in bursts (a whole network announcing): one pass per burst,
+  // coalesced like notify(): at once when the last pass is older than 250 ms,
+  // otherwise when the 250 ms are up.
+  function redialSoon() {
+    if (!up() || redialTimer) return;
+    const wait = lastRedialAt + NOTIFY_MS - now();
+    if (wait <= 0) redial();
+    else redialTimer = later(redial, wait);
   }
 
   function scheduleCheck() {
@@ -483,7 +497,7 @@ function createFriendsService({
       }
       case "offline":
         asked.delete(payload.id);
-        redial();
+        redialSoon();
         changed();
         return;
       case "message":
@@ -507,7 +521,7 @@ function createFriendsService({
         onInviteResult(payload);
         return;
       case "friend-added":
-        redial();
+        redialSoon();
         changed();
         return;
       case "friend-removed":
@@ -520,7 +534,7 @@ function createFriendsService({
 
   function onNeighbors() {
     if (!up()) return;
-    redial();
+    redialSoon();
     changed();
   }
 
@@ -537,6 +551,8 @@ function createFriendsService({
     checkTimer = cancel(checkTimer);
     profileTimer = cancel(profileTimer);
     notifyTimer = cancel(notifyTimer);
+    redialTimer = cancel(redialTimer);
+    lastRedialAt = -Infinity;
     setResult(null);
     closeIncoming();
     if (waveBubble) waveBubble.close();

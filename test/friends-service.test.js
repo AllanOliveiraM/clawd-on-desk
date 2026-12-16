@@ -661,6 +661,7 @@ test("who dials: the lower id for a friend nearby, anyone for a stored address u
   const high = befriend(h, "Hi", { side: "above" });
   const far = befriend(h, "Far", { address: "[fe80::1]:23392" });
   const home = befriend(h, "Home", { side: "below", address: "10.0.0.7:23393" });
+  h.clock.advance(1000); // dials come in passes, at most one per 250 ms: the start's pass is long done
   h.discovery.see([peer(low.id, "Lo", "192.168.0.30"), peer(high.id, "Hi", "192.168.0.31", 23391), peer(home.id, "Home")]);
   assert.deepEqual(h.link.dials, [{ id: high.id, address: "192.168.0.31", port: 23391 }]);
 
@@ -875,9 +876,11 @@ test("a friend that comes back is dialed again, at most once each time", async (
   const hi = befriend(h, "Hi", { side: "above", address: "192.168.0.31:23391" });
   const dials = () => h.link.dials.filter((d) => d.id === hi.id).length;
   const seen = (address = "192.168.0.31") => h.discovery.see([peer(hi.id, "Hi", address, 23391)]);
+  h.clock.advance(1000); // dials come in passes, at most one per 250 ms
   seen();
   assert.equal(dials(), 1);
   h.link.up(hi.id);
+  h.clock.advance(1000);
   h.link.down(hi.id);
   assert.equal(dials(), 2, "dropped: dialed again");
 
@@ -915,6 +918,7 @@ test("waking up checks every line at once, then dials who went offline", async (
   };
   const dial = h.link.dial;
   h.link.dial = (o) => { order.push("dial"); return dial(o); };
+  h.discovery.see([peer(hi.id, "Hi", "192.168.0.31", 23391)]); // a pass just ran: the drop alone would wait 250 ms
   h.service.noteResume();
   assert.equal(h.link.checks, 1);
   assert.equal(dials(), 2, "dialed again at once");
@@ -933,8 +937,10 @@ test("a friend asleep for an hour, with no stored address, is dialed when it sho
   const hi = befriend(h, "Hi", { side: "above" });
   const dials = () => h.link.dials.filter((d) => d.id === hi.id).length;
   const seen = () => h.discovery.see([peer(hi.id, "Hi", "192.168.0.31", 23391)]);
+  h.clock.advance(1000); // dials come in passes, at most one per 250 ms
   seen();
   h.link.up(hi.id);
+  h.clock.advance(1000);
   h.link.down(hi.id); // asleep: the line times out
   assert.equal(dials(), 2);
   h.discovery.see([]); // 95 s later the search forgets it
@@ -942,6 +948,33 @@ test("a friend asleep for an hour, with no stored address, is dialed when it sho
   assert.equal(dials(), 2, "nothing to dial while it is away");
   seen();
   assert.equal(dials(), 3);
+});
+
+test("a burst of neighbor events dials in one pass: at once after a quiet 250 ms, else when they are up", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const hi = befriend(h, "Hi", { side: "above" });
+  const dials = () => h.link.dials.filter((d) => d.id === hi.id);
+  const at = (n) => [peer(hi.id, "Hi", `192.168.0.${n}`, 23391)];
+  h.clock.advance(1000);
+  h.discovery.see(at(40));
+  assert.deepEqual(dials().map((d) => d.address), ["192.168.0.40"], "the last pass is old: at once");
+
+  // Ten events in the same tick, the friend moving each time: one pass, with the last place.
+  for (let n = 41; n <= 50; n += 1) h.discovery.see(at(n));
+  assert.equal(dials().length, 1, "the burst waits");
+  h.clock.advance(249);
+  assert.equal(dials().length, 1);
+  h.clock.advance(1);
+  assert.deepEqual(dials().map((d) => d.address), ["192.168.0.40", "192.168.0.50"], "one pass for ten events");
+  h.clock.advance(1000);
+  assert.equal(dials().length, 2, "and nothing after");
+
+  // Going offline is one of those events too.
+  h.link.up(hi.id);
+  h.clock.advance(1000);
+  h.link.down(hi.id);
+  assert.equal(dials().length, 3, "a drop after a quiet spell is dialed at once");
 });
 
 test("main hears of a change only when the snapshot changes, at most every 250 ms", async (t) => {
