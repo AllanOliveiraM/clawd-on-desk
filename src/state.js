@@ -1793,9 +1793,24 @@ function recordAcceptedRecapEvent(input, snapshot) {
     }
     return persistRecapMetrics(input, metrics);
   } catch (err) {
-    console.warn("recap event rejected:", err && err.message ? err.message : "invalid event");
+    warnRecapRejected(err && err.message ? err.message : "invalid event");
     return false;
   }
+}
+
+// A full disk rejects every event; saying so once a minute is enough.
+const RECAP_REJECTION_REPEAT_MS = 60 * 1000;
+let lastRecapRejection = null;
+function warnRecapRejected(message) {
+  const at = Date.now();
+  const last = lastRecapRejection;
+  if (last && last.message === message && at >= last.at && at - last.at < RECAP_REJECTION_REPEAT_MS) {
+    last.muted += 1;
+    return;
+  }
+  const muted = last && last.message === message ? last.muted : 0;
+  lastRecapRejection = { message, at, muted: 0 };
+  console.warn("recap event rejected:", message, ...(muted ? [`(+${muted} more like this)`] : []));
 }
 
 function recordRecapEventOnly(input) {

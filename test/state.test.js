@@ -3650,6 +3650,30 @@ describe("updateSession()", () => {
     assert.deepStrictEqual(identities.map((entry) => entry.sessionId), [rawSessionId, rawSessionId]);
   });
 
+  it("says once a minute, not once per event, that the recap cannot be written", () => {
+    let error = "ENOSPC: no space left on device, write";
+    api.cleanup();
+    ctx = makeCtx({ recapSink: { record() { throw new Error(error); } } });
+    api = require("../src/state")(ctx);
+    const warnings = [];
+    const warn = mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
+    try {
+      const event = (id) => api.updateSession("s1", "working", "PreToolUse", { agentId: "claude-code", toolUseId: id });
+      for (let i = 0; i < 5; i += 1) event(`a${i}`);
+      assert.deepStrictEqual(warnings, [`recap event rejected: ${error}`]);
+      mock.timers.tick(60 * 1000);
+      warnings.length = 0;
+      event("b");
+      assert.strictEqual(warnings.length, 1);
+      assert.match(warnings[0], /\(\+\d+ more like this\)$/);
+      error = "EACCES: permission denied";
+      event("c");
+      assert.strictEqual(warnings.at(-1), `recap event rejected: ${error}`);
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
   it("attention is oneshot — stored as idle in session", () => {
     update(api, { id: "s1", state: "working" });
     mock.timers.tick(1000); // past MIN_DISPLAY_MS.working

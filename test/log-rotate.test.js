@@ -27,6 +27,12 @@ describe("rotatedAppend", () => {
     assert.strictEqual(fs.readFileSync(f, "utf8"), "line1\nline2\n");
   });
 
+  it("loses the line instead of throwing when the file cannot be written", () => {
+    const f = path.join(path.dirname(makeTmp()), "missing", "test.log");
+    assert.doesNotThrow(() => rotatedAppend(f, "line\n", 1024));
+    assert.strictEqual(fs.existsSync(f), false);
+  });
+
   it("does not truncate when under maxBytes", () => {
     const f = makeTmp();
     const line = "a".repeat(100) + "\n";

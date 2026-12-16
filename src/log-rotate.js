@@ -7,10 +7,16 @@ const DEFAULT_MAX_BYTES = 1024 * 1024; // 1 MB
 
 /**
  * Append `line` to `filePath`. If the file exceeds `maxBytes` after the write,
- * truncate it to keep roughly the newest half.
+ * truncate it to keep roughly the newest half. Never throws.
  */
 function rotatedAppend(filePath, line, maxBytes = DEFAULT_MAX_BYTES) {
-  fs.appendFileSync(filePath, line);
+  try {
+    fs.appendFileSync(filePath, line);
+  } catch {
+    // A full disk or a lost folder costs this line. The callers log from the
+    // middle of event handling, which must go on.
+    return;
+  }
 
   let size;
   try {
@@ -30,7 +36,11 @@ function rotatedAppend(filePath, line, maxBytes = DEFAULT_MAX_BYTES) {
   const half = Math.floor(buf.length / 2);
   const nl = buf.indexOf(0x0a, half); // first \n after midpoint
   if (nl === -1 || nl >= buf.length - 1) return; // no good cut point, skip this round
-  fs.writeFileSync(filePath, buf.slice(nl + 1));
+  try {
+    fs.writeFileSync(filePath, buf.slice(nl + 1));
+  } catch {
+    // Same as above; the next append tries to trim again.
+  }
 }
 
 module.exports = { rotatedAppend, DEFAULT_MAX_BYTES };
