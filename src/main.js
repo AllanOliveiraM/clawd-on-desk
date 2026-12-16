@@ -3792,6 +3792,43 @@ function enqueueMobilePreviewReconcile(snapshot = _settingsController.getSnapsho
   return undefined;
 }
 
+// How Clawd starts and ends, and the Linux logout that Chromium does not
+// survive (src/linux-session-end.js).
+let lifecycleLog = null;
+function startLifecycleLog() {
+  lifecycleLog = require("./lifecycle-log").createLifecycleLog({
+    filePath: path.join(app.getPath("userData"), "lifecycle-debug.log"),
+  });
+  lifecycleLog.start(`version=${app.getVersion()} packaged=${app.isPackaged} electron=${process.versions.electron} `
+    + `platform=${process.platform} session=${process.env.XDG_SESSION_TYPE || "-"}`);
+  app.on("child-process-gone", (_event, details) => lifecycleLog.event(
+    `child gone type=${details.type} name=${details.name || "-"} reason=${details.reason} exitCode=${details.exitCode}`));
+  app.on("render-process-gone", (_event, _contents, details) => lifecycleLog.event(
+    `renderer gone reason=${details.reason} exitCode=${details.exitCode}`));
+  require("./linux-session-end").createLinuxSessionEndGuard({
+    app,
+    isQuitting: () => isQuitting,
+    log: (message) => console.log(`Clawd: ${message}`),
+    saveState: saveStateBeforeSessionEnd,
+  }).arm();
+}
+
+// Synchronous by design: this is the last code that runs. Only what must
+// outlive the session is here; windows, timers and children die with it.
+function saveStateBeforeSessionEnd(reason) {
+  isQuitting = true;
+  lifecycleLog?.end(`session-end ${reason}`);
+  for (const save of [
+    () => _companion.dispose(), // companion-state.json
+    flushRuntimeStateToPrefs, // pet position and size
+    () => recapRuntime.dispose(), // today's recap and its coverage
+    () => _state.cleanup(), // pending quota windows
+    () => _server.cleanup(), // runtime.json, so hooks stop calling a dead port
+  ]) {
+    try { save(); } catch (err) { console.warn("Clawd: session-end save failed:", err && err.message); }
+  }
+}
+
 function updateLog(msg) {
   if (!updateDebugLog) return;
   const { rotatedAppend } = require("./log-rotate");
@@ -7128,6 +7165,7 @@ if (!gotTheLock) {
     updateDebugLog = path.join(app.getPath("userData"), "update-debug.log");
     sessionDebugLog = path.join(app.getPath("userData"), "session-debug.log");
     focusDebugLog = path.join(app.getPath("userData"), "focus-debug.log");
+    startLifecycleLog();
     const { createWindowsProcessChainShadowLogger } = require("./windows-process-chain-shadow-log");
     recordWindowsProcessChainShadow = createWindowsProcessChainShadowLogger({
       filePath: path.join(app.getPath("userData"), "windows-process-chain-shadow.log"),
@@ -7282,6 +7320,8 @@ if (!gotTheLock) {
     const codexHookNudgeTimer = setTimeout(maybeNudgeCodexHookHealth, 4000);
     if (codexHookNudgeTimer && typeof codexHookNudgeTimer.unref === "function") codexHookNudgeTimer.unref();
   });
+
+  app.on("will-quit", () => lifecycleLog?.end("quit"));
 
   app.on("before-quit", (event) => {
     quotaNotificationIpc.dispose();
