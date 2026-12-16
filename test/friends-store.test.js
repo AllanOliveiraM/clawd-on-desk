@@ -7,6 +7,7 @@ const os = require("os");
 const path = require("path");
 const { createFriendsStore } = require("../src/friends/friends-store");
 const { createIdentity, identityId } = require("../src/friends/friends-channel");
+const { POINTS } = require("../src/friends/friends-friendship");
 
 function tmpFile(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-"));
@@ -421,8 +422,11 @@ test("today and the best rally are kept, and junk in them never costs a friend",
 });
 
 // The worst case: 24 friends with the longest names (lone surrogates, 6 bytes
-// each in JSON) and addresses, real pair keys, every friendship field full,
-// and 200 blocks, the newest 50 with such names.
+// each in JSON) and addresses, real pair keys, every friendship field full
+// (a count for every kind of moment phase C has: visit, party, hat, ball,
+// wave; the ball record at its most), and 200 blocks, the newest 50 with
+// such names. Phase C keeps nothing else per friend: the hat on loan and
+// the rally live in memory only.
 function worstCase(t) {
   const file = tmpFile(t);
   const store = createFriendsStore({ filePath: file });
@@ -439,8 +443,8 @@ function worstCase(t) {
   for (const id of friends) {
     store.update(id, {
       points: BIG,
-      counts: { visit: BIG, party: BIG, hat: BIG, ball: BIG, wave: BIG },
-      lastVisitAt: Date.now(),
+      counts: Object.fromEntries(Object.keys(POINTS).map((kind) => [kind, BIG])),
+      lastVisitAt: 9_999_999_999_999,
       today: { day: "2026-12-16", points: 20 },
       recordBall: 10_000,
     });
@@ -453,6 +457,8 @@ test("the worst case still fits in 32 KB, and the file reads back whole", (t) =>
   store.flush();
   const size = fs.statSync(file).size;
   assert.ok(size <= 32 * 1024, `${size} bytes`);
+  assert.deepEqual(Object.keys(store.get(friends[0]).counts).sort(), ["ball", "hat", "party", "visit", "wave"]);
+  t.diagnostic(`worst case: ${size} bytes of ${32 * 1024}`);
   const again = createFriendsStore({ filePath: file });
   assert.equal(again.list().length, 24);
   assert.equal(again.blockedList().length, 200);
