@@ -5941,6 +5941,13 @@ html, body {
   justify-content: flex-end;
   gap: 6px;
 }
+/* "Inviting…" and Cancel, where Invite was until the code comes. */
+.friends-waiting {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .friends-row .friends-doll {
   flex: none;
   width: 44px;

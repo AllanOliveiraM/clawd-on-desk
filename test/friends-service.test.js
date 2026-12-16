@@ -286,7 +286,8 @@ const peer = (id, name, address = "192.168.0.40", port = 23390) => ({ id, name, 
 test("off by default: nothing loads, the snapshot is empty", (t) => {
   const h = setup(t, { enabled: false });
   assert.deepEqual(h.service.snapshot(), {
-    enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
+    inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
   });
   assert.equal(h.link, null);
 });
@@ -624,6 +625,45 @@ test("inviting someone nearby, cancelling, and a result with a new friend", asyn
   assert.deepEqual(h.service.snapshot().inviteResult, { status: "accepted", name: "Cid" });
   assert.deepEqual(await h.service.action({ op: "nope" }), { status: "error", message: "unknown-op" });
   assert.deepEqual(await h.service.action(null), { status: "error", message: "unknown-op" });
+});
+
+test("from Invite to its end the snapshot says an invitation is out, and where it started", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const cid = newIdentity(h).id;
+  h.discovery.see([peer(cid, "Cid", "192.168.0.20", 23392)]);
+  assert.equal(h.service.snapshot().inviting, null);
+  await h.service.action({ op: "invite", id: cid });
+  assert.deepEqual(h.service.snapshot().inviting, { via: "nearby", id: cid });
+  assert.equal(h.service.snapshot().invite, null, "no code yet");
+  h.link.emit("invite-code", { name: "Cid", code: "482913" });
+  assert.deepEqual(h.service.snapshot().inviting, { via: "nearby", id: cid }, "still out while the code shows");
+  h.link.emit("invite-result", { status: "declined" });
+  assert.equal(h.service.snapshot().inviting, null);
+
+  // By address, without a port: out the whole time every port is tried.
+  await h.service.action({ op: "invite-address", address: "100.64.0.9" });
+  assert.deepEqual(h.service.snapshot().inviting, { via: "address" });
+  h.link.emit("invite-result", { status: "unreachable" });
+  assert.equal(h.link.invites.length, 3, "the next port");
+  assert.deepEqual(h.service.snapshot().inviting, { via: "address" });
+  assert.deepEqual(await h.service.action({ op: "cancel-invite" }), { status: "ok" });
+  assert.equal(h.service.snapshot().inviting, null, "cancelled");
+
+  // Refused before it starts: never out.
+  assert.deepEqual(await h.service.action({ op: "invite-address", address: "nope nope" }), { status: "error", message: "bad-address" });
+  assert.equal(h.service.snapshot().inviting, null);
+  await h.service.action({ op: "invite", id: cid });
+  h.link.running = false; // the line went down: the next invitation cannot start
+  assert.deepEqual(await h.service.action({ op: "invite", id: cid }), { status: "error", message: "off" });
+  assert.equal(h.service.snapshot().inviting, null);
+  h.link.running = true;
+
+  // Turning the network off ends it.
+  await h.service.action({ op: "invite", id: cid });
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.equal(h.service.snapshot().inviting, null);
 });
 
 test("someone invites us: the bubble asks, it waits for a busy bubble, and a closed invite takes it away", async (t) => {

@@ -138,6 +138,9 @@ function createFriendsService({
   let redialTimer = null;
   let lastRedialAt = -Infinity;
   let lastSnapshotKey = null;
+  // Our own invitation from Invite to its end (the page shows "Inviting…" on
+  // the row it started from): { via: "nearby", id } or { via: "address" }.
+  let inviting = null;
   let invite = null; // our own invitation, once its code is known: { name, code }
   let invitedName = null; // the name Nearby showed for whom we invite, if it came from there
   let inviteResult = null; // how the last one ended, for 10 s: { status, name? }
@@ -481,19 +484,23 @@ function createFriendsService({
     }
     portTry = null;
     const name = friend && typeof friend.name === "string" ? friend.name : invite ? invite.name : invitedName;
+    inviting = null;
     invite = null;
     invitedName = null;
     setResult(name ? { status, name } : { status });
     changed();
   }
 
-  function startInvite(host, givenPort, name = null) {
+  // `from`: where the page started it, { via: "nearby", id } or { via: "address" }.
+  function startInvite(host, givenPort, from, name = null) {
     portTry = givenPort === null ? { host, index: 0 } : null;
+    inviting = from;
     invite = null;
     invitedName = name;
     setResult(null);
     if (!link.invite({ address: host, port: givenPort === null ? PORTS[0] : givenPort })) {
       portTry = null;
+      inviting = null;
       invitedName = null;
       return fail("off");
     }
@@ -573,6 +580,7 @@ function createFriendsService({
     closeIncoming();
     if (waveBubble) waveBubble.close();
     waveBubble = null;
+    inviting = null;
     invite = null;
     invitedName = null;
     portTry = null;
@@ -695,6 +703,7 @@ function createFriendsService({
       nearby: on ? nearby().map((p) => ({ id: p.id, name: p.name })).sort(byName) : [],
       friends,
       blocked: store ? store.blockedList() : [], // newest first
+      inviting: inviting ? { ...inviting } : null,
       invite: invite ? { ...invite } : null,
       inviteResult: inviteResult ? { ...inviteResult } : null,
       incoming: incoming ? { inviteId: incoming.inviteId, name: incoming.name, code: incoming.code } : null,
@@ -720,17 +729,18 @@ function createFriendsService({
     switch (op) {
       case "invite": {
         const peer = isId(id) ? nearby().find((p) => p.id === id) : null;
-        return peer ? startInvite(peer.address, peer.port, peer.name) : fail("not-nearby");
+        return peer ? startInvite(peer.address, peer.port, { via: "nearby", id: peer.id }, peer.name) : fail("not-nearby");
       }
       case "invite-address": {
         const parsed = parseAddress(payload.address);
         if (!parsed) return fail("bad-address");
         // The line listens on IPv4 only: an IPv6 address could never answer.
         if (net.isIPv6(parsed.host)) return fail("ipv6");
-        return startInvite(parsed.host, parsed.port);
+        return startInvite(parsed.host, parsed.port, { via: "address" });
       }
       case "cancel-invite":
         portTry = null;
+        inviting = null;
         invite = null;
         invitedName = null;
         link.cancelInvite();

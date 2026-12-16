@@ -19,7 +19,8 @@
   // walks, say) must not touch it; only another language rebuilds it.
   const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsName", "companionEnabled"]);
   const OFF = Object.freeze({
-    enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
+    enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
+    inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
   });
   const NETWORK_ERRORS = { "read-only": "friendsErrorReadOnly", "no-port": "friendsErrorNoPort" };
   const RESULTS = {
@@ -53,6 +54,10 @@
   let pulling = null;
   let pullAgain = false;
   let mounted = null;
+  // Our invitation as the last snapshot told it: `out` from Invite to its
+  // end (the link holds one at a time), `waiting` until its code is here.
+  let outgoing = { out: false, waiting: null };
+  let focusLost = false; // an "Inviting…" Cancel with the keyboard on it went away
 
   const t = (key) => helpers.t(key);
   // Fills {name}-style slots; a function replacement keeps "$&" in a name as typed.
@@ -72,6 +77,13 @@
   const wanted = () => !!state.snapshot && state.snapshot.lanFriendsEnabled === true;
   const readName = () => (state.snapshot && typeof state.snapshot.lanFriendsName === "string" ? state.snapshot.lanFriendsName : "");
   const formatCode = (code) => String(code || "").replace(/^(\d{3})(\d{3})$/, "$1 $2");
+  const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+
+  function readOutgoing(snapshot) {
+    const inviting = isObject(snapshot.inviting) ? snapshot.inviting : null;
+    const coded = isObject(snapshot.invite);
+    return { out: !!inviting || coded, waiting: inviting && !coded ? inviting : null };
+  }
 
   // ---- talking to main ----
 
@@ -195,6 +207,39 @@
     return { row, text, name, control };
   }
 
+  // An Invite button and, in its place while the invitation it sent waits
+  // for its code, "Inviting…" with Cancel. Every Invite waits while one is out.
+  function buildInviteSpot(invite, size) {
+    const waiting = el("div", "friends-waiting");
+    const status = helpers.buildStatusLine({ tone: "off", text: t("friendsInvitingWait") });
+    const cancel = helpers.buildButton({
+      labelKey: "friendsCancel",
+      size,
+      onClick: () => void busy(cancel, () => act({ op: "cancel-invite" })),
+    });
+    waiting.append(status.element, cancel);
+    waiting.hidden = true;
+    return {
+      waiting,
+      // mine: this spot sent the invitation that waits.
+      sync(mine) {
+        const was = !waiting.hidden;
+        const focused = document.activeElement;
+        const idle = !focused || focused === document.body;
+        invite.hidden = mine;
+        waiting.hidden = !mine;
+        helpers.setButtonState(invite, { disabled: outgoing.out && !mine });
+        // The keyboard follows: Invite -> Cancel -> Invite again, or the
+        // code's own Cancel once the card shows (the page handles that).
+        if (mine && !was && (focused === invite || idle)) cancel.focus({ preventScroll: true });
+        if (!mine && was && (focused === cancel || idle)) {
+          if (!invite.disabled) invite.focus({ preventScroll: true });
+          else focusLost = true;
+        }
+      },
+    };
+  }
+
   function buildNearbyRow(person) {
     let current = person;
     const { row, name, control } = buildRow("nearby", person.id);
@@ -204,13 +249,16 @@
       tone: "accent",
       onClick: () => void busy(invite, () => act({ op: "invite", id: current.id })),
     });
-    control.appendChild(invite);
+    const spot = buildInviteSpot(invite, "compact");
+    control.append(invite, spot.waiting);
     return {
       element: row,
       update(next) {
         current = next;
         name.textContent = nameOf(next);
         invite.setAttribute("aria-label", fill("friendsInviteName", { name: nameOf(next) }));
+        const { waiting } = outgoing;
+        spot.sync(!!waiting && waiting.via === "nearby" && waiting.id === next.id);
       },
     };
   }
@@ -343,6 +391,7 @@
       onClick: () => void busy(cancel, () => act({ op: "cancel-invite" })),
     });
     actions.appendChild(cancel);
+    card.cancel = cancel; // the keyboard lands here when the row's "Inviting…" goes
     return card;
   }
 
@@ -495,9 +544,11 @@
     });
     address.setAttribute("data-settings-focus-key", "friends-address");
     const send = helpers.buildButton({ labelKey: "friendsInvite", tone: "accent", type: "submit" });
-    form.append(address, send);
+    const sendSpot = buildInviteSpot(send, "regular");
+    form.append(address, send, sendSpot.waiting);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
+      if (outgoing.out) return; // Enter while one is out sends nothing
       const value = address.value.trim();
       if (!value) {
         address.focus();
@@ -522,7 +573,7 @@
       shownInvites = key;
       const cards = [];
       if (snapshot.incoming && typeof snapshot.incoming === "object") cards.push(buildIncomingCard(snapshot.incoming));
-      if (snapshot.invite && typeof snapshot.invite === "object") cards.push(buildInviteCard(snapshot.invite));
+      if (isObject(snapshot.invite)) cards.push(buildInviteCard(snapshot.invite));
       if (snapshot.inviteResult && typeof snapshot.inviteResult === "object") cards.push(buildResultLine(snapshot.inviteResult));
       invites.replaceChildren(...cards.filter(Boolean));
     }
@@ -547,6 +598,7 @@
       if (document.activeElement !== nameInput) nameInput.value = readName();
 
       const snapshot = network || OFF;
+      outgoing = readOutgoing(snapshot);
       const error = on && NETWORK_ERRORS[snapshot.error] ? snapshot.error : null;
       errorLine.element.hidden = !error;
       errorLine.setStatus({ tone: "bad", text: error ? t(NETWORK_ERRORS[error]) : "" });
@@ -556,6 +608,12 @@
       reconcile(friendRows, friends.querySelector(".section-rows"), list(snapshot.friends), buildFriendRow, friendsEmpty);
       reconcile(blockedRows, blocked.querySelector(".section-rows"), list(snapshot.blocked), buildBlockedRow);
       blocked.hidden = !!error || !blockedRows.size;
+      sendSpot.sync(!!outgoing.waiting && outgoing.waiting.via === "address");
+      if (focusLost) {
+        focusLost = false;
+        const card = invites.querySelector(".friends-invite");
+        if (card && card.cancel) card.cancel.focus({ preventScroll: true });
+      }
       syncHere(snapshot);
     };
     return page;

@@ -47,7 +47,8 @@ const FULL = {
   error: null,
 };
 const OFF = {
-  enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [], invite: null, inviteResult: null, incoming: null, error: null,
+  enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
+  inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
 };
 
 // Runs inside the page.
@@ -235,7 +236,7 @@ async function main() {
       sections: page.$$(".friends-body .section-title").filter((node) => page.shown(node)).map((node) => node.textContent),
       nearby: page.names("nearby"),
       // Invite only: a Nearby id comes from an announcement anyone can send.
-      nearbyButtons: page.$$("button", page.row("nearby", "1111111111111111")).map((node) => node.textContent),
+      nearbyButtons: page.$$("button", page.row("nearby", "1111111111111111")).filter((node) => page.shown(node)).map((node) => node.textContent),
       friends: page.names("friend"),
       blocked: page.names("blocked"),
       blockedButtons: page.$$("button", page.row("blocked", "4444444444444444")).map((node) => node.textContent),
@@ -350,6 +351,97 @@ async function main() {
     { op: "answer-invite", inviteId: "dddddddddddddddd", accept: false },
     { op: "block-invite", inviteId: "dddddddddddddddd" },
     { op: "invite", id: "1111111111111111" },
+    { op: "cancel-invite" },
+  ]);
+
+  // Inviting: until the code comes, the row it started from says so, with
+  // Cancel; every other Invite waits, since one invitation goes out at a time.
+  const inviting = await run(async () => {
+    const formiga = page.row("nearby", "1111111111111111");
+    const jorge = page.row("nearby", "2222222222222222");
+    const form = page.$(".friends-address");
+    const send = page.button(form, "friendsInvite");
+    const invite = page.button(formiga, "friendsInvite");
+    invite.focus();
+    invite.click();
+    await page.push({ inviting: { via: "nearby", id: "1111111111111111" }, incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" } });
+    const waiting = page.$(".friends-waiting", formiga);
+    return {
+      waiting: page.shown(waiting),
+      text: waiting && page.$(".settings-status-text", waiting).textContent,
+      invite: page.shown(invite),
+      others: [page.button(jorge, "friendsInvite").disabled, send.disabled],
+      focused: !!waiting && document.activeElement === page.button(waiting, "friendsCancel"),
+      elsewhere: page.$$(".friends-waiting").filter((node) => page.shown(node)).length,
+    };
+  });
+  assert.deepEqual(inviting, {
+    waiting: true, text: "Inviting…", invite: false, others: [true, true], focused: true, elsewhere: 1,
+  });
+  for (const [width, height] of [[800, 640], [1040, 860]]) {
+    win.setContentSize(width, height);
+    await run(async () => page.settle());
+    const seen = await run(measure);
+    assert.ok(seen.sideways <= 1, `inviting at ${width}x${height} scrolls sideways by ${seen.sideways}`);
+    assert.deepEqual([seen.clipped, seen.outside], [[], []], `inviting at ${width}x${height}`);
+  }
+  if (shots) {
+    // Tall enough for all of it: the invitation to us, "Inviting…" and Blocked.
+    win.setContentSize(1040, 1500);
+    await run(async () => page.settle());
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(shots, "friends-page-inviting.png"), (await win.webContents.capturePage()).toPNG());
+    win.setContentSize(1040, 860);
+  }
+  const sent = await run(async () => {
+    const formiga = page.row("nearby", "1111111111111111");
+    const jorge = page.row("nearby", "2222222222222222");
+    const form = page.$(".friends-address");
+    const send = page.button(form, "friendsInvite");
+    const invite = page.button(formiga, "friendsInvite");
+    const waiting = page.$(".friends-waiting", formiga);
+    await page.press(waiting, "friendsCancel");
+    // The code came: its card takes over, the row's Invite is back but waits.
+    await page.push({ incoming: null, invite: { name: "Dona Formiga", code: "105377" } });
+    const seen = {
+      coded: [page.shown(waiting), page.shown(invite), invite.disabled, !!page.$(".friends-invite")],
+      cardFocused: document.activeElement === page.button(page.$(".friends-invite"), "friendsCancel"),
+    };
+    await page.push({ inviting: null, invite: null, inviteResult: { status: "declined" } });
+    seen.over = [invite.disabled, page.button(jorge, "friendsInvite").disabled, send.disabled, page.shown(waiting)];
+
+    // From the address: the form says so; Enter there sends nothing more.
+    const input = page.$(".friends-address-input");
+    page.type(input, "100.64.0.9");
+    input.form.requestSubmit();
+    await page.settle();
+    await page.push({ inviting: { via: "address" }, inviteResult: null });
+    const there = page.$(".friends-waiting", form);
+    seen.address = {
+      waiting: page.shown(there),
+      send: page.shown(send),
+      nearby: [invite.disabled, page.button(jorge, "friendsInvite").disabled],
+      rows: page.$$(".friends-nearby .friends-waiting").filter((node) => page.shown(node)).length,
+    };
+    input.focus();
+    input.form.requestSubmit();
+    await page.settle();
+    await page.press(there, "friendsCancel");
+    await page.push({ inviting: null });
+    seen.back = [page.shown(there), page.shown(send), send.disabled, invite.disabled];
+    seen.actions = page.actions.splice(0);
+    input.value = "";
+    return seen;
+  });
+  assert.deepEqual(sent.coded, [false, true, true, true]);
+  assert.equal(sent.cardFocused, true, "the keyboard moves on to the card's Cancel");
+  assert.deepEqual(sent.over, [false, false, false, false]);
+  assert.deepEqual(sent.address, { waiting: true, send: false, nearby: [true, true], rows: 0 });
+  assert.deepEqual(sent.back, [false, true, false, false]);
+  assert.deepEqual(sent.actions, [
+    { op: "invite", id: "1111111111111111" },
+    { op: "cancel-invite" },
+    { op: "invite-address", address: "100.64.0.9" },
     { op: "cancel-invite" },
   ]);
 
