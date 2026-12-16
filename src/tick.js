@@ -10,11 +10,14 @@ const now = typeof ctx.now === "function" ? ctx.now : Date.now;
 
 // ── Mouse idle tracking ──
 let lastCursorX = null, lastCursorY = null;
+// #1410: eye follow can read a separate cursor source (ctx.getVisualCursorPoint,
+// KWin on Plasma Wayland). Without one these mirror lastCursorX/Y exactly.
+let lastEyeCursorX = null, lastEyeCursorY = null;
+let lastVisualCursor = null;
 let mouseStillSince = Date.now();
 let isMouseIdle = false;       // showing idle-look
 let hasTriggeredYawn = false;  // 60s threshold already fired
-let lastSeenX = null;           // last real pointer (Clawd Alive), null without one
-let lastSeenY = null;
+let lastRealCursor = null;      // last real pointer (Clawd Alive), null without one
 let lastRealMoveAt = 0;
 let idleLookPlayed = false;    // idle-look already played once since last movement
 let idleLookReturnTimer = null;
@@ -411,6 +414,9 @@ function runMainTickOnce() {
         idleLookPlayed = false;
         lastCursorX = null;
         lastCursorY = null;
+        lastEyeCursorX = null;
+        lastEyeCursorY = null;
+        lastVisualCursor = null;
         mouseStillSince = Date.now();
         const origin = takeIdleOrigin();
         if (ctx.idleActivity) guarded(() => ctx.idleActivity.noteIdleEntered(), undefined, "idleActivity.noteIdleEntered");
@@ -435,6 +441,9 @@ function runMainTickOnce() {
     // Skip expensive native IPC calls (getCursorScreenPoint, getBounds) when
     // cursor tracking is not needed — saves ~20 calls/sec to the OS layer.
     const needsCursorPoll = idleNow || miniIdleNow || ctx.miniMode || roamNow;
+    if (ctx.dragLocked && typeof ctx.tickDragWatchdog === "function") {
+      ctx.tickDragWatchdog();
+    }
     if (!needsCursorPoll) return nextDelay();
 
     const cursor = screen.getCursorScreenPoint();
@@ -442,20 +451,37 @@ function runMainTickOnce() {
     lastCursorX = cursor.x;
     lastCursorY = cursor.y;
 
-    // Clawd Alive may know the real pointer where Electron's cursor is frozen
-    // (XWayland). What he looks at follows it, but `moved` stays Electron's:
-    // it drives the idle clock and cancels walks, and a pointer visible across
-    // the whole desktop would stop every walk while the user works.
+    // What the pet looks at can come from three places. Clawd Alive's GNOME
+    // extension wins where Electron's cursor is frozen (XWayland); #1410's
+    // visual source sees the cursor over native Wayland windows on KDE; the
+    // regular query is the fallback. Hover and mini peek below take the
+    // extension's point or the regular query, never the KDE source.
     const realCursor = typeof ctx.getRealCursorPoint === "function"
       ? guarded(() => ctx.getRealCursorPoint(), null, "getRealCursorPoint")
       : null;
+    const visualCursor = !realCursor && typeof ctx.getVisualCursorPoint === "function"
+      ? ctx.getVisualCursorPoint()
+      : null;
     const seen = realCursor || cursor;
-    const seenMoved = realCursor
-      ? lastSeenX !== null && (realCursor.x !== lastSeenX || realCursor.y !== lastSeenY)
-      : moved;
-    lastSeenX = realCursor ? realCursor.x : null;
-    lastSeenY = realCursor ? realCursor.y : null;
-    if (realCursor && seenMoved) lastRealMoveAt = Date.now();
+    const eyeCursor = realCursor || visualCursor || cursor;
+    const eyeMoved = lastEyeCursorX !== null
+      && (eyeCursor.x !== lastEyeCursorX || eyeCursor.y !== lastEyeCursorY);
+    lastEyeCursorX = eyeCursor.x;
+    lastEyeCursorY = eyeCursor.y;
+    // Only movement between two points of the same source counts: a source
+    // coming up or going away moves eyeCursor without anyone touching the mouse.
+    const visualMoved = !!visualCursor && !!lastVisualCursor
+      && (visualCursor.x !== lastVisualCursor.x || visualCursor.y !== lastVisualCursor.y);
+    lastVisualCursor = visualCursor;
+    if (realCursor && lastRealCursor
+      && (realCursor.x !== lastRealCursor.x || realCursor.y !== lastRealCursor.y)) {
+      lastRealMoveAt = Date.now();
+    }
+    lastRealCursor = realCursor;
+    // The KDE source drives the idle clock and cancels walks. The GNOME one
+    // does not: it sees the pointer across the whole desktop, so it would stop
+    // every walk while the user works.
+    const mouseMoved = moved || visualMoved;
 
     // ── Cursor-over-pet tracking (for mini peek + eye tracking, NOT for input routing) ──
     const pointerBridgeKey = getPointerBridgeKey();
@@ -463,8 +489,9 @@ function runMainTickOnce() {
     const needsPointerBridgeBounds = eyeTrackingEnabled
       && !!pointerBridgeKey
       && !suppressPassiveIpc
-      && (moved || ctx.forceEyeResend || pointerBridgeKey !== lastPointerBridgeKey);
-    const needsBounds = ctx.miniMode || moved || ctx.forceEyeResend || miniIdleNow || needsPointerBridgeBounds;
+      && (eyeMoved || ctx.forceEyeResend || pointerBridgeKey !== lastPointerBridgeKey);
+    const needsBounds = ctx.miniMode || moved || eyeMoved || ctx.forceEyeResend || miniIdleNow
+      || needsPointerBridgeBounds;
     let bounds = null;
     if (needsBounds) {
       bounds = typeof ctx.getPetWindowBounds === "function"
@@ -509,12 +536,12 @@ function runMainTickOnce() {
       }
     }
 
-    if (eyeTrackingEnabled) sendPointerBridge(seen, bounds);
+    if (eyeTrackingEnabled) sendPointerBridge(eyeCursor, bounds);
 
     if (!idleNow && !miniIdleNow && !roamNow) return nextDelay();
 
     // ── Free roam: cancel roaming when mouse moves ──
-    if (ctx.roam && moved && ctx.roam.enabled) {
+    if (ctx.roam && mouseMoved && ctx.roam.enabled) {
       // Pointer movement during an idle gap must defer the queued walk;
       // during a walk it also ends the unattended period.
       if (roamNow) resetIdlePeriodForMouseMove();
@@ -524,7 +551,7 @@ function runMainTickOnce() {
     // ── Below: idle or mini-idle logic ──
     // Normal idle: mouse idle detection + sleep sequence
     if (idleNow) {
-      if (moved) {
+      if (mouseMoved) {
         resetIdlePeriodForMouseMove();
       }
 
@@ -668,7 +695,7 @@ function runMainTickOnce() {
       if (idleNow && !isMouseIdle && ctx.forceEyeResend) ctx.forceEyeResend = false;
       return nextDelay();
     }
-    if (shouldSuppressPassiveIpc() && !seenMoved) {
+    if (shouldSuppressPassiveIpc() && !eyeMoved) {
       if (ctx.forceEyeResend) ctx.forceEyeResend = false;
       return nextDelay();
     }
@@ -676,10 +703,10 @@ function runMainTickOnce() {
       if (Date.now() < ctx.eyePauseUntil) return nextDelay();
       ctx.eyePauseUntil = null;
     }
-    if (!seenMoved && !ctx.forceEyeResend) return nextDelay();
+    if (!eyeMoved && !ctx.forceEyeResend) return nextDelay();
 
     // ── Eye position calculation (shared by idle and mini-idle) ──
-    const skipDedup = ctx.forceEyeResend || (ctx.lowPowerIdlePaused && seenMoved);
+    const skipDedup = ctx.forceEyeResend || (ctx.lowPowerIdlePaused && eyeMoved);
     ctx.forceEyeResend = false;
 
     if (!bounds) {
@@ -692,8 +719,8 @@ function runMainTickOnce() {
     const eyeScreenX = obj.x + obj.w * theme.eyeTracking.eyeRatioX;
     const eyeScreenY = obj.y + obj.h * theme.eyeTracking.eyeRatioY;
 
-    const relX = seen.x - eyeScreenX;
-    const relY = seen.y - eyeScreenY;
+    const relX = eyeCursor.x - eyeScreenX;
+    const relY = eyeCursor.y - eyeScreenY;
 
     const MAX_OFFSET = theme.eyeTracking.maxOffset;
     const dist = Math.sqrt(relX * relX + relY * relY);
@@ -730,7 +757,7 @@ function runMainTickOnce() {
     // resets on a pause, or when the cursor is too close to the eye-tracking origin (where
     // the angle is dominated by sub-pixel jitter), instead of decaying every tick — so a
     // genuine two-circle gesture reaches ±SPIN_THRESHOLD precisely.
-    if (idleNow && !miniIdleNow && !isMouseIdle && seenMoved && THEME_SUPPORTS_DIZZY) {
+    if (idleNow && !miniIdleNow && !isMouseIdle && eyeMoved && THEME_SUPPORTS_DIZZY) {
       const now = Date.now();
 
       if (dist < SPIN_MIN_RADIUS) {
@@ -806,6 +833,9 @@ function cleanup() {
   if (yawnDelayTimer) { clearTimeout(yawnDelayTimer); yawnDelayTimer = null; }
   lastCursorX = null;
   lastCursorY = null;
+  lastEyeCursorX = null;
+  lastEyeCursorY = null;
+  lastVisualCursor = null;
   isMouseIdle = false;
   hasTriggeredYawn = false;
   idleLookPlayed = false;

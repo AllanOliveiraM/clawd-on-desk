@@ -6,7 +6,7 @@ Use this flow when preparing a Clawd app release.
 
 1. Update `package.json` to the release version.
 2. Add `docs/releases/release-vX.Y.Z.md` and a matching `!` allowlist line in
-   `.gitignore` (for example `!docs/releases/release-v1.5.0.md`). Without the
+   `.gitignore` (for example `!docs/releases/release-v1.6.0.md`). Without the
    allowlist, `git add` silently skips the note and CI's `validate-release`
    skips all three platform builds.
 3. Run the local tests that match the change scope. For full release prep, run:
@@ -23,11 +23,18 @@ inside Clawd. Before tagging, refresh the bundled catalog snapshot with
 `npm run update:official-theme-snapshot` and commit the diff if the snapshot
 changed. Confirm the packaged resources still contain no
 `themes/hash-sage/**` or `themes/whale-chan/**` payload and that `npm run audit:assets` reports the
-tracked-tree budget within policy. On a pull request, the
+tracked binary/media total within policy. On a pull request, the
 `audit:pr-history-assets` gate additionally proves no large official-theme
 media entered the PR's reachable history.
 
 4. Run the `Build & Release` workflow manually on `main`.
+
+Before this step, have the Apple Developer account holder sign in to
+developer.apple.com and accept any updated agreement shown there or in App
+Store Connect. Until an updated agreement is accepted, notarization fails with
+HTTP 403 "A required agreement is missing or has expired" even though signing
+succeeds (this happened on the v1.7.0 manual build). After accepting, rerun only
+the failed macOS job.
 
 For macOS Developer ID certificate creation, App Store Connect Team API key
 setup, local verification, and the exact GitHub Actions secret names, follow
@@ -75,34 +82,164 @@ Download and smoke-test the draft release assets before publishing the draft.
 If the draft is wrong, fix the issue before publishing; do not publish a known
 bad draft release.
 
-### v1.5.0 Draft Smoke Checklist
+### v1.7.0 Draft Smoke Checklist
 
-Use the draft release installer or package artifact, not `npm start`, and record
-platform, architecture, host version, and result for each selected check.
-Windows applicable required items are the primary publish gate; unavailable
-macOS/Linux hardware must be recorded as **Not tested** in the release notes.
+Run checks from the draft release installer or package artifact. Record the
+platform, architecture, host version, and result for each check. The applicable
+Windows checks are the primary publish gate. Record unavailable macOS or Linux
+hardware as **Not tested** in the release notes.
 
 #### 本版必测（Required for this release）
 
-The following release gates and v1.5.0 behavior checks are required for this
-draft. A source run, unit test, or a previous release's evidence does not
-replace a packaged-app or real-host check.
+Run the recurring gates and the v1.7.0 behavior matrix on the draft packages.
+Use real hosts for checks that exercise host behavior.
 
 **Recurring release gates**
 
-- **All targets:** packaged app shows `1.5.0` metadata, and About shows `v1.5.0` from `app.getVersion()`.
-- **All targets:** packaged resources contain the expected hooks, agents, extensions, themes, NOTICE, and official catalog snapshot, with no retired Telegram sidecar or unshipped official-theme payload.
-- **All targets:** native-package/Koffi manifests show exactly one matching native addon, the packaged positive-call smoke passes, and no foreign native payload is present.
-- **All targets:** updater metadata versions and artifact names match `1.5.0` and the generated assets.
-- **Windows x64/arm64:** validate separate architecture-specific NSIS installers and the intended user/machine installation paths.
-- **macOS x64/arm64:** validate signing, quarantine, `codesign`, `spctl`, and notarization/stapler evidence when the signed assets are available; otherwise record **Not tested**.
-- **Windows/macOS/Linux:** fresh-install and launch the packaged app with a visible pet and no error dialog.
-- **Windows/macOS/Linux:** upgrade a real v1.4.0 installation to v1.5.0 and confirm the app launches and preserves the documented v1.4.0 settings; the prefs schema remains version 21, so this release performs no prefs migration.
-- **Windows; macOS on available architectures (after publishing, because drafts are not offered by the updater):** exercise a real v1.4.0 → v1.5.0 updater pair, including Restart Now and Later/quit/reopen, and record versions and asset hashes. On Windows, use the real desktop: in an SSH session the installer stalled before uninstalling the old version, while the same update finished in about 30 seconds on the desktop.
-- **Packaged native update flows:** after a download finishes, let the update bubble expire or choose Later. The tray must retain Update Ready; About/manual check must reopen the install choice without another release lookup or download. While downloading or ready, a scheduled discovery must not replace the current progress/ready stage. A pending ready bubble superseded by installation/error must not later hide the newer UI. Cover Windows NSIS, available macOS architectures and Linux AppImage separately; a simulated updater is not a real A→B installation check.
-- **All supported permission hosts:** verify manual native Allow/Deny fallback after Clawd DND, disabled bubbles, disconnect, shutdown, or no-decision paths; no timeout or remote failure may invent a decision.
+- **All targets** — the packaged app shows `1.7.0` metadata, and About shows `v1.7.0` from `app.getVersion()`.
+- **All targets** — packaged resources contain the expected hooks, agents, extensions, themes, `NOTICE.md`, and the official catalog snapshot, with no retired Telegram sidecar or unshipped official-theme payload.
+- **All targets** — native-package/Koffi manifests show exactly one matching native addon, the packaged positive-call smoke passes, and no foreign native payload is present.
+- **All targets** — updater metadata versions and artifact names match `1.7.0` and the generated assets.
+- **Windows x64/arm64** — validate separate architecture-specific NSIS installers and the intended user/machine installation paths.
+- **macOS x64/arm64** — validate signing, quarantine, `codesign`, `spctl`, and notarization/stapler evidence when the signed assets are available. Otherwise record **Not tested**.
+- **Windows/macOS/Linux** — fresh-install and launch the packaged app with a visible pet and no error dialog.
+- **Windows/macOS/Linux** — upgrade a real v1.6.0 installation to v1.7.0 and confirm the app launches and preserves the documented v1.6.0 settings. Both versions use prefs schema 21.
+- **Windows and available macOS architectures after publishing** — use the updater for a real v1.6.0 → v1.7.0 upgrade, including Restart Now and Later/quit/reopen, and record versions and asset hashes. On Windows, use a real desktop session (the v1.6.0 installer stalled in an earlier SSH test).
+- **Packaged native update flows** — after a download finishes, let the bubble expire or choose Later and verify the tray retains Update Ready. Reopen the install choice from About or a manual check without another release lookup or download. Verify a scheduled check preserves progress or ready status and that a superseded bubble leaves newer UI visible. Cover Windows NSIS, available macOS architectures, and Linux AppImage separately.
+- **Packaged native update download progress** — during a real A→B updater download, confirm the bubble percentage advances and the tray menu shows the current percentage each time it is reopened. On Windows, record how long the menu stays at 100% before Update Ready. On Linux, check the tray does not flicker noticeably while the menu is rebuilt.
+- **Windows/macOS/Linux** — uninstall the draft and verify removal of Clawd-owned integrations while preserving third-party hooks and other agent settings.
+- **All supported permission hosts** — verify manual native Allow/Deny fallback after DND, disabled bubbles, disconnect, shutdown, or no-decision paths, and confirm timeouts and remote failures produce no automated decision.
 
-**v1.5.0 new behavior matrix — 37 required items**
+**v1.7.0 new behavior matrix**
+
+Record platform, architecture, host version and result for each item. Use the draft packages on the specified hosts and mark unavailable checks **Not tested**. Use isolated profiles and fixtures for cases that require invasive host or updater changes.
+
+*Remote SSH*
+
+1. **macOS/Linux/Windows client → POSIX remote (#1355, #1366)** — upgrade an existing v1.6.0 profile, connect using reverse forwarding, exercise state and approval, then repair, disconnect and uninstall while preserving third-party hooks and settings.
+2. **macOS/Linux/Windows client → real POSIX SSH gateway (#1366)** — select Jump host mode, deploy and verify state and approvals across concurrent sessions, then drop the tunnel and confirm reconnects carry only new traffic and the old bridge exits after heartbeat loss, disconnect, profile deletion, app quit or a switch back to reverse forwarding.
+3. **Windows client → POSIX gateway (#1366)** — complete an entire Jump host mode deployment, including verification, and confirm the Windows command-length limit is not hit.
+4. **macOS/Linux/Windows client → POSIX gateway (#1366, #1404)** — replace the remote Node executable and check that a missing or non-executable old binary stops retries before the bridge is ready and prompts for Deploy / Repair Hooks. Run the repair, then reconnect in the same Clawd process and confirm the bridge starts with the new Node path.
+5. **POSIX and Windows remotes (#1355, #1383)** — put a foreign loopback HTTP approval hook before Clawd's entry, confirm Deploy / Repair Hooks verifies Clawd's own hook and leaves the foreign entry intact, and check every progress step has a readable name.
+6. **macOS/Linux/Windows clients (#1366)** — verify Jump host mode rejects Windows remotes and single-session transports (including Codespaces) before changing remote hooks or monitors, fails safely with a forced PTY, and reports an occupied bridge port without mixing two profiles' traffic.
+7. **Windows local and remote DeepSeek Harness (#1363, #1374)** — check bare and versioned registry names, a custom install path and the Command registry fallback, then verify the exact install is registered over SSH and missing files or look-alike names do not qualify.
+
+*Agent integrations*
+
+8. **macOS/Windows Codex Desktop (#1272, #1401)** — restart the background process during a live turn, resume it with fresh activity, and verify the HUD row and focus target recover with the new process, including a herdr sample where available.
+9. **macOS/Windows Codex (#1272, #1370, #1373, #1401)** — restart the computer and check only current-boot work appears, sample Windows shutdown with Fast Startup separately, and compare an active cancellation with an unseen session's Interrupt, which should clear the startup wait without creating a row or waking the pet.
+10. **macOS/Windows/Linux Codex (#1397, #1398)** — mix official hooks and JSONL for a parent with delegated work and verify child rows settle, the parent completion cues once, and Slack and Telegram skip child and Guardian completions.
+11. **macOS/Windows/Linux Claude Code (#1329, #1358)** — install, relabel, repair and remove an extra config folder, check its badge in all three surfaces and verify other hooks, the primary quota source and shutdown cleanup of the watcher.
+12. **Windows/Linux Claude Code (#1329, #1358)** — on Windows deduplicate case variants of the same path and check the NSIS uninstall removes extra-folder hooks, and on Linux register two genuinely distinct case-sensitive folders while separately testing the documented symlink alias limitation in a fixture.
+13. **macOS/Windows Claude Desktop (#1372, #1403)** — verify finished local rows clear and return on the next message, each of the three pending card/reminder/reply cases holds the row, CLI and VS Code rows keep their own lifetime, and Projects (beta) does not emit local hooks.
+14. **macOS/Windows/Linux Copilot and Cursor (#1348, #1381)** — cover Copilot CLI and VS Code prewarm, first prompt, repeated start during approval and end (including an unseen end at a full table), and check the Cursor Dashboard model row with and without a supplied model.
+15. **macOS/Windows DeepSeek Harness (#1362, #1378)** — upgrade the old plugin, restart the desktop app once, click a desktop session with web tabs also open, and check only the desktop chat changes once, including the fallback on cold start or without the browser bridge.
+16. **macOS/Windows Qoder Desktop (#1393, #1399)** — verify live title and usage updates without blocking Qoder's writes, delegated children collapsing into the parent, early child events, tool failures, timeout and keep-awake after the parent finishes, and repeat with Codex disabled.
+17. **macOS/Windows CodeBuddy IDE (#1386, #1402, #1407)** — with stable and Insiders both running, select the proper edition from the Dashboard, test chat links and the window fallback, and verify Telegram copies IDE replies for manual paste. On Windows verify a minimized window comes forward and switches to the clicked conversation, the two editions stay separate, a new conversation is clickable after its first message but before any tool call, and the card survives a finished turn and a window reload; after a Clawd restart, the next prompt brings back a card that opens the right edition before any tool call.
+18. **Linux/WSL CodeBuddy IDE and all-platform CLI (#1386, #1402)** — verify Linux/WSL IDE sessions fall back to the terminal, CLI stays on terminal focus on every platform, and prompt-derived titles show up to 40 characters on IDE and CLI alike (including Windows).
+19. **macOS/Windows/Linux Settings (#1391, #1396)** — exercise skipped installs from a card, in bulk and on retry, covering missing, uninitialized and multiple desktop installations, dismissal, stale notices and a return to the Settings page.
+
+*Pet, themes and Linux focus*
+
+20. **macOS/Windows/Linux Free roam (#1349, #1356)** — start, stop and turn with an accessory, during Mini Mode entry and during a one-shot animation, and verify the walk and accessory following settle smoothly.
+21. **macOS/Windows/Linux themes (#1361, #1404)** — switch system colors live, pick a color scheme by hand, and check a theme without dark resources. Block creation of the dark cache directory or make a dark SVG or raster unwritable in the cache, then verify Clawd starts with the same theme’s light assets and logs the cause. Verify v1.6.0 can still load the light assets.
+22. **macOS/Windows/Linux Meeting Mode (#1390)** — start with open local and remote approvals, share a real screen, check open and new requests go back to the agent without a Clawd decision, then allow the timer to expire and check restoration after a real suspend across the deadline.
+23. **macOS/Windows/Linux Meeting Mode (#1390)** — check the tray end item, show shortcut, Wake, app restart, full-screen auto-hide, and start with the pet already hidden or DND enabled, then exit Mini Mode while a meeting runs and check DND stays on.
+24. **macOS Meeting Mode (#1390)** — click the Dock icon during an active meeting and confirm it ends early and restores the previous settings, then separately exercise macOS app hide, opening Settings and activating Clawd again.
+25. **Linux Plasma 6 Wayland (#1246)** — raise a minimized Konsole and select the right tab, check KWin cleanup and XWayland fallback, then verify focus availability and the disabled-button explanation on another Wayland desktop and sample normal focus on X11.
+
+*Windows, updates and quota*
+
+26. **Windows x64/arm64 installer (#1367)** — use real desktop sessions for v1.6.0 upgrades in writable per-user and all-users installs, and test per-user access denied, retry after restoring access, cancel, and a silent old-uninstaller failure with the expected exit status and next-launch version.
+27. **Windows/macOS/Linux update checks (#1360, #1375)** — from v1.7.0 exercise structured and text-only 5xx, 429, a confirmed missing asset, offline, available and up-to-date responses, and check that any offered package matches platform and architecture.
+28. **Windows NTFS and macOS/Linux sample (#1376)** — verify high-ID file replacement in Codex rotation, archiving and approval routing, Kiro IDE log continuation, Qoder/WorkBuddy title updates and Hermes install checks, and sample an ordinary POSIX append.
+29. **macOS/Windows/Linux quota ring (#1385)** — upgrade from v1.6.0 with at least four quota sources and a saved exclusion, verify the automatic order and three-coin cap, then check the fourth selection is disabled and a new provider stays Dashboard-only after manual selection, including HUD spacing on Windows at 150% scaling.
+30. **macOS Keychain, Windows DPAPI and Linux with/without a keyring (#1388)** — connect a test DeepSeek key, check 401 handling, 429/5xx retries, sleep/wake, disconnect with the credential retained and forgetting it, and verify secure-storage failure leaves no key, app exit leaves no request and diagnostics/mirrors expose no private balance data.
+31. **macOS/Windows/Linux Kimi (#1389)** — upgrade with a connected key, then refresh manually, disconnect and reconnect without losing the quota ring selection.
+32. **macOS/Windows/Linux downgrade** — on a disposable profile, save once in v1.6.0 after using v1.7.0, upgrade again and verify the four new preferences reset while extra Claude hooks and the encrypted DeepSeek key remain.
+
+*Release package contents*
+
+33. **All targets** — extract each release package and verify it contains the standalone `hooks/remote-ssh-stdio-bridge.js`, the updated `NOTICE.md` and the catalog 13 snapshot, then start offline without a catalog cache and check Clawd Dev Life 1.2.0 and Clawd Alive 1.0.0 are listed.
+
+#### 老功能抽测（Regression sampling）
+
+Sample a few historical items on each release and record items not run as **Not tested**.
+The v1.6.0, v1.5.0, v1.4.0 and v1.3.0 matrices below preserve their release-time
+coverage. Keep the recurring release gates above required for v1.7.0.
+
+##### v1.6.0 historical required matrix
+
+These checks were required for v1.5.0 → v1.6.0 and now serve as regression
+sampling. The numbering and observations below are from the v1.6.0 checklist.
+
+**v1.6.0 new behavior matrix**
+
+Record platform, architecture, host version and result for each item. Items that need hardware or a host that is not available stay **Not tested**; a Codex CLI Bash/apply_patch approval round trip on a Windows remote host, Kiro IDE on Windows and Linux, the Claude Desktop question card on Windows, a real iPhone scan and a real Linux desktop have not been validated before this checklist is run.
+
+*Windows installer, updates and hooks*
+
+1. **Windows, upgrade from v1.5.0 (#882, #1298, #1341):** on a real desktop session (the installer stalls in an SSH session), upgrade with one remaining Clawd process and with several. The installer closes them instead of showing "Clawd on Desk cannot be closed". The old v1.5.0 uninstaller still clears the agent hooks once (on a computer that is also a Remote SSH host it clears the remote hooks too; back them up and restore or redeploy afterwards); after the first launch of v1.6.0 every integration that was installed and enabled has its hook back and a real Claude Code session reports state. Disabled integrations are not written back. A later same-version overwrite install keeps the hooks, and a real uninstall removes only Clawd's entries.
+2. **Windows, Claude Code hook without PowerShell (#1297):** with Claude Code 2.1.160 or later and an absolute Node `.exe` path, and a profile path that has spaces, Chinese characters or a single quote, the hook starts Node directly and Claude Code events arrive; an older Claude Code keeps the PowerShell form. A machine with Grok Build keeps the PowerShell path, a Cursor import of Claude hooks no longer reports (enable the Cursor integration instead), and macOS and Linux hook commands are unchanged.
+3. **Windows, window close and shutdown (#1340):** an external close request on either pet window (taskbar preview X, Alt+F4, a window manager) is ignored; the tray and right-click Hide and Quit, and the update "Restart Now" still close it. With Clawd running, click Restart (or sign out) once on the Windows desktop and confirm "This app is preventing shutdown" does not appear.
+4. **Windows, screenshots (#1294):** with the system snipping tool (Win+Shift+S) and "Auto-hide in fullscreen" off, the pet does not rise above the overlay, does not walk and does not hide; with it on, the pet hides as before and comes back after the capture; a third-party screenshot tool is not covered. Also run with "Keep the pet on top of other windows" on and off.
+5. **Windows, Antigravity and Linux tmux (#1271, #1318):** the agy status line shows under the default install directory (it contains a space) and with a Chinese user name; on Linux, an agent started inside tmux jumps to the right pane from its session row.
+
+*Remote SSH*
+
+6. **Windows remote host (#1319, #1320, #1324, #1331; issue #1316):** against a real Windows host, Deploy, Repair and Uninstall Claude Code, Codex, Copilot and DeepSeek Harness (desktop) with ordinary, spaced, Chinese, single-quote and curly-quote paths; third-party hook entries stay. A real event from each returns to the local pet and a real approval round trip works where the agent supports it (a Windows remote Codex CLI Bash/apply_patch approval round trip has not been run on real hardware). Cut the network in the middle of a deploy: the next attempt reports an unknown or needs-inspection result and never replays silently or releases the lock by itself.
+7. **Windows remote host with DeepSeek Harness:** with the same Windows user signed in on the desktop, install from a normal and from an elevated SSH session, check lease expiry and an unknown result, uninstall the recorded `DSH_HOME`, restart the DSH desktop app after a plugin generation change, and confirm a changed approval identity only hands back to the native prompt.
+8. **POSIX remote host (macOS or Linux):** Deploy again and send one real Claude Code and one real Codex event; the pet receives them, and Uninstall removes only Clawd's entries. Behavior matches v1.5.0. A third-party local HTTP approval hook ahead of Clawd's is a known limitation (deploy reports a verification failure) and is not part of this check.
+
+*Codex*
+
+9. **Codex automation (#1337, #1338; Windows, macOS, WSL and Remote SSH):** with the default way, ordinary MCP tools, `codex_apps`, Bash and apply_patch combinations, session overrides, dangerous-action reminders, DND, a disconnect and quitting Clawd all behave: plain MCP from WSL and Remote SSH follows automation, local MCP still goes back to Codex, `codex_apps` stays with Codex, nothing makes an unexpected decision. For a Remote SSH request that goes back to Codex (not WSL or local), on macOS a native-fallback reminder (subject to DND and the bubble switches) appears after a short delay, merges per session, shows only "Got it", and folds away on the next exact tool or turn end.
+10. **Codex setting migration (#1338; Windows and macOS):** upgrade from v1.5.0 once with Auto and once with Intercept; "Send every approval to Clawd" (AI Coding Tools → Codex → Advanced) matches the old choice, survives restart, and a downgrade-save-upgrade round trip keeps it.
+11. **Codex Desktop titles (#1253, #1314; Windows and macOS):** after Codex renames or auto-titles an internal thread, late events do not bring it back; ordinary side chats and rewritten templates still show; the HUD title refreshes within about 1.5 seconds.
+
+*Other agents*
+
+12. **Kiro IDE (#1339; macOS, then Windows and Linux when available):** Install and Uninstall from Settings keep third-party hooks and touch only `~/.kiro/hooks/clawd-on-desk.json`; Kiro CLI and KiroCrew files are untouched. In a trusted workspace a tool confirmation shows the read-only card ("Go to Kiro" and "Got it"; it cannot approve for you), it folds away after you confirm in Kiro and does not ring again, and a first launch with old pending items does not alert.
+13. **Copilot CLI (#1343, #1344; all platforms, also over SSH):** a path permission, a web fetch confirmation and an `ask_user` question keep the pet in "waiting for you" until the matching tool, your next message, the end of the session, a process exit or the two-hour limit; a command approval alerts once. The "Alert me when it waits for input" switch in the Copilot card turns it off. After a remote Deploy, restart the Copilot session first. On Windows, start with a local Copilot `hooks.json` saved with a UTF-8 BOM: after Clawd starts (or Repair), the BOM is gone, third-party entries are kept and real events arrive.
+14. **Claude Desktop question card (#1327, #1328; macOS, Windows when available):** the end-of-turn question shows a read-only card in the HUD without changing the pet state or ringing; clicking only brings Claude forward; a remote card only closes. With "Remind me about unanswered Claude questions" (Settings → Notifications) on, each question reminds once, answering cancels the timer, and the 1 to 120 minute bounds hold.
+15. **Notifications (Claude Code and Codex):** trigger one real notification in each and confirm there is exactly one sound, not two, and no repeated bell from Kiro waiting.
+
+*Phone pairing*
+
+16. **QR pairing (#1315; Windows or macOS with a real iPhone and an Android phone):** scan the QR code in Settings → Permissions & approval → LAN approval; pairing succeeds, and when the code expires or is refreshed the code and QR change within about 5 seconds. An iOS Home Screen app opens Safari from the scan (known).
+17. **Phone page (#1321, #1322, #1332, #1345; #1299):** open `http://<address>:<port>/` and land on the phone page; the Home Screen app shows as "· PWA" in the paired list; the page follows the desktop language in all seven languages after a reload with no `__CLAWD_` placeholder left over, and unknown languages fall back; a write failure while rotating an expired code or renaming a PWA does not break a valid connection.
+18. **Phone safety:** an unpaired phone sees only the static shell, a pairing socket receives no sessions, a client cannot forge a decision, and turning preview off removes the cards at once.
+
+*Pet*
+
+19. **Hidden pet and accessories (#1300, #1301, #1303, #1304, #1305; all platforms):** wear both accessories, then hide manually, hide through full-screen auto-hide, switch themes, use Mini mode and sleep and wake: the pet, eyes and accessories return, and free roam waits about 8 seconds. Hidden CPU and paint are measurably lower. On Windows with mixed display scales, drawing, position and eyes stay correct across displays.
+20. **macOS Spaces and the on-top switch (#1287):** turn "Keep the pet on top of other windows" off, restart, and check normal and native full-screen switching, hide and show, a theme change and the right-click menu. Entering full screen hides the pet even when "Auto-hide in fullscreen" is off (the row still shows off); approval prompts stay visible as designed.
+21. **Eye tracking (#1285, #1312; all platforms, Cloudling too):** turn "Follow the mouse cursor" (Settings → Pet) off and the eyes look straight ahead; turn it on again without moving the mouse and they return to the cursor; the spin-dizzy egg still works.
+22. **Idle behavior (#1302, #1309; all platforms):** "When idle" (Settings → Pet) offers Stay put, Free roam and Idle activities, which are mutually exclusive, with "How often" at the default Sometimes, the first activity starts about 20–30 s after idle and later ones every 60–100 s (Rarely: 30–45 s, then 120–180 s; Often: 12–18 s, then 30–50 s); a real agent task, a pending confirmation, a drag, a menu or deep sleep wins, and an old free-roam setting is kept.
+23. **Linux GNOME XWayland (#1308, #1350, #1352; also X11):** repeated right-clicks, a right-click after a drag and quitting while the menu is pending all behave; the menu closes and the desktop is clickable afterwards; clicks pass through after a window move or resize. Right-click and right-click during a drag (#1265) also work on Windows and macOS.
+24. **Theme start-up (#1306, #1307):** a normal start is not slower on all three platforms; with a deliberately broken user theme the error names the real cause.
+
+*Updates*
+
+25. **Update ready stays (#1296, #1311; Windows, macOS, AppImage):** after a download finishes, let the bubble expire or choose Later: the tray keeps "Update Ready", About or the tray opens the install choice without another lookup or download; a scheduled check does not replace a download or ready state; after an updater error a retry checks again. A real A to B check can only run after publishing.
+
+*Settings and themes*
+
+26. **Settings (#1256, #1317; Windows and macOS at 125% and 1366×768, all seven languages):** the (i) hints stay put and disappear on page change; IM channels and LAN approval keep the scroll position when a switch changes; the Footprints year view is smooth and the highlighted cell shades are right.
+27. **Official and community themes (catalog 10):** online, Settings → Theme lists Doraemon and Clawd Dev Life (light and dark) with the community badge and author; offline with no cache the bundled snapshot lists the same; download one community theme on macOS.
+
+*Release pipeline*
+
+28. **CI (#1346, #1347):** on `main`, a Wayland smoke run shows an apt cache hit and still runs the real XWayland checks; the Windows test job passes the #882 installer cases with both PowerShell versions.
+29. **Clean checkout/docs:** in a clean checkout, `npm run verify:release` and `npm run audit:assets` pass, all six READMEs and the contributor artwork are current, `NOTICE.md` lists `qrcode-generator`, and the bundled official theme snapshot matches the published catalog before tagging.
+30. **Downgrade sample:** save settings in v1.5.0 over v1.6.0 once and upgrade again; the six new settings (Follow the mouse cursor, Keep the pet on top of other windows, When idle, How often, Remind me about unanswered Claude questions and Remind after) are back to defaults and the Codex approval choice is kept.
+
+##### v1.5.0 historical required matrix
+
+These are the required checks from the v1.5.0 release for changes from
+v1.4.0 → v1.5.0. They remain here as regression sampling, not as fixed v1.6.0
+gates; CI artifact evidence can satisfy static functional checks, while GUI and
+host checks need the actual packaged app. The numbering below is the v1.5.0 one.
 
 *Release pipeline and Linux updates*
 
@@ -158,14 +295,6 @@ replace a packaged-app or real-host check.
 35. **Update failure details:** a forced update failure shows the error code, HTTP status and host with "Repair suggestion (for reference only)", and the copied details keep secrets redacted.
 36. **Themes:** on all three platforms, install, select, go offline, remove from the catalog and uninstall an official theme (and a community one when the catalog has one); category and credit stay correct. Settings → Theme loads the two official themes with no empty "Community themes" group, falls back to the bundled list offline, and an older app reading the new catalog still works.
 37. **Clean checkout/docs:** in a clean checkout, `npm run verify:release` and `npm run audit:assets` pass, all six READMEs and the contributor artwork are current, and the bundled official theme snapshot matches the published catalog before tagging.
-
-#### 老功能抽测（Regression sampling）
-
-Sample a few historical items on each release; record every item not run on the
-release page as **Not tested** rather than carrying forward an earlier pass.
-The former v1.4.0 and v1.3.0 required matrices are retained below as regression
-evidence, not as an automatic v1.5.0 gate. Keep the recurring release gates above
-required.
 
 ##### v1.4.0 historical required matrix
 
@@ -256,7 +385,7 @@ host checks need the actual packaged app.
 Sample a few items on each release; record every item not run on the release
 page as **Not tested** rather than carrying forward an earlier pass.
 These retain older behavior checks and historical migrations; their former
-Required/Recommended labels do not make the entire matrix a v1.5.0 gate.
+Required/Recommended labels do not make the entire matrix a v1.6.0 gate.
 Historical migration fixtures below are separate from the required v1.3.0
 upgrade path.
 
@@ -518,7 +647,7 @@ Windows x64/arm64, macOS x64/arm64, and Linux x64. The assertion scans both the
 outer resources tree and the real `app.asar`; a retired executable or runtime
 module is a hard failure.
 
-## Windows NSIS Running-App Check
+## Windows NSIS Overrides
 
 `build/installer.nsh` overrides process detection through `customCheckAppRunning`
 to fix the PowerShell 5.1 single-process count (#882 / electron-builder#10454),
@@ -526,6 +655,14 @@ preserving the rest of the electron-builder 26.15.7 flow. When upgrading
 electron-builder, `test/windows-installer-app-check.test.js` detects template
 drift and requires resynchronizing the override. Remove the override once the
 upstream fix is adopted.
+
+The include also samples deletion access to the old install directory before
+upgrades (#882), and supplies `customUnInstallCheck*` with `/SD IDOK` so silent
+upgrades exit when the old uninstaller returns a nonzero result. Insufficient
+deletion permission shows a dedicated prompt, with Cancel exiting with code 2
+and silent mode exiting directly with code 2. When upgrading
+electron-builder, recheck these overrides against `installUtil.nsh` as well;
+`test/windows-installer-permission-check.test.js` guards the result-check copies.
 
 ## WinGet Publishing
 

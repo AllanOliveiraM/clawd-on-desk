@@ -63,6 +63,23 @@ docs/**
 !docs/project/agent-runtime-architecture.md
 !docs/project/release-process.md
 !docs/project/theme-state-ui.md
+!docs/project/core-files.md
+!docs/project/remote-ssh.md
+!docs/project/agents/
+!docs/project/agents/claude-code.md
+!docs/project/agents/codebuddy.md
+!docs/project/agents/codex.md
+!docs/project/agents/copilot.md
+!docs/project/agents/deepseek-harness.md
+!docs/project/agents/kimi-code.md
+!docs/project/agents/kiro.md
+!docs/project/agents/minimax.md
+!docs/project/agents/opencode-family.md
+!docs/project/agents/pi-omp.md
+!docs/project/agents/qoder.md
+!docs/project/agents/qwen.md
+!docs/project/agents/state-only-hooks.md
+!docs/project/agents/zcode.md
 !docs/plans/
 !docs/plans/2026-10-24-apt-linux-updates.md
 !docs/investigations/apt-linux-updates-2026-10-24/
@@ -97,6 +114,8 @@ docs/**
 !docs/releases/release-v1.3.0.md
 !docs/releases/release-v1.4.0.md
 !docs/releases/release-v1.5.0.md
+!docs/releases/release-v1.6.0.md
+!docs/releases/release-v1.7.0.md
 
 # Temp files from testing
 .tmp_*
@@ -133,6 +152,8 @@ logs/
 # GIF recording tools (not part of main project)
 scripts/*
 !scripts/apt/
+!scripts/build-remote-ssh-stdio-bridge.js
+!scripts/remote-ssh-stdio-bridge-entry.js
 scripts/apt/__pycache__/
 !scripts/apt/*.py
 # Deterministic source-backed macOS tray asset generator

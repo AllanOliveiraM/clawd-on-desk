@@ -19,6 +19,7 @@ Build metadata (`+...`) is rejected.
 
 | Family | Minimum admitted version | Range |
 | --- | --- | --- |
+| `0.3` | `0.3.0-rc.2` | `>=0.3.0-rc.2 <0.4.0-0` |
 | `0.2` | `0.2.0-rc.2` | `>=0.2.0-rc.2 <0.3.0-0` |
 | `0.1` | `0.1.0-rc.6` | `>=0.1.0-rc.6 <0.2.0-0` |
 
@@ -27,46 +28,53 @@ generation markers and manual `npx` fallbacks pin to it:
 
 | DSH version | npm artifact | npm integrity (sha512) |
 | --- | --- | --- |
-| `0.2.0-rc.2` (used when the host version is unknown) | `@deepseek-ai/dsh@0.2.0-rc.2` | `sha512-EAJ3gPNcVt/uv8X19PMm9NkVhWgT7xXNMk0UKCVm+IQ5rpSQOcsMUa0HWlnYYVybKMsccjcRB21vVVsaXQ6IdA==` |
+| `0.3.0-rc.2` (used when there is neither a CLI version nor a Clawd marker to go by) | `@deepseek-ai/dsh@0.3.0-rc.2` | `sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==` |
+| `0.2.0-rc.2` | `@deepseek-ai/dsh@0.2.0-rc.2` | `sha512-EAJ3gPNcVt/uv8X19PMm9NkVhWgT7xXNMk0UKCVm+IQ5rpSQOcsMUa0HWlnYYVybKMsccjcRB21vVVsaXQ6IdA==` |
 | `0.1.5-rc.3` | `@deepseek-ai/dsh@0.1.5-rc.3` | `sha512-c0W6Xqc4ChjFcCJkbzPeIxZQdnbKqe+QAcJzWGtogg0ZzsnZRcw3vopMyZ5oZU6E2fmyqGcyDR1sBeiCH4yHcg==` |
 | `0.1.5-rc.1` | `@deepseek-ai/dsh@0.1.5-rc.1` | `sha512-rmNmzQCg3oIc1z8xH7izRSOuy1TNzq+/NILyfM+7e8DKOyV+yBtg47WEsqR2SiIe1ATec3L/rUa1YhIcfQ2XEg==` |
 | `0.1.1-rc.2` | `@deepseek-ai/dsh@0.1.1-rc.2` | `sha512-UP1UIh6q3Gme/yXRn/QL2P8IsVlv8Shpg22TRJIZPsCRWLm4CBiA1MUvXmJAfsOEETBMLAl+xWPtFw6ICsN3wg==` |
 | `0.1.0-rc.6` | `@deepseek-ai/dsh@0.1.0-rc.6` | `sha512-brpZfED7ieRa2PQ5tUxMhHrM1pb2CmKFVM/f6yMULBDMicahk+Z2OsHgTwTDnoiZm23Ftu9rQz0NN4pflaoJcg==` |
 
-Only the listed versions were verified by hand; a family is an admission rule,
-not a claim that every release inside it was tested. Install and Repair select
-the contract of the host's family; Uninstall and manual `npx` commands pin the
-marker's own artifact when its version is listed, otherwise the family's newest
-verified artifact. Two hosts in the same family share one generation, and the
-marker keeps the version it was first staged for. Pre-family markers keep their
-old exact `=<version>` range for hash verification. Adding a new minor line
-means verifying and listing at least one artifact for it and adding a family
-row. The public seams were first
-audited against upstream commit `47f9438`, then rechecked in the compiled
-rc.6 artifact; that commit is a source baseline, not a claimed tag mapping.
-The `0.1.5-rc.1` row was added after re-checking the same four public seams
-(`session/created`, `session/event`, `session/disposed`, and the
-`approval/request` waterfall) in the published `0.1.5-rc.1` artifact. The
-optional title and context-pressure projections were also checked against
-the published rc.1 packages. A
-controlled macOS session and approval smoke against a localhost mock Clawd
-endpoint followed; its scope is
+Only the listed versions were checked, each as described below; a family is an
+admission rule, not a claim that every release inside it was tested. Install and
+Repair select the contract of the host's family; Uninstall and manual `npx`
+commands pin the marker's own artifact when its version is listed, otherwise the
+family's newest verified artifact. Two hosts in the same family share one
+generation, and the marker keeps the version it was first staged for. Pre-family
+markers keep their old exact `=<version>` range for hash verification. Adding a
+new minor line means verifying and listing at least one artifact for it and
+adding a family row. The public seams were first audited against upstream commit
+`47f9438`, then rechecked in the compiled rc.6 artifact; that commit is a source
+baseline, not a claimed tag mapping. The `0.1.5-rc.1` row was added after
+re-checking the same four public seams (`session/created`, `session/event`,
+`session/disposed`, and the `approval/request` waterfall) in the published
+`0.1.5-rc.1` artifact. The optional title and context-pressure projections were
+also checked against the published rc.1 packages. A controlled macOS session and
+approval smoke against a localhost mock Clawd endpoint followed; its scope is
 described below. The `0.1.5-rc.3` row was added after re-checking the same four
 public seams (`session/created`, `session/event`, `session/disposed`, and the
 `approval/request` waterfall) plus the optional title and context-pressure
 projections in the published rc.3 artifact; a macOS real-machine run using the
-real Clawd UI followed (see below).
-The `0.2.0-rc.2` row was added after a read-only static audit of the published
-`0.2.0-rc.2` artifact confirmed the same four public seams plus the optional
-title and context-pressure projections, followed by the 2026-10-04 macOS
-real-machine check described below. That check reused the rc.3 bridge generation
-Clawd had already installed: its four bridge files were byte-identical to
-`hooks/dsh-clawd-bridge` at main `fe3e1b01`, but the installer at the time did not
-yet admit `0.2.0-rc.2`, so it was not an install performed by Clawd's installer.
-A later 2026-10-04 run used the `0.2.0-rc.2` generation that Clawd's installer
-produced and passed (see below). In `0.2.0-rc.2` a failed `tool/result` marks
-`isError` on the message rather than on its content items; the bridge accepts
-both shapes.
+real Clawd UI followed (see below). The `0.2.0-rc.2` row was added after a
+read-only static audit of the published `0.2.0-rc.2` artifact confirmed the same
+four public seams plus the optional title and context-pressure projections,
+followed by the 2026-10-04 macOS real-machine check described below. That check
+reused the rc.3 bridge generation Clawd had already installed: its four bridge
+files were byte-identical to `hooks/dsh-clawd-bridge` at main `fe3e1b01`, but
+the installer at the time did not yet admit `0.2.0-rc.2`, so it was not an
+install performed by Clawd's installer. A later 2026-10-04 run used the
+`0.2.0-rc.2` generation that Clawd's installer produced and passed (see below).
+In `0.2.0-rc.2` a failed `tool/result` marks `isError` on the message rather
+than on its content items; the bridge accepts both shapes.
+
+The `0.3.0-rc.2` row was added after a read-only comparison of the upstream
+source at tags `dsh-v0.2.0-rc.2` and `dsh-v0.3.0-rc.2`. The four public seams
+(`session/created`, `session/event`, `session/disposed`, and the
+`approval/request` waterfall), the title and context-pressure projections, the
+profile context name, the browser-half loader, `uiWorkspace.openSession`, and
+the session list are unchanged; the bridge needed no code change. A macOS
+desktop-app run on 2026-12-15 followed (see below).
+
 A version outside every family, or below its family's floor, fails before Clawd
 changes the DSH profile.
 
@@ -104,6 +112,23 @@ creating a card or changing its activity time. If DSH no longer reports both
 operands, Clawd clears the old percentage instead of displaying a stale one.
 The standard completion bell appears when a finished DSH session is unread.
 
+Clicking a desktop-app DSH session raises the window and, with the browser
+half installed, switches to that conversation. The bridge ships `lib/client.js`
+(declared through `exports["./client"]` and `dsh.client`) because only page-side
+code can call the public client service `uiWorkspace.openSession()`. Clawd
+publishes the clicked session id on a loopback SSE endpoint
+(`GET /dsh/focus-stream`) before opening `dsh://open`. The id is the bridge's own
+session id with the `deepseek-harness:` namespace removed. Only the desktop
+window subscribes: the stream requires the exact Origin `dsh-app://app` and a
+loopback Host. Web tabs never subscribe or switch. Each click has a unique
+`clickId`; the page deduplicates replays, and Clawd retains the latest click for
+30 seconds. During cold start the page waits up to 20 seconds for the session
+list to become ready before switching. The browser tries only ports 23333–23337;
+if Clawd is on another port, the click only raises the window. An older DSH that
+never loads the browser half, an unreachable Clawd, or a deleted session also
+leaves the click as a plain window focus. The stream carries no permission or
+write authority.
+
 The quota coin is separate account telemetry. DSH does not currently expose
 a five-hour usage bucket through this plugin's public session APIs, so Clawd
 does not invent a DSH `5h` percentage. DeepSeek's
@@ -128,8 +153,9 @@ mode is enabled; per-session grants are not offered in this experimental release
 
 ## Requirements
 
-- A DSH host version inside a verified family on the same machine: `0.2` at or
-  above `0.2.0-rc.2`, or `0.1` at or above `0.1.0-rc.6`.
+- A DSH host version inside a verified family on the same machine: `0.3` at or
+  above `0.3.0-rc.2`, `0.2` at or above `0.2.0-rc.2`, or `0.1` at or above
+  `0.1.0-rc.6`.
 
 For the `web` profile:
 
@@ -143,8 +169,8 @@ For the DeepSeek Harness desktop app (macOS, Windows):
 
 - macOS: DeepSeek Harness installed in `/Applications` or `~/Applications`.
 - Windows: a per-user install found through the `HKCU` uninstall entry (display
-  name starting with "DeepSeek Harness ") or
-  `%LOCALAPPDATA%\Programs\DeepSeek Harness`.
+  name "DeepSeek Harness" since 0.2.2-alpha.2, "DeepSeek Harness <version>"
+  before that) or `%LOCALAPPDATA%\Programs\DeepSeek Harness`.
 - Windows 11: run Clawd without elevation (not as administrator). An elevated
   process cannot traverse a junction that a non-admin process created, so an
   elevated Clawd may read a plugin installed without elevation as missing. This
@@ -210,6 +236,10 @@ version was assumed at staging because no CLI version probe was available. A
 malformed, foreign, or concurrently replaced reference fails closed, reports its
 exact path, and retains managed generations for manual inspection.
 
+The 0.3 npm package declares Node.js `^24.22.3 || >=26.13.1` in `engines.node`,
+so manual commands pinned to 0.3 must run on a Node.js version that satisfies
+it.
+
 The desktop app never uses `npx` and never gets a manual `npx` command: Clawd
 always drives it through the launcher bundled in the app, and manual npx
 commands and their reference belong to the `web` profile only.
@@ -222,16 +252,21 @@ official CLI to initialize a missing web profile. A running `dsh web` process ma
 need a restart after install or repair to load a new generation; the desktop app
 loads a newly added plugin while it runs, but a plugin update needs a restart.
 
-Upgrading the DSH host and Clawd separately has two paths. When only DSH is
-upgraded and Clawd stays on the same version, startup sync keeps the existing
-generation instead of staging a new one (it reports `generation-conflict`
-internally). The kept generation already contains the bridge files from the
-current Clawd version, but its marker still records the older DSH version. To
-switch to the new contract right away, open **Settings → AI Coding Tools**, click
-**Uninstall** and then **Install** for DeepSeek Harness, and restart any running
-`dsh web`. When Clawd itself is upgraded first and the installed generation was
-staged by an older Clawd version, startup sync replaces that generation
-automatically.
+Upgrading the DSH host and Clawd separately depends on the order. When only DSH
+is upgraded and Clawd stays on the same version, startup sync keeps the
+existing generation instead of staging a new one (it reports
+`generation-conflict` internally). The kept generation already contains the
+bridge files from the current Clawd version, but its marker still records the
+older DSH version. To switch to the new contract right away, open **Settings →
+AI Coding Tools**, click **Uninstall** and then **Install** for DeepSeek
+Harness, and restart any running `dsh web` (or restart the DeepSeek Harness
+desktop app if you use it). When Clawd itself is upgraded first and the
+installed generation was staged by an older Clawd version, startup sync
+replaces that generation automatically. When DSH is upgraded to a new minor
+line that the installed Clawd does not recognize yet, Clawd reports the
+version as unsupported and does not touch the existing generation; after Clawd
+is upgraded to a version that recognizes that minor, startup sync replaces the
+generation.
 
 ### Mutation lock recovery
 
@@ -512,6 +547,31 @@ warnings, and rely on DSH's native web flow whenever Clawd yields no decision.
   not affected. This suggests — but was not reproduced with an actually elevated
   Clawd — that running Clawd as administrator could read plugins installed
   without elevation as missing.
+- On 2026-12-15, a **macOS desktop-app 0.3.0-rc.2 source-run** used macOS 26.6.2
+  on Apple silicon. The DeepSeek Harness desktop app had been updated in-app to
+  `0.3.0-rc.2`, and its bundled launcher's `--version` printed `0.3.0-rc.2`,
+  while the globally npm-installed `@deepseek-ai/dsh` remained `0.2.0-rc.2`;
+  Clawd ran from source with this change that adds the `0.3` family. Before the
+  run, the desktop and web profiles shared one `0.2`-family generation written
+  by Clawd 1.6.0. On Clawd startup, startup sync replaced the desktop profile's
+  generation with a new `0.3`-family generation (marker `installedDshVersion:
+  0.3.0-rc.2`), while the web profile moved to a new `0.2`-family generation
+  because its CLI was still `0.2.0-rc.2`; the old generation was deleted, and
+  Clawd showed the "restart desktop" notice. After restarting the desktop app, a
+  real-model conversation delivered `SessionStart`, `UserPromptSubmit`,
+  `PreToolUse`, `PostToolUse`, and `Stop` over a few prompts, and the Deny step
+  below delivered `PostToolUseFailure`. A read-only `ls` command did not raise
+  an approval; DSH ran it directly. A command writing outside the workspace
+  raised an approval: **Allow** created the file, while **Deny** left the file's
+  size and modification time unchanged and Clawd showed `PostToolUseFailure`.
+  The Session HUD displayed the conversation's title and context occupancy
+  percentage (confirmed visually), and clicking that row in the HUD switched the
+  desktop app to the conversation (confirmed visually). This verifies
+  startup-sync migration, session state, HUD metadata, Allow/Deny, and
+  click-to-switch on the `0.3` desktop app. It did not cover the `0.3` web
+  profile (the global CLI was still `0.2.0-rc.2`, and this machine's Node.js
+  v24.18.0 also does not satisfy the `0.3` npm package's `engines.node`),
+  Windows, a packaged Clawd, Uninstall, or DND.
 - Linux, WSL, remote SSH, macOS packaging, and ARM64 packaging remain
   unverified; so do approvals in the Windows desktop app, the Electron UI on
   Windows, and the HTTP 204/cancellation hand-back.
@@ -522,9 +582,11 @@ warnings, and rely on DSH's native web flow whenever Clawd yields no decision.
   `0.2.0-rc.2`: clicking a desktop session brought the window to the front
   through `dsh://open` with another app in front, when the window was minimized,
   and after it was closed. The launch fallback (used when the protocol cannot be
-  opened) is covered by unit tests only. It does not switch to that specific
-  conversation: DSH has no external session-navigation entry point, so the
-  window shows whatever it was already on. Web sessions remain unfocusable.
+  opened) is covered by unit tests only. That 2026-10-05 validation covered
+  raising the window only. With the browser half installed, clicking also
+  selects the requested conversation through the focus stream; real-device
+  evidence for conversation switching is recorded separately. Web sessions
+  remain unfocusable.
   The launch fallback refuses to start when discovery is not a single verified
   install: two valid installs at different real paths are ambiguous (for example
   a system-wide and a per-user copy), and any candidate it cannot verify also
@@ -541,3 +603,24 @@ warnings, and rely on DSH's native web flow whenever Clawd yields no decision.
   receives no Clawd decision and continues its native flow.
 - Hiding the pet is not DND, so a new approval may still show a bubble. DND
   returns control to DSH without deciding.
+
+
+## DeepSeek 预付余额
+
+在「设置 → AI 编程工具 → DeepSeek Harness → 额度 → 预付余额」粘贴自己的 DeepSeek API key 并连接。
+此功能默认关闭；连接后，只有 DeepSeek Harness 已启用且本机保存了 key 时，才会立即查询并每 5 分钟查询一次。
+余额查询只连接 `api.deepseek.com` 的官方 `/user/balance` 接口，不读取 DSH 或其他软件的凭据。
+key 由系统凭据库加密后保存在本机 `~/.clawd/deepseek-balance-credential.json`，仅主进程解密使用；
+Linux 系统凭据库只有 `basic_text` 时拒绝保存。油表基准单独保存在 `~/.clawd/deepseek-balance-runtime.json`，不含 key。
+API key 也具有调用模型并消费余额的权限，请妥善保管。
+
+余额硬币永远显示剩余：首次余额视为满格；余额比上次增加至少 0.01 时，视为充值并以新余额作为满格。
+断开会停止查询并清掉硬币，但保留本机 key；断开后可再忘记 key。这两个动作都不会撤销 DeepSeek 控制台中的 key。
+401 拒绝状态会与当前 credentialId 一起保存在本机，应用重启或系统唤醒后仍暂停查询。
+更换 key 或重新连接才会解除；忘记 key 会一并移除拒绝记录。其他临时错误保留上次数值并在下个周期自动重试，
+12 分钟没有更新后硬币变灰。
+启动 Clawd 后先显示上次保存的余额；满足查询条件时，约 5 分钟后刷新。
+系统睡眠时暂停，唤醒后满足开关条件就立即查询。首版没有低余额提醒。
+
+桌宠旁最多显示 3 枚，若已经有 3 枚，要到「设置 → 会话 → 在桌宠旁显示」里把 DeepSeek 打开
+（需要先关闭其中一个）；Dashboard 始终显示全部提供方。

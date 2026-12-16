@@ -95,6 +95,8 @@ describe("i18n locales", () => {
         assert.ok(i18n[lang][key].length > 0, `${lang}.${key}`);
       }
       assert.match(i18n[lang].codexHookHealthOptionalNudgeBody, /\/hooks/);
+      // Untrusted Interrupt/SessionEnd hooks leave finished chats in the HUD (#1254).
+      assert.match(i18n[lang].codexHookHealthOptionalNudgeBody, /HUD/);
     }
   });
 
@@ -139,6 +141,30 @@ describe("i18n locales", () => {
 
   it("uses the requested Simplified Chinese desktop-pet recovery wording", () => {
     assert.strictEqual(i18n.zh.bringPetToPrimaryDisplay, "将桌宠拉回主屏");
+  });
+
+  it("localizes packaged update download progress in every supported language", () => {
+    const settingsStrings = loadSettingsI18nStrings();
+    const percentKeys = {
+      runtime: ["updateDownloadingPercent", "updateDownloadProgress"],
+      settings: ["aboutDownloadingUpdate"],
+    };
+    for (const lang of SUPPORTED_LANGS) {
+      const preparing = i18n[lang].updatePreparing;
+      assert.strictEqual(typeof preparing, "string", `${lang}.updatePreparing should exist`);
+      assert.notStrictEqual(preparing, "updatePreparing", `${lang}.updatePreparing must not render as its key`);
+      assert.ok(!preparing.includes("{percent}"), `${lang}.updatePreparing has no percentage to show`);
+
+      for (const key of percentKeys.runtime) {
+        assert.strictEqual(typeof i18n[lang][key], "string", `${lang}.${key} should exist`);
+        assert.notStrictEqual(i18n[lang][key], key, `${lang}.${key} must not render as its key`);
+        assert.deepStrictEqual(placeholders(i18n[lang][key]), ["{percent}"], `${lang}.${key}`);
+      }
+      for (const key of percentKeys.settings) {
+        assert.strictEqual(typeof settingsStrings[lang][key], "string", `Settings ${lang}.${key} should exist`);
+        assert.deepStrictEqual(placeholders(settingsStrings[lang][key]), ["{percent}"], `Settings ${lang}.${key}`);
+      }
+    }
   });
 
   it("localizes idle behavior choices and descriptions in every Settings locale", () => {
@@ -323,6 +349,51 @@ describe("i18n locales", () => {
 
   it("keeps Settings locale keysets aligned with English", () => {
     assertLocaleObjectParity(loadSettingsI18nStrings(), "settings");
+  });
+
+  it("remote ssh deploy log: every locale labels all deployment steps", () => {
+    const strings = loadSettingsI18nStrings();
+    const steps = [
+      "verify", "mkdir", "check-node", "scp", "host-prefix",
+      "install-claude", "install-codex", "install-copilot", "hermes-files",
+      "install-hermes", "remote-shell",
+      "claude-permission", "cli-probe", "codex-monitor", "connect", "deployment-stamp",
+      "dsh-files", "hook-files", "identity", "identity-commit", "install-dsh",
+      "isolated-artifacts", "isolated-wrappers", "layout", "legacy-monitor",
+      "lock", "lock-release", "preflight", "secure-marker",
+    ];
+    for (const lang of SUPPORTED_LANGS) {
+      for (const step of steps) {
+        const key = `remoteSshStep_${step}`;
+        assert.strictEqual(typeof strings[lang][key], "string", `${lang}.${key}`);
+        assert.ok(strings[lang][key].trim(), `${lang}.${key} must not be empty`);
+        assert.notStrictEqual(strings[lang][key], key, `${lang}.${key} must be translated`);
+      }
+    }
+  });
+
+  it("remote ssh deploy log: literal source steps have English labels", () => {
+    const strings = loadSettingsI18nStrings();
+    const srcDir = path.join(ROOT, "src");
+    const steps = new Set();
+    for (const file of fs.readdirSync(srcDir).filter((name) => /^remote-ssh-.*\.js$/.test(name))) {
+      const source = fs.readFileSync(path.join(srcDir, file), "utf8");
+      // Cover literal progress("step", ...) calls and step: "step" fields.
+      // Dynamic names (including tuple-driven steps) are not covered.
+      const patterns = [/\b(?:progress\s*\(\s*|step\s*:\s*)["']([^"'\r\n]+)["']/g];
+      // Only the deploy module's fail(step, ...) emits progress; transport's
+      // fail(reason, ...) reports inspection error codes, not step names.
+      if (file === "remote-ssh-deploy.js") patterns.push(/\bfail\s*\(\s*["']([^"'\r\n]+)["']/g);
+      for (const pattern of patterns) {
+        for (const match of source.matchAll(pattern)) steps.add(match[1]);
+      }
+    }
+    assert.ok(steps.size > 0, "should find literal Remote SSH steps");
+    for (const step of steps) {
+      const key = `remoteSshStep_${step}`;
+      assert.strictEqual(typeof strings.en[key], "string", `${key} must label a source step`);
+      assert.ok(strings.en[key].trim(), `${key} must not be empty`);
+    }
   });
 
   it("DSH remote: every Settings locale explains deployment errors and next steps", () => {
@@ -769,7 +840,6 @@ describe("i18n locales", () => {
       telegramApprovalCompletionOutputFullConfirm: "Clawd incluirá la respuesta final completa del asistente en las notificaciones de finalización de Telegram. Las respuestas pueden contener código, contenido de archivos, rutas u otra información sensible.",
       remoteSshTitle: "Hosts SSH",
       remoteSshFieldAutoStartCodex: "Iniciar la supervisión de respaldo de Codex al conectar",
-      remoteSshErrForwardFailed: "El puerto remoto no está disponible. Inténtalo de nuevo más tarde. Si cambias el puerto de reenvío remoto (23333-23337), ejecuta Desplegar / Reparar hooks antes de conectarte.",
       remoteSshConnectWarnNoDeploy: "Los hooks no están desplegados para este destino. Ejecuta primero Desplegar / Reparar hooks; Conectar permanecerá desactivado hasta que el despliegue esté listo.",
       agentsSubtitle: "Una vez conectada, la mascota sigue el trabajo de la herramienta y muestra sus aprobaciones. Expande una tarjeta para ajustarla.",
       shortcutLabelPetReveal: "Clic en la mascota: Mostrar superposiciones de la mascota",
@@ -783,6 +853,9 @@ describe("i18n locales", () => {
       assert.strictEqual(es[key], value, key);
     }
 
+    assert.ok(es.remoteSshErrForwardFailed.startsWith("El puerto remoto no está disponible. Inténtalo de nuevo más tarde. Si cambias el puerto de reenvío remoto (23333-23337), ejecuta Desplegar / Reparar hooks antes de conectarte."));
+    assert.ok(es.remoteSshErrForwardFailed.endsWith(es.remoteSshGatewayHelp));
+    assert.match(es.remoteSshGatewayHelp, /selecciona.*guarda.*ejecuta/);
     assert.strictEqual(es.remoteSshDeploy, "Desplegar / Reparar hooks");
     for (const key of [
       "remoteSshRuntimeModeChanged",
@@ -810,4 +883,15 @@ describe("i18n locales", () => {
       }
     }
   });
+
+  it("explains selected quota providers without data in every supported language", () => {
+    const strings = loadSettingsI18nStrings();
+    for (const lang of SUPPORTED_LANGS) {
+      const text = strings[lang].quotaRingProviderNoData;
+      assert.strictEqual(typeof text, "string", lang);
+      assert.ok(text.trim(), lang);
+    }
+    assert.strictEqual(strings.zh.quotaRingProviderNoData, "当前没有额度数据。");
+  });
+
 });

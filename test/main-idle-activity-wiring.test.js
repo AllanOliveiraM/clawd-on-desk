@@ -75,6 +75,7 @@ function gateHarness() {
     lowPowerIdlePaused: false,
     idlePaused: false,
     menuOpen: false,
+    _gravity: { isFalling: () => false },
     petWindowRuntime: {
       isDragLocked: () => false,
       isSettingsSizePreviewActive: () => false,

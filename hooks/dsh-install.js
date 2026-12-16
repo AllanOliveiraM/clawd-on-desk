@@ -48,6 +48,11 @@ const BRIDGE_PROTOCOL_VERSION = 1;
 // The family table below is only the admission rule.
 const VERIFIED_DSH_ARTIFACTS = Object.freeze([
   Object.freeze({
+    version: "0.3.0-rc.2",
+    artifact: "@deepseek-ai/dsh@0.3.0-rc.2",
+    integrity: "sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==",
+  }),
+  Object.freeze({
     version: "0.2.0-rc.2",
     artifact: "@deepseek-ai/dsh@0.2.0-rc.2",
     integrity: "sha512-EAJ3gPNcVt/uv8X19PMm9NkVhWgT7xXNMk0UKCVm+IQ5rpSQOcsMUa0HWlnYYVybKMsccjcRB21vVVsaXQ6IdA==",
@@ -80,20 +85,24 @@ const VERIFIED_DSH_ARTIFACTS = Object.freeze([
 // one artifact for it, then adding a family. Preferred family first, so a
 // fresh host-less install stages the first family's newest verified artifact.
 const DSH_VERSION_FAMILIES = Object.freeze([
+  Object.freeze({ family: "0.3", minVersion: "0.3.0-rc.2", range: ">=0.3.0-rc.2 <0.4.0-0" }),
   Object.freeze({ family: "0.2", minVersion: "0.2.0-rc.2", range: ">=0.2.0-rc.2 <0.3.0-0" }),
   Object.freeze({ family: "0.1", minVersion: "0.1.0-rc.6", range: ">=0.1.0-rc.6 <0.2.0-0" }),
 ]);
 
-// Exact-version contracts derived from the artifact list. They are the old
-// "=<version>" shape, kept only to recognize markers written before families
-// and to hash-verify those generations in place.
+// Exact-version contracts for versions Clawd wrote as "=<version>" markers
+// before version families existed. Entries are resolved from the artifact list
+// so integrity stays in one place; do not add future artifacts here.
 const HISTORICAL_DSH_CONTRACTS = Object.freeze(
-  VERIFIED_DSH_ARTIFACTS.map((entry) => Object.freeze({
-    version: entry.version,
-    supportedDshRange: `=${entry.version}`,
-    verifiedDshArtifact: entry.artifact,
-    verifiedDshArtifactIntegrity: entry.integrity,
-  }))
+  ["0.2.0-rc.2", "0.1.5-rc.3", "0.1.5-rc.1", "0.1.1-rc.2", "0.1.0-rc.6"].map((version) => {
+    const entry = VERIFIED_DSH_ARTIFACTS.find((artifact) => artifact.version === version);
+    return Object.freeze({
+      version,
+      supportedDshRange: `=${version}`,
+      verifiedDshArtifact: entry.artifact,
+      verifiedDshArtifactIntegrity: entry.integrity,
+    });
+  })
 );
 
 const PREFERRED_DSH_FAMILY = DSH_VERSION_FAMILIES[0];
@@ -133,6 +142,7 @@ const BRIDGE_SOURCE_FILES = Object.freeze([
   "cordis.patch.yml",
   "lib/index.js",
   "lib/clawd-client.js",
+  "lib/client.js",
 ]);
 
 let mutationTail = Promise.resolve();
@@ -1123,12 +1133,25 @@ function digestBridgeFiles(files, contract = PREFERRED_DSH_CONTRACT) {
   return hash.digest("hex");
 }
 
+// `lib/client.js` (the browser half that switches sessions) was added after the
+// first managed generations shipped. Those installs have no such file, and their
+// ownership marker hashed only the files that existed then. Treating an absent
+// optional file as corruption would report every pre-existing install as
+// unverifiable and block the very upgrade that adds it.
+const OPTIONAL_BRIDGE_FILES = Object.freeze(new Set(["lib/client.js"]));
+
 async function hashBridgeDirectory(packageDir, contract = PREFERRED_DSH_CONTRACT) {
   try {
     const files = [];
     for (const relativePath of BRIDGE_SOURCE_FILES) {
       const filePath = path.join(packageDir, ...relativePath.split("/"));
-      const stat = await fsp.lstat(filePath);
+      let stat;
+      try {
+        stat = await fsp.lstat(filePath);
+      } catch (err) {
+        if (OPTIONAL_BRIDGE_FILES.has(relativePath) && err && err.code === "ENOENT") continue;
+        return null;
+      }
       if (!stat.isFile() || stat.isSymbolicLink()) return null;
       files.push({ relativePath, content: await fsp.readFile(filePath) });
     }
@@ -1143,9 +1166,15 @@ function hashBridgeDirectorySync(fsImpl, packageDir, contract = PREFERRED_DSH_CO
     const files = [];
     for (const relativePath of BRIDGE_SOURCE_FILES) {
       const filePath = path.join(packageDir, ...relativePath.split("/"));
-      const stat = typeof fsImpl.lstatSync === "function"
-        ? fsImpl.lstatSync(filePath)
-        : fsImpl.statSync(filePath);
+      let stat;
+      try {
+        stat = typeof fsImpl.lstatSync === "function"
+          ? fsImpl.lstatSync(filePath)
+          : fsImpl.statSync(filePath);
+      } catch (err) {
+        if (OPTIONAL_BRIDGE_FILES.has(relativePath) && err && err.code === "ENOENT") continue;
+        return null;
+      }
       if (!stat.isFile() || (typeof stat.isSymbolicLink === "function" && stat.isSymbolicLink())) return null;
       files.push({ relativePath, content: fsImpl.readFileSync(filePath) });
     }
@@ -1717,7 +1746,7 @@ const DSH_WINDOWS_REGISTRY_SCRIPT = [
   "  if (Test-Path -LiteralPath $uninstallRoot) {",
   "    foreach ($key in Get-ChildItem -LiteralPath $uninstallRoot) {",
   "      $props = Get-ItemProperty -LiteralPath $key.PSPath",
-  "      if ($props.DisplayName -is [string] -and $props.DisplayName.StartsWith('DeepSeek Harness ')) {",
+  "      if ($props.DisplayName -is [string] -and ($props.DisplayName -eq 'DeepSeek Harness' -or $props.DisplayName.StartsWith('DeepSeek Harness '))) {",
   "        $guid = $key.PSChildName",
   "        $guidInstall = $null",
   "        $guidPath = 'HKCU:\\Software\\' + $guid",
@@ -5353,10 +5382,40 @@ async function syncDeepSeekHarnessIntegration(options = {}) {
   try {
     return await enqueueMutation(async () => {
       const frozen = freezeDshOperationOptions(options);
+      let desktopDiscovery = null;
       if (!(await isDshInstalled(frozen))) {
-        return { status: "skipped", reason: "dsh-not-found", message: "DeepSeek Harness is not installed" };
+        if (typeof frozen.dshInstalled === "boolean") {
+          return { status: "skipped", reason: "dsh-not-found", message: "DeepSeek Harness is not installed" };
+        }
+        // Keep isDshInstalled() scoped to DSH home/CLI for its unit contract;
+        // a found desktop then lets resolveDshTargets classify an unlaunched profile.
+        if (operation === "startup-sync") {
+          // Startup already preheats the Windows registry cache.
+          desktopDiscovery = discoverDshDesktopSync(frozen);
+        }
+        if (!desktopDiscovery || desktopDiscovery.reason === "windows-discovery-pending") {
+          desktopDiscovery = await discoverDshDesktop(frozen);
+        }
+        if (!desktopDiscovery || desktopDiscovery.status !== "found") {
+          if (desktopDiscovery && desktopDiscovery.status === "ambiguous") {
+            return {
+              status: "skipped",
+              reason: "multiple-desktop-installs",
+              message: "Multiple DeepSeek Harness desktop installations were found",
+            };
+          }
+          if (desktopDiscovery && desktopDiscovery.status === "unknown") {
+            return {
+              status: "skipped",
+              reason: "desktop-unverifiable",
+              message: "DeepSeek Harness desktop installation could not be verified",
+            };
+          }
+          return { status: "skipped", reason: "dsh-not-found", message: "DeepSeek Harness is not installed" };
+        }
       }
-      const targets = await resolveDshTargets(frozen, { operation });
+      const targetOptions = desktopDiscovery ? Object.freeze({ ...frozen, desktopDiscovery }) : frozen;
+      const targets = await resolveDshTargets(targetOptions, { operation });
       const run = await runDshTargets(frozen, operation, targets, "sync");
       const entries = [run.web, run.desktop];
       const result = summarizeDshInstallResults(entries);

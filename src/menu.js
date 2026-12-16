@@ -6,6 +6,7 @@ const { keepOutOfTaskbar } = require("./taskbar");
 const { loadTrayNormalIcon } = require("./tray-flash-icon");
 const { createMacDockVisibilityCoordinator } = require("./mac-dock-visibility");
 const { resolveRuntimeDockIconPolicy } = require("./mac-dock-icon-runtime");
+const { MEETING_MODE_DURATIONS_MIN, formatMeetingEndTime } = require("./meeting-mode");
 
 const platform = process.platform;
 const isMac = platform === "darwin";
@@ -13,6 +14,7 @@ const isWin = platform === "win32";
 const isLinux = platform === "linux";
 const MENU_FOCUS_WAIT_MS = 200;
 const MENU_OWNER_HIDE_DELAY_MS = 500;
+const TRAY_TOOLTIP = "Clawd Desktop Pet";
 
 // Login-item / autostart helpers and the openAtLogin write path live in
 // src/login-item.js + main.js's settings-actions effect. menu.js used to
@@ -232,7 +234,7 @@ module.exports = function initMenu(ctx) {
       iconPath: path.join(__dirname, "../assets/icon.png"),
     });
     ctx.tray = new Tray(icon);
-    ctx.tray.setToolTip("Clawd Desktop Pet");
+    ctx.tray.setToolTip(TRAY_TOOLTIP);
     buildTrayMenu();
   }
 
@@ -247,8 +249,45 @@ module.exports = function initMenu(ctx) {
     return macDockVisibility.apply(ctx.showDock);
   }
 
+  // #1382: meeting mode = pet hidden + DND for a fixed time. Inactive, it is a
+  // submenu of durations; active, a single item that ends it and says when it
+  // would end on its own (the tray tooltip carries the same time).
+  function getMeetingModeState() {
+    const state = typeof ctx.getMeetingMode === "function" ? ctx.getMeetingMode() : null;
+    return state && state.active ? state : null;
+  }
+
+  function buildMeetingModeMenuItem() {
+    const state = getMeetingModeState();
+    const transitioning = typeof ctx.getMiniTransitioning === "function" && ctx.getMiniTransitioning();
+    if (state) {
+      return {
+        label: t("meetingModeEnd").replace("{time}", formatMeetingEndTime(state.endsAt, ctx.lang)),
+        enabled: !transitioning,
+        click: () => ctx.endMeetingMode(),
+      };
+    }
+    return {
+      label: t("meetingMode"),
+      enabled: typeof ctx.startMeetingMode === "function" && !transitioning,
+      submenu: MEETING_MODE_DURATIONS_MIN.map((minutes) => ({
+        label: t(`meetingModeFor${minutes}`),
+        click: () => ctx.startMeetingMode(minutes),
+      })),
+    };
+  }
+
+  function syncTrayToolTip() {
+    if (!ctx.tray || typeof ctx.tray.setToolTip !== "function") return;
+    const state = getMeetingModeState();
+    ctx.tray.setToolTip(state
+      ? t("meetingModeTooltip").replace("{time}", formatMeetingEndTime(state.endsAt, ctx.lang))
+      : TRAY_TOOLTIP);
+  }
+
   function buildTrayMenu() {
     if (!ctx.tray) return;
+    syncTrayToolTip();
 
     // Same grouping discipline as the context menu (see joinGroups), adapted
     // for the tray's larger item set: state / noise / work / system / app /
@@ -259,6 +298,7 @@ module.exports = function initMenu(ctx) {
         label: ctx.doNotDisturb ? t("wake") : t("sleep"),
         click: () => ctx.doNotDisturb ? ctx.disableDoNotDisturb() : ctx.enableDoNotDisturb(),
       },
+      buildMeetingModeMenuItem(),
       buildMiniModeMenuItem(),
     ];
 
@@ -353,6 +393,16 @@ module.exports = function initMenu(ctx) {
       { label: t("quit"), click: () => requestAppQuit() },
     ];
 
+    if (ctx.companions) {
+      const { enabled, pets } = ctx.companions.snapshot();
+      const submenu = enabled ? pets.map(pet => ({
+        label: isMac ? pet.name : pet.name.replace(/&/g, "&&"), type: "checkbox", checked: pet.visible,
+        click: item => ctx.companions.action({ op: "visibility", id: pet.id, visible: item.checked }),
+      })) : [];
+      if (submenu.length) submenu.push({ type: "separator" });
+      submenu.push({ label: t("companionsManage"), click: () => ctx.openSettingsWindow({ tab: "companions" }) });
+      appGroup.push({ label: t("companionsTitle"), submenu });
+    }
     const items = joinGroups([stateGroup, noiseGroup, workGroup, systemGroup, appGroup, quitGroup]);
     ctx.tray.setContextMenu(Menu.buildFromTemplate(items));
   }
@@ -428,10 +478,12 @@ module.exports = function initMenu(ctx) {
 
   let ownerHideTimer = null;
 
-  // A menu opened before the owner window gets focus closes at once under
-  // XWayland (measured: 17 ms), so it waits for the focus the owner just asked
-  // for. The timeout keeps the menu working if focus never arrives.
-  function whenOwnerFocused(owner, open) {
+  // A menu opened before the owner window has focus closes within milliseconds
+  // under XWayland, so every other right-click looked like nothing happened.
+  // Wait for the focus just requested; the timeout keeps the menu working if
+  // it never arrives. Giving up is reported to the caller, which is waiting
+  // for the menu to close.
+  function whenOwnerFocused(owner, open, onGiveUp) {
     if (!isLinux || typeof owner.isFocused !== "function" || owner.isFocused()) {
       open();
       return;
@@ -442,8 +494,9 @@ module.exports = function initMenu(ctx) {
       settled = true;
       clearTimeout(timer);
       owner.removeListener("focus", settle);
-      if (owner.isDestroyed()) {
+      if (owner.isDestroyed() || ctx.isQuitting) {
         ctx.menuOpen = false;
+        if (onGiveUp) onGiveUp();
         return;
       }
       open();
@@ -452,10 +505,11 @@ module.exports = function initMenu(ctx) {
     owner.once("focus", settle);
   }
 
-  // Under XWayland, hiding the owner in the same moment the menu closes can
-  // block the main process for 20 s or more, until the GPU process exits.
-  // Measured with real clicks: a few menus froze it at once; 42 with a later
-  // hide did not. Focus still returns to the previous window after the hide.
+  // Under XWayland, hiding the owner in the same moment a focused menu closes
+  // can block the main process for 20 s or more, until the GPU process exits.
+  // The 500 ms delay is an empirical value measured on Ubuntu GNOME 50.1
+  // under XWayland; why it freezes is still unknown (#1336 / #1350). A new
+  // menu reuses the owner that is still up.
   function cancelOwnerHide() {
     if (ownerHideTimer === null) return;
     clearTimeout(ownerHideTimer);
@@ -474,12 +528,15 @@ module.exports = function initMenu(ctx) {
     }, MENU_OWNER_HIDE_DELAY_MS);
   }
 
-  function popupMenuAt(menu) {
-    if (ctx.menuOpen) return;
+  // Opens a menu from the focusable owner window: the owner is moved to the cursor, shown and
+  // focused, and put away again once the menu closes. onClosed runs after that; onGivenUp runs
+  // instead when opening is given up while waiting for focus. Returns whether the menu was
+  // handed over.
+  function openMenuFromOwner(menu, { onClosed, onGivenUp }) {
+    if (ctx.menuOpen) return false;
     cancelOwnerHide();
-    afterMenuClose = null;
     const owner = ensureContextMenuOwner();
-    if (!owner) return;
+    if (!owner) return false;
 
     const cursor = screen.getCursorScreenPoint();
     owner.setBounds({ x: cursor.x, y: cursor.y, width: 1, height: 1 });
@@ -493,6 +550,25 @@ module.exports = function initMenu(ctx) {
       callback: () => {
         ctx.menuOpen = false;
         if (owner && !owner.isDestroyed()) hideOwnerAfterMenu(owner);
+        onClosed();
+      },
+    }), onGivenUp);
+    return true;
+  }
+
+  // Opens a menu from the owner window and nothing else: the main pet window is not raised
+  // and no drag lock is released. onClose runs once the menu is closed or given up.
+  function popupMenuFromOwner(menu, onClose) {
+    return openMenuFromOwner(menu, { onClosed: onClose, onGivenUp: onClose });
+  }
+
+  // The main pet's menu. Its close work restores the main pet; when opening is given up the
+  // menu never showed, so there is nothing to restore.
+  function popupMenuAt(menu) {
+    if (ctx.menuOpen) return;
+    afterMenuClose = null;
+    openMenuFromOwner(menu, {
+      onClosed: () => {
         // #1260 backstop: the normal renderer path ends any active drag
         // before asking for this menu, so a lock still held at close time
         // was stranded by the menu's modal loop swallowing the closing
@@ -526,7 +602,7 @@ module.exports = function initMenu(ctx) {
         afterMenuClose = null;
         if (pending) pending();
       },
-    }));
+    });
   }
 
   function buildDisplaySubmenu(displays = screen.getAllDisplays()) {
@@ -568,6 +644,8 @@ module.exports = function initMenu(ctx) {
     ctx.syncHitWin();
     ctx.repositionBubbles();
     ctx.flushRuntimeStateToPrefs();
+    // Gravity on: the centered pet drops to the floor of that display.
+    if (typeof ctx.startGravityFall === "function") ctx.startGravityFall();
   }
 
   // Spec 2026-11-04 §2: null unless this right-click qualifies for the test
@@ -609,6 +687,7 @@ module.exports = function initMenu(ctx) {
         label: ctx.doNotDisturb ? t("wake") : t("sleep"),
         click: () => ctx.doNotDisturb ? ctx.disableDoNotDisturb() : ctx.enableDoNotDisturb(),
       },
+      buildMeetingModeMenuItem(),
     ];
 
     const workGroup = [
@@ -707,8 +786,9 @@ module.exports = function initMenu(ctx) {
 
   function resizeWindow(sizeKey, options = {}) {
     // Some size commits have no preview protection (for example the displayed
-    // percentage reset), so stop any walk before it can restore its old size.
+    // percentage reset), so stop any walk or fall before it restores the old size.
     if (typeof ctx.cancelRoam === "function") ctx.cancelRoam();
+    if (typeof ctx.cancelGravityFall === "function") ctx.cancelGravityFall();
     const mode = options.mode || (options.persist === false ? "preview" : "commit");
     const persist = mode !== "preview";
     // Setter routes through controller.applyUpdate("size", ...) — subscriber
@@ -748,6 +828,7 @@ module.exports = function initMenu(ctx) {
     applyDockVisibility,
     ensureContextMenuOwner,
     popupMenuAt,
+    popupMenuFromOwner,
     showPetContextMenu,
     resizeWindow,
     requestAppQuit,

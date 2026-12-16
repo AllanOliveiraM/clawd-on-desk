@@ -3,6 +3,7 @@ const { readCodexClientEphemeral } = require("./codex-session-persistence");
 
 const path = require("path");
 const { resolveSessionIdentity } = require("./session-key");
+const { codexProfileIdentity, resolveExtraCodexHookProfile } = require("./codex-profiles");
 const { normalizeOpencodeAttachUrl } = require("./opencode-attach-target");
 const {
   assessSessionAutomationIdentity,
@@ -48,6 +49,30 @@ const {
 const { resolveCodexOfficialHookState } = require("./server-codex-official-turns");
 const { normalizeClaudePhaseId, normalizeClaudeBatchToolUseIds } = require("../hooks/claude-tool-batch");
 const { normalizeTranscriptPath } = require("./transcript-path");
+const { normalizeClaudeConfigDir } = require("../hooks/claude-config-dirs");
+
+// CLAUDE_CONFIG_DIR as the Claude hook saw it. Remote and WSL hosts report
+// their own paths, so accept either path flavour; it is only used as a label.
+function normalizeReportedClaudeConfigDir(value) {
+  return normalizeClaudeConfigDir(value, { platform: "linux" })
+    || normalizeClaudeConfigDir(value, { platform: "win32" });
+}
+
+// Mirrors hooks/clawd-hook.js normalizeClaudeEntrypoint: both ends accept only
+// a short opaque token, so a malformed value is dropped instead of stored.
+// Keep the allowlist and length in sync with the hook side.
+const CLAUDE_ENTRYPOINT_MAX_LENGTH = 64;
+const CLAUDE_ENTRYPOINT_RE = /^[A-Za-z0-9._-]+$/;
+
+function normalizeClaudeEntrypoint(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > CLAUDE_ENTRYPOINT_MAX_LENGTH || !CLAUDE_ENTRYPOINT_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 const { normalizeQuotaGroup } = require("../hooks/quota-bucket");
 const { ANTIGRAVITY_QUOTA_FIELDS } = require("../hooks/antigravity-context-usage");
 const { CLAUDE_QUOTA_FIELDS } = require("../hooks/claude-rate-limits");
@@ -327,6 +352,7 @@ function handleStatePost(req, res, options) {
       const trustedProfileId = remoteProfile && typeof remoteProfile.profileId === "string"
         ? remoteProfile.profileId
         : "local";
+      const codexProfile = resolveExtraCodexHookProfile(ctx, data, { agentId, remoteProfile, wslSourced });
       const sessionAutomationIdentity = assessSessionAutomationIdentity({
         agentId,
         channel: "state",
@@ -379,7 +405,9 @@ function handleStatePost(req, res, options) {
       // as `default` so Kiro's cwd-scoped aliases and existing UI contracts do
       // not acquire the internal namespace.
       if (!session_id) session_id = `${agentId}:default`;
-      const sessionIdentity = resolveSessionIdentity(session_id, trustedProfileId, "default");
+      const sessionIdentity = codexProfile
+        ? codexProfileIdentity(session_id, codexProfile, "default")
+        : resolveSessionIdentity(session_id, trustedProfileId, "default");
       const rawStateSessionId = usesBuiltInDefaultStateBucket
         ? "default"
         : sessionIdentity.rawSessionId;
@@ -390,6 +418,8 @@ function handleStatePost(req, res, options) {
       const wslDistro = typeof data.wsl_distro === "string" && data.wsl_distro.trim()
         ? data.wsl_distro.trim()
         : null;
+      const claudeConfigDir = normalizeReportedClaudeConfigDir(data.claude_config_dir);
+      const claudeEntrypoint = normalizeClaudeEntrypoint(data.claude_entrypoint);
       const headless = data.headless === true;
       const platform = typeof data.platform === "string" && data.platform.trim()
         ? data.platform.trim()
@@ -482,6 +512,8 @@ function handleStatePost(req, res, options) {
       const sessionTitleFromPrompt =
         sessionTitle !== null && data.session_title_from_prompt === true;
       const contextUsage = normalizeContextUsage(data.context_usage);
+      // DeepSeek balance is owned by the local API-key runtime. Deliberately
+      // exclude deepseek_quota/deepseekQuota from HTTP ingress, even on localhost.
       const antigravityQuota = normalizeAntigravityQuota(data.antigravity_quota);
       const claudeQuota = normalizeClaudeQuota(data.claude_quota);
       const codexQuota = normalizeCodexQuota(data.codex_quota);
@@ -528,6 +560,11 @@ function handleStatePost(req, res, options) {
       const codexClientEphemeral = readCodexClientEphemeral(data,
         agentId === "codex" && hookSource === "codex-official"
         && trustedProfileId === "local" && !host && !wslDistro);
+      // Only distinguishes an IDE conversation from a terminal; app ownership
+      // is verified at click time from the live process.
+      const codebuddyClient = agentId === "codebuddy" && typeof data.codebuddy_client === "string" && data.codebuddy_client.trim()
+        ? data.codebuddy_client.trim().slice(0, 64)
+        : null;
       const attachMetadata = agentId === "opencode" && hookSource === "opencode-plugin"
         && trustedProfileId === "local" && !host && !wslDistro && !headless
         && Object.hasOwn(data, "opencode_attach_url")
@@ -638,13 +675,17 @@ function handleStatePost(req, res, options) {
       const acceptedClaudeQuota = localClaudeStatuslineMetadataAllowed ? claudeQuota : null;
       if (typeof ctx.updateAccountQuota === "function"
         && (antigravityQuota || acceptedClaudeQuota || codexQuota || codexSparkQuota)) {
-        const quotaSource = trustedProfileId === "local" ? host : `remote:${trustedProfileId}`;
+        const quotaSource = codexProfile
+          ? codexProfile.quotaSource
+          : (trustedProfileId === "local" ? host : `remote:${trustedProfileId}`);
         ctx.updateAccountQuota(quotaSource, {
           antigravityQuota,
           claudeQuota: acceptedClaudeQuota,
           codexQuota,
           ...(codexSparkQuota ? { codexSparkQuota } : {}),
-          ...(trustedProfileId === "local" ? {} : { displayHost: host }),
+          ...(codexProfile
+            ? { displayHost: codexProfile.label }
+            : (trustedProfileId === "local" ? {} : { displayHost: host })),
         });
       }
       // Local Codex archive lifecycle (#655): once the local task's rollout is
@@ -662,6 +703,7 @@ function handleStatePost(req, res, options) {
         && ctx.shouldSuppressCodexArchive(sessionIdentity.rawSessionId, {
           agentId,
           profileId: trustedProfileId,
+          ...(codexProfile ? { codexProfileId: codexProfile.id } : {}),
           host,
           wslDistro,
         });
@@ -699,6 +741,7 @@ function handleStatePost(req, res, options) {
             host,
             codexOriginator,
             codexSource,
+            ...(codexProfile ? { codexProfileId: codexProfile.id } : {}),
           });
         if (!shown) {
           res.writeHead(204, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
@@ -1216,9 +1259,12 @@ function handleStatePost(req, res, options) {
             ...(recapBoundary ? { recapBoundary } : {}),
             ...((recapIsSubagent || codexHookState.headless === true) ? { recapIsSubagent: true } : {}),
             profileId: sessionIdentity.profileId,
+            ...(codexProfile ? { codexProfileId: codexProfile.id, codexProfileLabel: codexProfile.label } : {}),
             rawSessionId: rawStateSessionId,
             host,
             wslDistro,
+            ...(agentId === "claude-code" && claudeConfigDir ? { claudeConfigDir } : {}),
+            ...(agentId === "claude-code" && claudeEntrypoint ? { claudeEntrypoint } : {}),
             headless: headless || codexHookState.headless === true,
             platform,
             model,
@@ -1226,6 +1272,7 @@ function handleStatePost(req, res, options) {
             codexOriginator,
             codexSource,
             dshCarrier,
+            ...(codebuddyClient ? { codebuddyClient } : {}),
             ghosttyTerminalId,
             displayHint: display_svg,
             sessionTitle,

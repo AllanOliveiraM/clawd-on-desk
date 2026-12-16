@@ -1785,6 +1785,15 @@ function loadAgentsTabForTest({
           rowStartWithClaude: "Start with Claude Code",
           rowStartWithClaudeDesc: "Launches Clawd when a Claude Code session starts.",
           rowStartWithClaudeDisabledDesc: "Requires automatic Claude hook management.",
+          rowClaudeConfigDirs: "Claude config folders",
+          rowClaudeConfigDirsDesc: "Clawd installs its hooks in every folder listed here.",
+          claudeConfigDirAdd: "Add folder…",
+          claudeConfigDirRemove: "Remove",
+          claudeConfigDirPrimary: "Folder Clawd was started with",
+          claudeConfigDirMissing: "Folder not found",
+          claudeConfigDirLabelPlaceholder: "Label",
+          claudeConfigDirLabelAria: "Label for {dir}",
+          toastClaudeConfigDirAdded: "Hooks installed in the Claude config folder",
           rowClaudeQuotaCollection: "Read local Claude quota and context usage",
           rowClaudeQuotaCollectionDesc: "Claude quota desc",
           rowCodexHookHealthNotify: "Warn me when the approval hook stops working",
@@ -1857,6 +1866,19 @@ function loadAgentsTabForTest({
           agentIntegrationWorking: "Working",
           agentIntegrationUninstallConfirm: "Confirm uninstall",
           agentIntegrationInstallSkipped: "No local installation was found for {agents}.",
+          agentIntegrationInstallSkippedWithReason: "{agents} skipped: {detail}",
+          agentIntegrationInstallSkippedDetectorConflict: "Detected locally, but installer skipped {agents}: {detail}",
+          agentInstallSkippedDshDesktopUninitialized: "Open the DeepSeek Harness desktop app once to initialize its profile, then try Install again.",
+          agentInstallSkippedInstallerNotFound: "Clawd detected this tool locally, but the installer did not find an active profile or CLI to attach to.",
+          agentInstallSkippedTargetWebNotUsed: "not in use",
+          agentInstallSkippedTargetDesktopUninitialized: "profile not initialized",
+          agentInstallSkippedTargetDesktopNotInstalled: "app not installed",
+          agentInstallSkippedDetectedSource: "Detected via: {source}",
+          agentInstallSkippedDetectorDesktopApp: "desktop app installation",
+          agentInstallSkippedDetectorCommand: "CLI command on PATH",
+          agentInstallSkippedDetectorParentDir: "local data folder",
+          agentInstallSkippedDetectorCustomPath: "configured path",
+          agentInstallSkippedDetectorGeneric: "local files",
           agentListSeparator: ", ",
           agentCleanupHintTitle: "Review missing local agents",
           agentCleanupHintDesc: "Missing local installs for {agents}.",
@@ -1868,6 +1890,8 @@ function loadAgentsTabForTest({
           toastAgentIntegrationUninstalled: "Integration uninstalled.",
           toastAgentInstallHintInstalled: "Recommended integrations installed.",
           toastAgentInstallHintSkipped: "No local installation was found for {agents}.",
+          toastAgentInstallHintSkippedDetailed: "Skipped {agents}. See details under each tool.",
+          toastAgentInstallHintPartialSkippedDetailed: "{success} installed. Skipped {agents} (see details below).",
           toastAgentInstallHintPartialSkipped: "{success} installed. Skipped {agents}.",
           toastAgentInstallHintPartial: "{success} installed, {failed} failed: {message}",
           toastAgentCleanupHintRemoved: "Missing integrations removed.",
@@ -4644,7 +4668,10 @@ describe("settings renderer browser environment", () => {
     assert.ok(portPicker, "remote forward port should use the shared Settings picker");
     const portHint = portPicker.parentNode.querySelector(".remote-ssh-field-hint");
     assert.ok(portHint, "remote forward port should explain its availability requirement");
-    assert.equal(portHint.textContent, "Listening port on the remote host. Choose a port that is not already in use.");
+    assert.equal(
+      portHint.textContent,
+      "Loopback port on the remote host used by reverse forwarding or Jump host mode. It is not exposed publicly; choose another value if it is occupied.",
+    );
     assert.equal(getSelectedPickerValue(portPicker), "23333");
     choosePickerOption(portPicker, "23336");
 
@@ -4818,6 +4845,111 @@ describe("settings renderer browser environment", () => {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(clearCalls, 1);
     assert.strictEqual(harness.content.querySelector(".about-update-error-card"), null);
+  });
+
+  function useAboutUpdateStrings(harness) {
+    const strings = {
+      aboutCheckForUpdates: "Check for Updates",
+      aboutCheckingForUpdates: "Checking...",
+      aboutDownloadingUpdate: "Downloading {percent}%",
+    };
+    harness.core.helpers.t = (key) => (key in strings ? strings[key] : key);
+  }
+
+  it("shows the download percentage on the About update button while an update downloads", async () => {
+    const harness = loadAboutTabForTest({
+      aboutInfo: { updateCheckSnapshot: { state: "downloading", version: "1.1.0", percent: 42 } },
+    });
+    useAboutUpdateStrings(harness);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const button = harness.content.querySelector(".about-check-update-btn");
+    assert.equal(button.textContent, "Downloading 42%");
+    assert.equal(button.disabled, true);
+    assert.equal(button.classList.contains("checking"), false, "a download is not a check");
+
+    const apply = harness.core.tabs.about.applyUpdateCheckStatus;
+    assert.equal(apply({ state: "downloading", version: "1.1.0", percent: 0 }), true);
+    assert.equal(button.textContent, "Downloading 0%");
+
+    apply({ state: "downloading", version: "1.1.0", percent: 100 });
+    assert.equal(button.textContent, "Downloading 100%");
+
+    // A download that has not reported a percentage keeps the default label.
+    apply({ state: "downloading", version: "1.1.0" });
+    assert.equal(button.textContent, "Check for Updates");
+    assert.equal(button.disabled, true);
+
+    apply({ state: "downloading", version: "1.1.0", percent: 42 });
+    for (const state of ["ready", "error", "up-to-date", "idle"]) {
+      apply({ state });
+      assert.equal(button.textContent, "Check for Updates", state);
+      assert.equal(button.disabled, false, state);
+    }
+  });
+
+  it("does not restart an update check from the About update hint while busy", async () => {
+    let checkCalls = 0;
+    const harness = loadAboutTabForTest({
+      aboutInfo: {
+        pendingUpdateVersion: "1.1.0",
+        updateCheckSnapshot: { state: "downloading", percent: 42 },
+      },
+      checkForUpdates: async () => {
+        checkCalls += 1;
+        return { state: "up-to-date", version: "1.0.0" };
+      },
+    });
+    useAboutUpdateStrings(harness);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const button = harness.content.querySelector(".about-check-update-btn");
+    const hint = harness.content.querySelector(".about-update-hint");
+    assert.ok(hint);
+    assert.equal(button.textContent, "Downloading 42%");
+
+    hint.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 0, "a click during a download must not start a check");
+    assert.equal(button.textContent, "Downloading 42%", "the label must not flash the checking text");
+    assert.equal(button.classList.contains("checking"), false);
+
+    harness.core.tabs.about.applyUpdateCheckStatus({ state: "checking" });
+    hint.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 0, "a click during a check must not start another one");
+    assert.equal(button.textContent, "Checking...");
+
+    harness.core.tabs.about.applyUpdateCheckStatus({ state: "idle" });
+    hint.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 1, "the hint starts a check once idle");
+  });
+
+  it("restores the About update button when the update check fails to reach the main process", async () => {
+    let checkCalls = 0;
+    const harness = loadAboutTabForTest({
+      aboutInfo: { pendingUpdateVersion: "1.1.0" },
+      checkForUpdates: async () => {
+        checkCalls += 1;
+        throw new Error("fixture update IPC failure");
+      },
+    });
+    useAboutUpdateStrings(harness);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const button = harness.content.querySelector(".about-check-update-btn");
+    button.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(checkCalls, 1);
+    assert.equal(button.textContent, "Check for Updates", "a failed check must not leave the button on checking");
+    assert.equal(button.disabled, false);
+    assert.equal(button.classList.contains("checking"), false);
+
+    harness.content.querySelector(".about-update-hint").dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 2, "the hint can start another check after a failure");
   });
 
   it("keeps every Telegram retirement gate string in all supported languages", () => {
@@ -14394,9 +14526,7 @@ describe("settings renderer browser environment", () => {
     assert.strictEqual(harness.getSwitchMeta("quotaMergeSources").row.style.display, "");
   });
 
-  it("lets the user pick which providers draw beside the pet, hiding by exception", async () => {
-    // The cluster caps at four coins and the renderer takes the first four in
-    // provider order, so without this the user has no say over which survive.
+  it("lets the user materialize actual providers through the selection command", async () => {
     const updateCalls = [];
     const harness = loadGeneralTabForTest({
       tab: "sessions",
@@ -14404,12 +14534,12 @@ describe("settings renderer browser environment", () => {
       settingsAPI: {
         getQuotaSourceCount: async () => 1,
         getQuotaRingProviders: async () => ([
-          { key: "claudeQuota", label: "Claude", hidden: false },
-          { key: "codexQuota", label: "Codex", hidden: true },
-          { key: "kimiQuota", label: "Kimi", hidden: false },
+          { key: "claudeQuota", label: "Claude", shown: true, coinCount: 1, shownCoinCount: 1 },
+          { key: "codexQuota", label: "Codex", shown: false, coinCount: 1, shownCoinCount: 0 },
+          { key: "kimiQuota", label: "Kimi", shown: true, coinCount: 1, shownCoinCount: 1 },
         ]),
-        update: (key, value) => {
-          updateCalls.push({ key, value });
+        command: (action, payload) => {
+          updateCalls.push({ action, payload: JSON.parse(JSON.stringify(payload)) });
           return Promise.resolve({ status: "ok" });
         },
       },
@@ -14426,28 +14556,25 @@ describe("settings renderer browser environment", () => {
       rows.map((row) => row.dataset.providerKey),
       ["claudeQuota", "codexQuota", "kimiQuota"]
     );
-    // The switch reads as "shown", the stored preference records what is hidden.
+    // Switches reflect the actual visible set, including the automatic cap.
     const switches = rows.map((row) => row.querySelector(".switch"));
     assert.strictEqual(switches[0].classList.contains("on"), true, "Claude draws");
     assert.strictEqual(switches[1].classList.contains("on"), false, "Codex is hidden");
     assert.strictEqual(switches[2].classList.contains("on"), true, "Kimi draws");
 
-    // Hiding one appends to the list rather than replacing it, or turning off a
-    // second provider would quietly bring the first one back.
+    // The first toggle passes the visible providers, not all unhidden providers.
     switches[2].eventListeners.click[0]();
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepStrictEqual(updateCalls, [
-      { key: "quotaRingHiddenProviders", value: ["codexQuota", "kimiQuota"] },
+      { action: "setQuotaRingProviderShown", payload: { key: "kimiQuota", shown: false, currentShownProviders: ["claudeQuota", "kimiQuota"] } },
     ]);
 
     // Re-showing removes only that key.
     updateCalls.length = 0;
     switches[1].eventListeners.click[0]();
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepStrictEqual(updateCalls, [
-      { key: "quotaRingHiddenProviders", value: [] },
+      { action: "setQuotaRingProviderShown", payload: { key: "codexQuota", shown: true, currentShownProviders: ["claudeQuota"] } },
     ]);
   });
 
@@ -14466,11 +14593,11 @@ describe("settings renderer browser environment", () => {
         snapshot: makeGeneralSnapshot({ quotaRingHiddenProviders: ["codexQuota"] }),
         settingsAPI: {
           getQuotaRingProviders: async () => ([
-            { key: "codexQuota", label: "Codex" },
-            { key: "kimiQuota", label: "Kimi" },
+            { key: "codexQuota", label: "Codex", shown: false, coinCount: 1, shownCoinCount: 0 },
+            { key: "kimiQuota", label: "Kimi", shown: true, coinCount: 1, shownCoinCount: 1 },
           ]),
-          update: (key, value) => {
-            calls.push({ key, value });
+          command: (action, payload) => {
+            calls.push({ action, payload: JSON.parse(JSON.stringify(payload)) });
             return calls.length === 1 ? scenario.reply() : Promise.resolve({ status: "ok" });
           },
         },
@@ -14495,11 +14622,214 @@ describe("settings renderer browser environment", () => {
       sw.dispatchEvent({ type: "click" });
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(calls.length, 2, "the same mounted control must allow retry");
-      assert.deepStrictEqual(calls[1], { key: "quotaRingHiddenProviders", value: ["codexQuota", "kimiQuota"] });
+      assert.deepStrictEqual(calls[1], { action: "setQuotaRingProviderShown", payload: { key: "kimiQuota", shown: false, currentShownProviders: ["kimiQuota"] } });
       assert.equal(sw.getAttribute("aria-checked"), "false");
       assert.equal(sw.getAttribute("aria-busy"), "false", "success must not depend on receiving a broadcast");
     });
   }
+
+  it("disables off providers at three coins and refreshes sources without reopening", async () => {
+    const providers = [
+      { key: "claudeQuota", label: "Claude", shown: true, coinCount: 2, shownCoinCount: 2 },
+      { key: "codexQuota", label: "Codex", shown: true, coinCount: 1, shownCoinCount: 1 },
+      { key: "kimiQuota", label: "Kimi", shown: false, coinCount: 1, shownCoinCount: 0 },
+    ];
+    const calls = [];
+    const harness = loadGeneralTabForTest({ tab: "sessions",
+      snapshot: makeGeneralSnapshot({ quotaRingShownProviders: ["claudeQuota", "codexQuota"] }),
+      settingsAPI: { getQuotaRingProviders: async () => providers,
+        command: (action, payload) => { calls.push({ action, payload: JSON.parse(JSON.stringify(payload)) }); return { status: "ok" }; } },
+    });
+    harness.renderContent();
+    await new Promise(resolve => setImmediate(resolve));
+    const block = harness.content.querySelector(".quota-ring-providers");
+    const switches = () => block.querySelectorAll(".quota-ring-provider-row").map(row => row.querySelector(".switch"));
+    assert.strictEqual(switches()[2].getAttribute("aria-disabled"), "true");
+    assert.strictEqual(block.querySelector(".quota-ring-providers-limit").style.display, "");
+    switches()[2].dispatchEvent({ type: "click" });
+    assert.strictEqual(calls.length, 0);
+    switches()[1].dispatchEvent({ type: "click" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(switches()[2].getAttribute("aria-disabled"), "false", "turning off frees a coin");
+    assert.strictEqual(switches()[1].getAttribute("aria-checked"), "false", "vacancy stays empty");
+    harness.core.tabs.sessions.applyQuotaRingProviders([
+      { key: "antigravityQuota", label: "Antigravity", shown: false, coinCount: 2, shownCoinCount: 0 },
+      { ...providers[0] }, { ...providers[1], shown: false, shownCoinCount: 0 }, providers[2],
+    ]);
+    assert.strictEqual(switches().length, 4, "new source appears on the mounted page");
+    assert.strictEqual(switches()[0].getAttribute("aria-checked"), "false");
+    assert.strictEqual(switches()[0].getAttribute("aria-disabled"), "true", "two-source provider cannot exceed the remaining coin budget");
+    assert.strictEqual(calls.length, 1, "source changes never select a provider");
+    harness.core.tabs.sessions.applyQuotaRingProviders([providers[2]]);
+    assert.strictEqual(block.style.display, "none", "one remaining provider hides the block");
+    assert.strictEqual(block.querySelectorAll(".quota-ring-provider-row").length, 0);
+  });
+
+  it("lets absent selected providers release a full manual selection", async () => {
+    const geometry = require("../src/quota-ring-geometry");
+    const { commandRegistry } = require("../src/settings-actions");
+    const saved = { quotaRingShownProviders: ["antigravityQuota", "claudeQuota", "codexQuota"] };
+    const quota = { accountQuota: [{
+      claudeQuota: { group: { claudeFiveHour: { usedPercent: 10 } } },
+      kimiQuota: { group: { kimiWeekly: { usedPercent: 10 } } },
+    }] };
+    const harness = loadGeneralTabForTest({ tab: "sessions",
+      snapshot: makeGeneralSnapshot(saved),
+      settingsAPI: {
+        getQuotaRingProviders: async () => geometry.listQuotaRingProviders(quota, [], saved.quotaRingShownProviders),
+        command: async (_name, payload) => {
+          const result = commandRegistry.setQuotaRingProviderShown(payload, { snapshot: saved });
+          if (result.commit) Object.assign(saved, result.commit);
+          return result;
+        },
+      },
+    });
+    harness.renderContent();
+    await new Promise(resolve => setImmediate(resolve));
+    const block = harness.content.querySelector(".quota-ring-providers");
+    const rows = () => block.querySelectorAll(".quota-ring-provider-row");
+    const row = key => rows().find(entry => entry.dataset.providerKey === key);
+    assert.strictEqual(rows().length, 4);
+    assert.strictEqual(row("antigravityQuota").querySelector(".switch").getAttribute("aria-checked"), "true");
+    assert.strictEqual(row("antigravityQuota").querySelector(".switch").getAttribute("aria-disabled"), "false");
+    assert.ok(row("antigravityQuota").querySelector(".quota-ring-provider-no-data"));
+    assert.strictEqual(row("kimiQuota").querySelector(".switch").getAttribute("aria-disabled"), "true");
+    assert.strictEqual(block.querySelector(".quota-ring-providers-limit").style.display, "");
+    row("antigravityQuota").querySelector(".switch").dispatchEvent({ type: "click" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(row("antigravityQuota").querySelector(".switch").getAttribute("aria-checked"), "false");
+    assert.strictEqual(row("kimiQuota").querySelector(".switch").getAttribute("aria-disabled"), "false");
+    row("kimiQuota").querySelector(".switch").dispatchEvent({ type: "click" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(Array.from(saved.quotaRingShownProviders), ["claudeQuota", "codexQuota", "kimiQuota"]);
+  });
+
+  for (const changed of [false, true]) {
+    it(`keeps a pending toggle after ${changed ? "changed" : "identical"} provider pushes and a delayed success`, async () => {
+      let resolveSave;
+      const providers = ["claudeQuota", "kimiQuota"].map(key => ({ key, shown: true, coinCount: 1, shownCoinCount: 1 }));
+      const harness = loadGeneralTabForTest({ tab: "sessions", snapshot: makeGeneralSnapshot({}),
+        settingsAPI: { getQuotaRingProviders: async () => providers,
+          command: () => new Promise(resolve => { resolveSave = resolve; }) },
+      });
+      harness.renderContent();
+      await new Promise(resolve => setImmediate(resolve));
+      const block = harness.content.querySelector(".quota-ring-providers");
+      const currentSwitch = () => block.querySelectorAll(".quota-ring-provider-row")[1].querySelector(".switch");
+      currentSwitch().dispatchEvent({ type: "click" });
+      await Promise.resolve();
+      const pushed = changed ? providers.map(provider => ({ ...provider, coinCount: 2 })) : providers;
+      harness.core.tabs.sessions.applyQuotaRingProviders(pushed);
+      assert.strictEqual(currentSwitch().getAttribute("aria-checked"), "false", "pushes preserve pending intent");
+      resolveSave({ status: "ok" });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.strictEqual(currentSwitch().getAttribute("aria-checked"), "false", "success preserves the committed toggle");
+      assert.strictEqual(currentSwitch().getAttribute("aria-busy"), "false");
+    });
+  }
+
+  it("shows the provider limit hint only when an off switch is blocked", async () => {
+    const providers = ["antigravityQuota", "claudeQuota", "codexQuota"].map(key => ({
+      key, shown: true, coinCount: 1, shownCoinCount: 1,
+    }));
+    const harness = loadGeneralTabForTest({ tab: "sessions", snapshot: makeGeneralSnapshot({}),
+      settingsAPI: { getQuotaRingProviders: async () => providers },
+    });
+    harness.renderContent();
+    await new Promise(resolve => setImmediate(resolve));
+    const block = harness.content.querySelector(".quota-ring-providers");
+    const hint = block.querySelector(".quota-ring-providers-limit");
+    assert.strictEqual(hint.style.display, "none", "three enabled providers are not an error");
+    harness.core.tabs.sessions.applyQuotaRingProviders([
+      ...providers, { key: "kimiQuota", shown: false, coinCount: 1, shownCoinCount: 0 },
+    ]);
+    assert.strictEqual(hint.style.display, "");
+    harness.core.tabs.sessions.applyQuotaRingProviders([
+      { ...providers[0], coinCount: 2, shownCoinCount: 2 },
+      { key: "kimiQuota", shown: false, coinCount: 2, shownCoinCount: 0 },
+    ]);
+    assert.strictEqual(hint.style.display, "", "a two-source provider can exceed a partially filled budget");
+  });
+
+  it("keeps successive manual toggles consistent before settings broadcasts arrive", async () => {
+    const keys = ["claudeQuota", "codexQuota", "kimiQuota"];
+    const harness = loadGeneralTabForTest({ tab: "sessions",
+      snapshot: makeGeneralSnapshot({ quotaRingShownProviders: keys }),
+      settingsAPI: { getQuotaRingProviders: async () => keys.map(key => ({ key, shown: true, coinCount: 1, shownCoinCount: 1 })),
+        command: async () => ({ status: "ok" }) },
+    });
+    harness.renderContent();
+    await new Promise(resolve => setImmediate(resolve));
+    const switches = harness.content.querySelectorAll(".quota-ring-provider-row").map(row => row.querySelector(".switch"));
+    switches[1].dispatchEvent({ type: "click" });
+    await new Promise(resolve => setImmediate(resolve));
+    switches[2].dispatchEvent({ type: "click" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(switches[0].getAttribute("aria-checked"), "true");
+    assert.strictEqual(switches[1].getAttribute("aria-checked"), "false");
+    assert.strictEqual(switches[2].getAttribute("aria-checked"), "false");
+  });
+
+  it("keeps a newer provider notification when the initial query resolves late", async () => {
+    let resolveQuery;
+    const harness = loadGeneralTabForTest({ tab: "sessions", snapshot: makeGeneralSnapshot({}),
+      settingsAPI: { getQuotaRingProviders: () => new Promise(resolve => { resolveQuery = resolve; }) },
+    });
+    harness.renderContent();
+    const providers = ["claudeQuota", "kimiQuota"].map(key => ({ key, shown: true, coinCount: 1, shownCoinCount: 1 }));
+    harness.core.tabs.sessions.applyQuotaRingProviders(providers);
+    const block = harness.content.querySelector(".quota-ring-providers");
+    const firstRow = block.querySelector(".quota-ring-provider-row");
+    harness.core.tabs.sessions.applyQuotaRingProviders(providers);
+    assert.strictEqual(block.querySelector(".quota-ring-provider-row"), firstRow, "unchanged metadata preserves mounted controls");
+    resolveQuery([]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(block.querySelectorAll(".quota-ring-provider-row").length, 2);
+  });
+
+  it("keeps an empty source notification when the initial provider query is stale", async () => {
+    let resolveQuery;
+    const harness = loadGeneralTabForTest({ tab: "sessions", snapshot: makeGeneralSnapshot({}),
+      settingsAPI: { getQuotaRingProviders: () => new Promise(resolve => { resolveQuery = resolve; }) },
+    });
+    harness.renderContent();
+    harness.core.tabs.sessions.applyQuotaRingProviders([]);
+    resolveQuery(["claudeQuota", "kimiQuota"].map(key => ({ key, shown: true, coinCount: 1, shownCoinCount: 1 })));
+    await new Promise(resolve => setImmediate(resolve));
+    const block = harness.content.querySelector(".quota-ring-providers");
+    assert.strictEqual(block.style.display, "none");
+    assert.strictEqual(block.querySelectorAll(".quota-ring-provider-row").length, 0);
+  });
+
+  it("settles a pending selection when sources disappear during the save", async () => {
+    let resolveSave;
+    const toasts = [];
+    const providers = ["claudeQuota", "kimiQuota"].map(key => ({ key, shown: true, coinCount: 1, shownCoinCount: 1 }));
+    const harness = loadGeneralTabForTest({ tab: "sessions", snapshot: makeGeneralSnapshot({}),
+      settingsAPI: { getQuotaRingProviders: async () => providers,
+        command: () => new Promise(resolve => { resolveSave = resolve; }) },
+    });
+    harness.core.ops.showToast = message => toasts.push(message);
+    harness.renderContent();
+    await new Promise(resolve => setImmediate(resolve));
+    harness.content.querySelector(".quota-ring-provider-row .switch").dispatchEvent({ type: "click" });
+    await Promise.resolve();
+    harness.core.tabs.sessions.applyQuotaRingProviders([providers[0]]);
+    resolveSave({ status: "ok" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(harness.content.querySelector(".quota-ring-providers").style.display, "none");
+    assert.deepStrictEqual(toasts, []);
+  });
+
+  it("wires provider-change notifications through preload and the settings shell", () => {
+    const main = fs.readFileSync(path.join(SRC_DIR, "main.js"), "utf8");
+    const preload = fs.readFileSync(path.join(SRC_DIR, "preload-settings.js"), "utf8");
+    const shell = fs.readFileSync(path.join(SRC_DIR, "settings-renderer.js"), "utf8");
+    assert.ok(main.includes('broadcastSettingsWindow("settings:quota-ring-providers-changed"'));
+    assert.ok(preload.includes('ipcRenderer.on("settings:quota-ring-providers-changed"'));
+    assert.ok(shell.includes("settingsAPI.onQuotaRingProvidersChanged"));
+    assert.ok(shell.includes("applyQuotaRingProviders"));
+  });
 
   it("offers no provider list when only one provider reports", async () => {
     // One connected provider cannot crowd anything out, so the control would be
@@ -15305,6 +15635,26 @@ describe("settings renderer browser environment", () => {
     assert.match(collectText(rows[3]), /Web: Run this in a terminal to finish\./);
     assert.match(collectText(rows[3].querySelector(".agent-dsh-notice-commands")), /line1\s*\n\s*line2/);
     assert.match(collectText(rows[4]), /Desktop: Installed in DeepSeek Harness desktop\./);
+  });
+
+  it("renders placeholder-like text literally in a persistent DeepSeek Harness notice", async () => {
+    const message = "$& {profile}";
+    const harness = loadDshNoticesHarness({
+      notices: [{
+        id: "f",
+        profile: "web",
+        kind: "failed-target",
+        operation: "install",
+        reason: "version-unsupported",
+        message,
+      }],
+    });
+
+    harness.core.ops.requestRender({ content: true });
+    await flushAsync();
+
+    const line = harness.content.querySelector(".agent-dsh-notice .agent-dsh-notice-line");
+    assert.strictEqual(line.textContent, `Web: Not installed: ${message}`);
   });
 
   it("guides DeepSeek Harness generation changes through Uninstall and Install while repairable failures keep Doctor", async () => {
@@ -17305,6 +17655,178 @@ describe("settings renderer browser environment", () => {
     assert.ok(agentsSource.includes("agent-subgroup"));
     assert.ok(agentsSource.includes("function syncAgentSwitchDisabledState("));
     assert.ok(!agentsSource.includes("full re-render"));
+  });
+
+  it("renders DeepSeek balance connection, reconnect and two-step local key removal", async () => {
+    let configured = false;
+    let enabled = false;
+    let agentEnabled = true;
+    let connectionState = "unconfigured";
+    const calls = [];
+    const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+    const harness = loadAgentsTabForTest({
+      snapshot: { deepseekBalanceCollectionEnabled: false,
+        agents: { "deepseek-harness": { integrationInstalled: true, enabled: true } },
+        customApplications: [], customToolDiscoveryPaths: [] },
+      agentMetadata: [{ id: "deepseek-harness", name: "DeepSeek Harness", eventSource: "hook", capabilities: {} }],
+      settingsAPI: {
+        getDeepseekBalanceStatus: async () => ({ status: "ok", configured, decryptable: configured,
+          collectionEnabled: enabled, agentEnabled, state: connectionState }),
+        connectDeepseekBalance: async (key) => {
+          calls.push(["connect", key]); configured = true; enabled = true; connectionState = "fresh";
+          return { status: "ok" };
+        },
+        reconnectDeepseekBalance: async () => { calls.push(["reconnect"]); enabled = true; return { status: "ok" }; },
+        disconnectDeepseekBalance: async () => {
+          calls.push(["disconnect"]); enabled = false; connectionState = "configured-disabled";
+          return { status: "ok" };
+        },
+        forgetDeepseekBalanceCredential: async () => {
+          calls.push(["forget"]); configured = false; connectionState = "unconfigured";
+          return { status: "ok" };
+        },
+        openExternal: async (url) => calls.push(["external", url]),
+        command: async (...args) => { calls.push(["generic", ...args]); return { status: "ok" }; },
+      },
+    });
+    harness.core.runtime.agentInstallationHintsFetched = true;
+    harness.core.ops.requestRender({ content: true }); await flush();
+    const card = harness.content.querySelector(".deepseek-balance-card");
+    assert.ok(card);
+    harness.content.querySelector(".deepseek-balance-row-action").dispatchEvent({ type: "click" });
+    const input = card.querySelector("input");
+    assert.strictEqual(input.type, "password");
+    input.value = "sk-renderer-deepseek";
+    card.querySelector(".deepseek-balance-connect").dispatchEvent({ type: "click" });
+    assert.strictEqual(input.value, ""); await flush();
+    assert.deepStrictEqual(calls[0], ["connect", "sk-renderer-deepseek"]);
+    assert.strictEqual(card.querySelector(".deepseek-balance-forget").disabled, true);
+    assert.strictEqual(card.querySelector(".deepseek-balance-status").textContent, "deepseekBalanceStatusFresh");
+    card.querySelector(".deepseek-balance-console").dispatchEvent({ type: "click" }); await flush();
+    assert.ok(calls.some((call) => call[1] === "https://platform.deepseek.com/api_keys"));
+    card.querySelector(".deepseek-balance-disconnect").dispatchEvent({ type: "click" }); await flush();
+    assert.strictEqual(card.querySelector(".deepseek-balance-forget").disabled, false);
+    assert.strictEqual(card.querySelector(".deepseek-balance-status").textContent,
+      "deepseekBalanceStatusConfiguredDisabled");
+    card.querySelector(".deepseek-balance-reconnect").dispatchEvent({ type: "click" }); await flush();
+    assert.ok(calls.some((call) => call[0] === "reconnect"));
+    enabled = false; agentEnabled = false; connectionState = "agent-disabled";
+    card.querySelector(".deepseek-balance-disconnect").dispatchEvent({ type: "click" }); await flush();
+    card.querySelector(".deepseek-balance-forget").dispatchEvent({ type: "click" }); await flush();
+    assert.ok(calls.some((call) => call[0] === "forget"));
+    assert.ok(!calls.some((call) => call[0] === "generic" && JSON.stringify(call).includes("sk-renderer-deepseek")));
+  });
+
+  it("updates a mounted DeepSeek balance card after a background rejection", async () => {
+    const status = { status: "ok", configured: true, decryptable: true,
+      collectionEnabled: true, agentEnabled: true, state: "fresh" };
+    let deferredRead = null;
+    let defer = false;
+    const h = loadAgentsTabForTest({
+      snapshot: { agents: { "deepseek-harness": { enabled: true, integrationInstalled: true } } },
+      agentMetadata: [{ id: "deepseek-harness", name: "DeepSeek Harness", eventSource: "hook", capabilities: {} }],
+      settingsAPI: { getDeepseekBalanceStatus: () => defer
+        ? new Promise((resolve) => { deferredRead = resolve; }) : Promise.resolve(status) },
+    });
+    h.core.runtime.agentInstallationHintsFetched = true;
+    h.core.ops.requestRender({ content: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    const card = h.content.querySelector(".deepseek-balance-card");
+    const line = card.querySelector(".deepseek-balance-status");
+    assert.strictEqual(line.textContent, "deepseekBalanceStatusFresh");
+    defer = true;
+    h.content.querySelector(".deepseek-balance-row-action").dispatchEvent({ type: "click" });
+    h.core.tabs.agents.applyDeepseekBalanceStatus({ ...status, state: "credential-rejected" });
+    assert.strictEqual(line.textContent, "deepseekBalanceStatusRejected");
+    deferredRead(status);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(line.textContent, "deepseekBalanceStatusRejected");
+  });
+
+  it("updates the replacement DeepSeek card when a connection finishes during rebuild", async () => {
+    let status = { status: "ok", configured: false, decryptable: false,
+      collectionEnabled: false, agentEnabled: true, state: "unconfigured" };
+    let finishConnect;
+    const h = loadAgentsTabForTest({
+      snapshot: { agents: { "deepseek-harness": { enabled: true, integrationInstalled: true } } },
+      agentMetadata: [{ id: "deepseek-harness", name: "DeepSeek Harness", eventSource: "hook", capabilities: {} }],
+      settingsAPI: {
+        getDeepseekBalanceStatus: async () => ({ ...status }),
+        connectDeepseekBalance: () => {
+          status = { ...status, configured: true, decryptable: true, collectionEnabled: true, state: "refreshing" };
+          return new Promise((resolve) => { finishConnect = resolve; });
+        },
+      },
+    });
+    h.core.runtime.agentInstallationHintsFetched = true;
+    h.core.ops.requestRender({ content: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    const oldCard = h.content.querySelector(".deepseek-balance-card");
+    oldCard.querySelector("input").value = "sk-rebuild-secret";
+    oldCard.querySelector(".deepseek-balance-connect").dispatchEvent({ type: "click" });
+    h.core.ops.applyChanges({ changes: { deepseekBalanceCollectionEnabled: true } });
+    h.raf.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    const card = h.content.querySelector(".deepseek-balance-card");
+    assert.notStrictEqual(card, oldCard);
+    assert.strictEqual(card.querySelector(".deepseek-balance-status").textContent, "deepseekBalanceStatusRefreshing");
+    status = { ...status, state: "fresh" };
+    h.core.tabs.agents.applyDeepseekBalanceStatus(status);
+    finishConnect({ status: "ok" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(card.querySelector(".deepseek-balance-status").textContent, "deepseekBalanceStatusFresh");
+    assert.strictEqual(card.querySelector("input").value, "");
+  });
+
+  it("shows localized retry messages for DeepSeek transient errors in all seven languages", async () => {
+    require("../src/settings-i18n");
+    const catalogs = globalThis.ClawdSettingsI18n.STRINGS;
+    const states = {
+      "rate-limited": "RateLimited",
+      "payment-required": "PaymentRequired",
+      timeout: "Timeout",
+      "network-error": "NetworkError",
+      "server-error": "ServerError",
+      "malformed-response": "MalformedResponse",
+      "response-too-large": "MalformedResponse",
+      "http-error": "HttpError",
+    };
+    for (const lang of ["en", "zh", "zh-TW", "ko", "ja", "pt-BR", "es"]) {
+      const status = { status: "ok", configured: true, decryptable: true,
+        collectionEnabled: true, agentEnabled: true, state: "fresh" };
+      const h = loadAgentsTabForTest({
+        snapshot: { lang, agents: { "deepseek-harness": { enabled: true, integrationInstalled: true } } },
+        agentMetadata: [{ id: "deepseek-harness", name: "DeepSeek Harness", eventSource: "hook", capabilities: {} }],
+        i18nStrings: catalogs,
+        settingsAPI: {
+          getDeepseekBalanceStatus: async () => status,
+          reconnectDeepseekBalance: async () => ({ status: "error", reason: "rate-limited" }),
+        },
+      });
+      h.core.runtime.agentInstallationHintsFetched = true;
+      h.core.ops.requestRender({ content: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      const card = h.content.querySelector(".deepseek-balance-card");
+      const line = card.querySelector(".deepseek-balance-status");
+      for (const [state, suffix] of Object.entries(states)) {
+        h.core.tabs.agents.applyDeepseekBalanceStatus({ ...status, state, reason: state });
+        const expected = catalogs[lang][`deepseekBalanceStatus${suffix}`];
+        assert.ok(expected);
+        assert.strictEqual(line.textContent, expected);
+        assert.ok(!line.textContent.includes(state));
+      }
+      card.querySelector(".deepseek-balance-reconnect").dispatchEvent({ type: "click" });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.strictEqual(line.textContent, catalogs[lang].deepseekBalanceStatusRateLimited);
+    }
+  });
+
+  it("routes DeepSeek balance pushes through preload and the settings shell", () => {
+    const preload = fs.readFileSync(path.join(SRC_DIR, "preload-settings.js"), "utf8");
+    const shell = fs.readFileSync(path.join(SRC_DIR, "settings-renderer.js"), "utf8");
+    assert.ok(preload.includes('ipcRenderer.on("settings:deepseek-balance-status-changed"'));
+    assert.ok(shell.includes("settingsAPI.onDeepseekBalanceStatusChanged"));
+    assert.ok(shell.includes("applyDeepseekBalanceStatus"));
   });
 
   it("renders Kimi quota as an explicit manual-only encrypted-key workflow", async () => {
@@ -22165,6 +22687,88 @@ describe("settings renderer browser environment", () => {
       .map((row) => row.querySelector(".row-label")._textContent);
   }
 
+  for (const installed of [false, true]) {
+    it(`PR #1329 follow-up: adding a folder shows the ${installed ? "installed" : "listed"} toast`, async () => {
+      const harness = loadAgentsTabForTest({
+        i18nStrings: loadSettingsI18nForTest(),
+        snapshot: { agents: { "claude-code": { integrationInstalled: true, enabled: true } } },
+        agentMetadata: [{ id: "claude-code", name: "Claude Code", eventSource: "hook", capabilities: {} }],
+        settingsAPI: {
+          getClaudeConfigDirs: async () => ({ status: "ok", dirs: [] }),
+          pickClaudeConfigDir: async () => ({ status: "ok", path: "/profile-work" }),
+          command: async () => ({ status: "ok", installed }),
+        },
+      });
+      const toasts = [];
+      harness.core.ops.showToast = (message) => toasts.push(message);
+      harness.core.ops.requestRender({ content: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      harness.content.querySelector(".claude-config-dir-add").click();
+      await new Promise((resolve) => setImmediate(resolve));
+      const strings = loadSettingsI18nForTest();
+      const key = installed ? "toastClaudeConfigDirAdded" : "toastClaudeConfigDirListed";
+      assert.strictEqual(typeof strings.en[key], "string");
+      assert.deepStrictEqual(toasts, [strings.en[key]]);
+    });
+  }
+
+  it("PR #1329 follow-up: translates the listed-only folder toast in every supported language", () => {
+    const strings = loadSettingsI18nForTest();
+    for (const lang of SUPPORTED_LANGS) {
+      assert.strictEqual(typeof strings[lang].toastClaudeConfigDirListed, "string", lang);
+      assert.ok(strings[lang].toastClaudeConfigDirListed.length > 0, lang);
+      assert.notStrictEqual(strings[lang].toastClaudeConfigDirListed, strings[lang].toastClaudeConfigDirAdded, lang);
+    }
+  });
+
+  it("lists Claude config folders with labels and removes only extra folders (#1250)", async () => {
+    const calls = [];
+    const harness = loadAgentsTabForTest({
+      snapshot: {
+        agents: {
+          "claude-code": { integrationInstalled: true, enabled: true, configDirs: [{ dir: "/home/u/.claude-work", label: "" }] },
+        },
+      },
+      agentMetadata: [
+        { id: "claude-code", name: "Claude Code", eventSource: "hook", capabilities: { permissionApproval: true } },
+      ],
+      settingsAPI: {
+        getClaudeConfigDirs: async () => ({
+          status: "ok",
+          dirs: [
+            { dir: "/home/u/.claude", label: "default", primary: true, exists: true },
+            { dir: "/home/u/.claude-work", label: "work", primary: false, exists: false },
+          ],
+        }),
+        command: async (command, payload) => {
+          calls.push([command, payload]);
+          return { status: "ok" };
+        },
+      },
+    });
+    // First render starts the folder fetch; the next one shows its result.
+    harness.core.ops.requestRender({ content: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    harness.core.ops.requestRender({ content: true });
+
+    const claude = findAgentCard(harness.content, "Claude Code");
+    assert.deepStrictEqual(detailGroupRows(claude, "Connection"), [
+      "Manage hooks automatically",
+      "Start with Claude Code",
+      "Claude config folders",
+      "/home/u/.claude",
+      "/home/u/.claude-work",
+    ]);
+    const primaryRow = findAgentRow(claude, "/home/u/.claude");
+    const workRow = findAgentRow(claude, "/home/u/.claude-work");
+    assert.strictEqual(primaryRow.querySelector(".claude-config-dir-remove"), null);
+    assert.match(collectText(workRow), /Folder not found/);
+
+    workRow.querySelector(".claude-config-dir-remove").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(JSON.stringify(calls[0]), JSON.stringify(["removeClaudeConfigDir", { dir: "/home/u/.claude-work" }]));
+  });
+
   it("renders the five status-line cases from local state", async () => {
     const customId = "custom-status-ai-0123456789ab";
     const connected = loadAgentsTabForTest({
@@ -22415,7 +23019,7 @@ describe("settings renderer browser environment", () => {
     assert.deepStrictEqual(detailGroupLabels(claude), ["Approvals", "Alerts", "Connection", "Quota"]);
     assert.deepStrictEqual(detailGroupRows(claude, "Approvals"), ["Permissions", "Subagent permissions"]);
     assert.deepStrictEqual(detailGroupRows(claude, "Alerts"), ["Idle alerts"]);
-    assert.deepStrictEqual(detailGroupRows(claude, "Connection"), ["Manage hooks automatically", "Start with Claude Code"]);
+    assert.deepStrictEqual(detailGroupRows(claude, "Connection"), ["Manage hooks automatically", "Start with Claude Code", "Claude config folders"]);
     assert.deepStrictEqual(detailGroupRows(claude, "Quota"), ["Read local Claude quota and context usage"]);
 
     const codex = findAgentCard(harness.content, "Codex");
@@ -22863,6 +23467,410 @@ describe("settings renderer browser environment", () => {
       mobileBlock,
       /\.agent-detail-group,\s*\.settings-detail-group\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
     );
+  });
+
+  it("shows skipped desktop-profile-uninitialized guidance in toast and dismissible card notice across re-renders", async () => {
+    const flushAll = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+    let nextResult = {
+      status: "skipped",
+      reason: "no-applicable-target",
+      message: "No applicable DeepSeek Harness target (web: web-not-used; desktop: desktop-profile-uninitialized); open the DeepSeek Harness desktop app once to initialize its profile",
+      targets: {
+        web: { role: "not-applicable", reason: "web-not-used" },
+        desktop: { role: "not-applicable", reason: "desktop-profile-uninitialized" },
+      },
+    };
+    let installedSnapshot = false;
+    const harness = loadAgentsTabForTest({
+      snapshot: { agents: { "deepseek-harness": { integrationInstalled: false, enabled: false } } },
+      agentMetadata: [{
+        id: "deepseek-harness",
+        name: "DeepSeek Harness",
+        eventSource: "plugin",
+        capabilities: {},
+      }],
+      settingsAPI: {
+        detectAgentInstallations: () => Promise.resolve({
+          checkedAt: 100,
+          agents: [{
+            agentId: "deepseek-harness",
+            detectedInstalled: installedSnapshot,
+            confidence: "high",
+            reason: "desktop-app",
+            detail: "DeepSeek Harness 0.2.2-rc.3",
+          }],
+          customTools: [],
+          skippedAgentIds: [],
+        }),
+        command: (name) => {
+          if (name !== "installAgentIntegration") return Promise.resolve({ status: "ok" });
+          return Promise.resolve(nextResult);
+        },
+      },
+    });
+    const toasts = [];
+    harness.core.ops.showToast = (message, options) => toasts.push({ message, options });
+    harness.core.runtime.agentInstallationHints = {
+      checkedAt: 100,
+      agents: [{
+        agentId: "deepseek-harness",
+        detectedInstalled: true,
+        confidence: "high",
+        reason: "desktop-app",
+        detail: "DeepSeek Harness 0.2.2-rc.3",
+      }],
+      customTools: [],
+      skippedAgentIds: [],
+    };
+    harness.core.runtime.agentInstallationHintsFetched = true;
+    harness.core.runtime.agentsSubtab = "discover";
+    harness.core.ops.requestRender({ content: true });
+
+    // Repeated hint/broadcast renders must not leave stale notice containers
+    // registered. A later skipped result should refresh only the current row.
+    const staleContainers = [];
+    for (let i = 0; i < 8; i++) {
+      staleContainers.push(harness.content.querySelector(".agent-install-skipped-notices"));
+      harness.core.ops.requestRender({ content: true });
+    }
+
+    const installBtn = harness.content.querySelector(".agent-integration-action");
+    assert.ok(installBtn);
+    installedSnapshot = true;
+    installBtn.click();
+    await flushAll();
+
+    assert.strictEqual(toasts.length, 1);
+    assert.notStrictEqual(toasts[0].options && toasts[0].options.error, true);
+    assert.match(toasts[0].message, /DeepSeek Harness/);
+    assert.match(toasts[0].message, /Open the DeepSeek Harness desktop app once to initialize its profile/);
+    assert.doesNotMatch(toasts[0].message, /No local installation was found/);
+
+    const notice = harness.content.querySelector(".agent-install-skipped-notice");
+    assert.ok(notice, "inline dismissible skipped notice should appear under the DSH row");
+    assert.ok(staleContainers.every((container) => (
+      container && container.querySelector(".agent-install-skipped-notice") === null
+    )), "detached row containers should not be retained and refreshed");
+    const noticeText = collectText(notice);
+    assert.match(noticeText, /Open the DeepSeek Harness desktop app once/);
+    assert.match(noticeText, /Web: not in use/);
+    assert.match(noticeText, /Desktop: profile not initialized/);
+    assert.match(noticeText, /Detected via: desktop app installation \(DeepSeek Harness 0\.2\.2-rc\.3\)/);
+
+    // Switching subtabs and back keeps the transient notice for the session
+    harness.core.runtime.agentsSubtab = "connected";
+    harness.core.ops.requestRender({ content: true });
+    assert.strictEqual(harness.content.querySelector(".agent-install-skipped-notice"), null);
+    harness.core.runtime.agentsSubtab = "discover";
+    harness.core.ops.requestRender({ content: true });
+    assert.ok(harness.content.querySelector(".agent-install-skipped-notice"));
+
+    // Dismissing clears it immediately and across subsequent re-renders
+    const ackBtn = harness.content.querySelector(".agent-install-skipped-ack");
+    assert.ok(ackBtn);
+    ackBtn.click();
+    assert.strictEqual(harness.content.querySelector(".agent-install-skipped-notice"), null);
+    harness.core.ops.requestRender({ content: true });
+    assert.strictEqual(harness.content.querySelector(".agent-install-skipped-notice"), null);
+
+    // Re-trigger and confirm a subsequent ok install clears it cleanly
+    harness.content.querySelector(".agent-integration-action").click();
+    await flushAll();
+    assert.ok(harness.content.querySelector(".agent-install-skipped-notice"));
+    nextResult = { status: "ok", changed: true };
+    harness.content.querySelector(".agent-integration-action").click();
+    await flushAll();
+    assert.strictEqual(harness.content.querySelector(".agent-install-skipped-notice"), null);
+  });
+
+  it("explains detector-vs-installer disagreement instead of showing false not-found toast", async () => {
+    const flushAll = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+    const harness = loadAgentsTabForTest({
+      snapshot: { agents: { "deepseek-harness": { integrationInstalled: false, enabled: false } } },
+      agentMetadata: [{
+        id: "deepseek-harness",
+        name: "DeepSeek Harness",
+        eventSource: "plugin",
+        capabilities: {},
+      }],
+      settingsAPI: {
+        command: () => Promise.resolve({
+          status: "skipped",
+          reason: "dsh-not-found",
+          message: "DeepSeek Harness is not installed",
+        }),
+      },
+    });
+    const toasts = [];
+    harness.core.ops.showToast = (message, options) => toasts.push({ message, options });
+    harness.core.runtime.agentInstallationHints = {
+      checkedAt: 200,
+      agents: [{
+        agentId: "deepseek-harness",
+        detectedInstalled: true,
+        confidence: "medium",
+        reason: "parent-dir",
+        detail: "C:\\Users\\demo\\.dsh",
+      }],
+      customTools: [],
+      skippedAgentIds: [],
+    };
+    harness.core.runtime.agentInstallationHintsFetched = true;
+    harness.core.runtime.agentsSubtab = "discover";
+    harness.core.ops.requestRender({ content: true });
+
+    harness.content.querySelector(".agent-integration-action").click();
+    await flushAll();
+
+    assert.strictEqual(toasts.length, 1);
+    assert.match(toasts[0].message, /Detected locally, but installer skipped DeepSeek Harness/);
+    assert.doesNotMatch(toasts[0].message, /No local installation was found/);
+    assert.doesNotMatch(toasts[0].message, /is not installed/);
+    const noticeText = collectText(harness.content.querySelector(".agent-install-skipped-notice"));
+    assert.match(noticeText, /installer did not find an active profile or CLI/);
+    assert.match(noticeText, /Detected via: local data folder/);
+  });
+
+  it("surfaces detailed batch Install all skip guidance and notices when multiple detected tools skip", async () => {
+    const flushAll = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+    const harness = loadAgentsTabForTest({
+      snapshot: {
+        agents: {
+          "deepseek-harness": { integrationInstalled: false, enabled: false },
+          "qwen-code": { integrationInstalled: false, enabled: false },
+        },
+      },
+      agentMetadata: [
+        { id: "deepseek-harness", name: "DeepSeek Harness", eventSource: "plugin", capabilities: {} },
+        { id: "qwen-code", name: "Qwen Code", eventSource: "hook", capabilities: {} },
+      ],
+      settingsAPI: {
+        command: (name, payload) => {
+          if (name !== "installAgentIntegration") return Promise.resolve({ status: "ok" });
+          if (payload.agentId === "deepseek-harness") {
+            return Promise.resolve({
+              status: "skipped",
+              reason: "no-applicable-target",
+              message: "Open DSH desktop",
+              targets: {
+                web: { role: "not-applicable", reason: "web-not-used" },
+                desktop: { role: "not-applicable", reason: "desktop-profile-uninitialized" },
+              },
+            });
+          }
+          return Promise.resolve({
+            status: "skipped",
+            reason: "qwen-not-installed",
+            message: "Qwen Code is not installed",
+          });
+        },
+      },
+    });
+    const toasts = [];
+    harness.core.ops.showToast = (message, options) => toasts.push({ message, options });
+    harness.core.runtime.agentInstallationHints = {
+      checkedAt: 300,
+      agents: [
+        { agentId: "deepseek-harness", detectedInstalled: true, confidence: "high", reason: "desktop-app" },
+        { agentId: "qwen-code", detectedInstalled: true, confidence: "medium", reason: "command-path" },
+      ],
+      customTools: [],
+      skippedAgentIds: [],
+    };
+    harness.core.runtime.agentInstallationHintsFetched = true;
+    harness.core.runtime.agentsSubtab = "discover";
+    harness.core.ops.requestRender({ content: true });
+
+    const installAllBtn = harness.content.querySelector(".agent-install-all");
+    assert.ok(installAllBtn);
+    installAllBtn.click();
+    await flushAll();
+
+    assert.strictEqual(toasts.length, 1);
+    assert.match(toasts[0].message, /Skipped .*DeepSeek Harness.*See details under each tool/);
+    const notices = harness.content.querySelectorAll(".agent-install-skipped-notice");
+    assert.strictEqual(notices.length, 2);
+    assert.match(collectText(notices[0]), /Open the DeepSeek Harness desktop app once/);
+    assert.match(collectText(notices[1]), /Detected via: CLI command on PATH/);
+  });
+
+  function loadSkippedInstallTest({ agentMetadata, detectedInstalled = true, command }) {
+    const detectionResult = {
+      checkedAt: 100,
+      agents: agentMetadata.map(({ id }) => ({
+        agentId: id,
+        detectedInstalled,
+        confidence: "high",
+      })),
+      customTools: [],
+      skippedAgentIds: [],
+    };
+    const harness = loadAgentsTabForTest({
+      snapshot: {
+        agents: Object.fromEntries(agentMetadata.map(({ id }) => [id, { integrationInstalled: false, enabled: false }])),
+      },
+      agentMetadata,
+      settingsAPI: { command, detectAgentInstallations: async () => detectionResult },
+    });
+    const toasts = [];
+    harness.core.ops.showToast = (message, options) => toasts.push({ message, options });
+    harness.core.runtime.agentInstallationHints = detectionResult;
+    harness.core.runtime.agentInstallationHintsFetched = true;
+    harness.core.runtime.agentsSubtab = "discover";
+    harness.core.ops.requestRender({ content: true });
+    return { ...harness, detectionResult, toasts };
+  }
+
+  for (const [id, name, eventSource, message] of [
+    ["opencode", "OpenCode", "plugin", "opencode is not installed; skipped plugin sync"],
+    ["pi", "Pi", "extension", "Pi is not installed; skipped extension sync"],
+  ]) {
+    it(`shows generic not-found feedback for undetected ${name}`, async () => {
+      const harness = loadSkippedInstallTest({
+        agentMetadata: [{ id, name, eventSource, capabilities: {} }],
+        detectedInstalled: false,
+        command: async () => ({ status: "skipped", reason: `${id}-not-found`, message }),
+      });
+
+      harness.content.querySelector(".agent-integration-action").click();
+      await flushAsync();
+
+      assert.deepStrictEqual(harness.toasts.map((toast) => toast.message), [
+        `No local installation was found for ${name}.`,
+      ]);
+      assert.strictEqual(harness.content.querySelector(".agent-install-skipped-notice"), null);
+    });
+  }
+
+  it("localizes the Codex installer conflict in both the toast and notice", async () => {
+    const message = "codex is not installed; skipped hook sync";
+    const harness = loadSkippedInstallTest({
+      agentMetadata: [{ id: "codex", name: "Codex", eventSource: "hook", capabilities: {} }],
+      command: async () => ({ status: "skipped", reason: "codex-not-installed", message }),
+    });
+
+    harness.content.querySelector(".agent-integration-action").click();
+    await flushAsync();
+
+    const detail = "Clawd detected this tool locally, but the installer did not find an active profile or CLI to attach to.";
+    const primaryLine = harness.content.querySelector(".agent-install-skipped-notice .agent-dsh-notice-line");
+    assert.deepStrictEqual([harness.toasts[0].message, primaryLine.textContent], [
+      `Detected locally, but installer skipped Codex: ${detail}`,
+      detail,
+    ]);
+    assert.ok(!harness.toasts[0].message.includes(message));
+  });
+
+  const dshAgent = {
+    id: "deepseek-harness", name: "DeepSeek Harness", eventSource: "plugin", capabilities: {}, cleanupSuggestionExempt: false,
+  };
+  const uninitializedDesktop = {
+    status: "skipped",
+    reason: "no-applicable-target",
+    targets: { desktop: { reason: "desktop-profile-uninitialized" } },
+  };
+
+  for (const [failure, retry] of [
+    ["an error result", async () => ({ status: "error", message: "boom" })],
+    ["a rejected promise", async () => { throw new Error("boom"); }],
+  ]) {
+    it(`clears a skipped DSH notice when a single-card retry returns ${failure}`, async () => {
+      let install = async () => uninitializedDesktop;
+      const harness = loadSkippedInstallTest({
+        agentMetadata: [dshAgent],
+        command: () => install(),
+      });
+
+      harness.content.querySelector(".agent-integration-action").click();
+      await flushAsync();
+      assert.ok(harness.content.querySelector(".agent-install-skipped-notice"));
+
+      install = retry;
+      harness.content.querySelector(".agent-integration-action").click();
+      await flushAsync();
+
+      assert.strictEqual(harness.toasts[1].message, "Failed: boom");
+      assert.strictEqual(harness.content.querySelectorAll(".agent-install-skipped-notice").length, 0);
+    });
+  }
+
+  it("clears both skipped notices when Install all retries fail", async () => {
+    let fail = false;
+    const harness = loadSkippedInstallTest({
+      agentMetadata: [dshAgent, { id: "qwen-code", name: "Qwen Code", eventSource: "hook", capabilities: {} }],
+      command: async (name, { agentId }) => {
+        assert.strictEqual(name, "installAgentIntegration");
+        if (fail) return { status: "error", message: "boom" };
+        if (agentId === dshAgent.id) return uninitializedDesktop;
+        return { status: "skipped", reason: "qwen-not-installed" };
+      },
+    });
+
+    harness.content.querySelector(".agent-install-all").click();
+    await flushAsync();
+    assert.strictEqual(harness.content.querySelectorAll(".agent-install-skipped-notice").length, 2);
+
+    fail = true;
+    harness.content.querySelector(".agent-install-all").click();
+    await flushAsync();
+
+    assert.strictEqual(harness.toasts[1].message, "0 installed, 2 failed: boom");
+    assert.strictEqual(harness.content.querySelectorAll(".agent-install-skipped-notice").length, 0);
+  });
+
+  it("clears a skipped notice after the missing-tool cleanup uninstalls the integration", async () => {
+    const calls = [];
+    const harness = loadSkippedInstallTest({
+      agentMetadata: [dshAgent],
+      command: async (name, { agentId }) => {
+        calls.push([name, agentId]);
+        return name === "installAgentIntegration" ? uninitializedDesktop : { status: "ok" };
+      },
+    });
+
+    harness.content.querySelector(".agent-integration-action").click();
+    await flushAsync();
+    assert.ok(harness.content.querySelector(".agent-install-skipped-notice"));
+
+    harness.core.state.snapshot = { agents: { [dshAgent.id]: { integrationInstalled: true, enabled: true } } };
+    harness.detectionResult.agents[0].detectedInstalled = false;
+    harness.core.runtime.agentInstallationHints = harness.detectionResult;
+    harness.core.runtime.agentsSubtab = "connected";
+    harness.core.ops.requestRender({ content: true });
+    assert.ok(harness.content.querySelector(".agent-install-skipped-notice"));
+
+    harness.content.querySelector(".agent-cleanup-hint-remove").click();
+    await flushAsync();
+
+    assert.deepStrictEqual(calls, [
+      ["installAgentIntegration", dshAgent.id],
+      ["uninstallAgentIntegration", dshAgent.id],
+    ]);
+    assert.strictEqual(harness.toasts[1].message, "Missing integrations removed.");
+    assert.strictEqual(harness.content.querySelectorAll(".agent-install-skipped-notice").length, 0);
+  });
+
+  it("keeps placeholder-like text literal in a skipped toast and target summary", async () => {
+    const message = "bad $& {source} {message} value";
+    const harness = loadSkippedInstallTest({
+      agentMetadata: [dshAgent],
+      command: async () => ({
+        status: "skipped",
+        reason: "desktop-unverifiable",
+        message,
+        targets: { desktop: { reason: "desktop-unverifiable", resultMessage: "x $& y" } },
+      }),
+    });
+
+    harness.content.querySelector(".agent-integration-action").click();
+    await flushAsync();
+
+    const notice = harness.content.querySelector(".agent-install-skipped-notice");
+    assert.deepStrictEqual([
+      harness.toasts[0].message,
+      notice.querySelector(".agent-dsh-notice-line").textContent,
+      notice.querySelector(".agent-install-skipped-detail").textContent,
+    ], [`DeepSeek Harness skipped: ${message}`, message, "Desktop: x $& y"]);
   });
 });
 
@@ -23579,5 +24587,31 @@ describe("settings animation overrides: Clawd Alive work ladder cards", () => {
         transition: null,
       },
     }]);
+  });
+});
+
+describe("issue #1323: theme appearance refreshes animation data", () => {
+  it("issue #1323: a themeAppearance change refetches animation overrides data", async () => {
+    let fetches = 0;
+    const settingsAPI = {
+      getAnimationOverridesData: () => {
+        fetches += 1;
+        return Promise.resolve({ theme: null, assets: [], sections: [], cards: [], sounds: [] });
+      },
+    };
+    const core = loadSettingsCoreForTest(settingsAPI, {
+      document: { body: { contains: () => false }, getElementById: () => null },
+    });
+    core.state.activeTab = "animOverrides";
+    core.state.snapshot = { theme: "night", themeAppearance: {}, themeOverrides: {} };
+    core.ops.installRenderHooks({ sidebar: () => {}, content: () => {}, modal: () => {} });
+
+    core.ops.applyChanges({
+      changes: { themeAppearance: { night: "dark" } },
+      snapshot: { ...core.state.snapshot, themeAppearance: { night: "dark" } },
+    });
+
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(fetches >= 1, "animation override data must be refetched");
   });
 });

@@ -85,6 +85,7 @@ function makeWindow(name, calls, options = {}) {
     isDestroyed: () => !!options.destroyed,
     webContents: options.noWebContents ? null : {
       isDestroyed: () => !!options.webContentsDestroyed,
+      isCrashed: options.crashed === undefined ? undefined : () => !!options.crashed,
       send: (...args) => calls.push(["windowSend", name, ...args]),
     },
   };
@@ -274,6 +275,22 @@ describe("settings-effect-router", () => {
       ["sendToRenderer", "low-power-idle-mode-change", true],
       ["refreshDisplayedVisual"],
       ["syncSessionHudVisibility"],
+    ]);
+  });
+
+  it("forwards the deep-sleep-on-AC switch to the renderer only", () => {
+    const { calls, emit } = createHarness();
+    emit({ deepSleepAnimationOnAc: true });
+    assert.deepStrictEqual(calls, [
+      ["updateMirrors", { deepSleepAnimationOnAc: true }],
+      ["sendToRenderer", "deep-sleep-animation-on-ac-change", true],
+    ]);
+
+    calls.length = 0;
+    emit({ deepSleepAnimationOnAc: false });
+    assert.deepStrictEqual(calls, [
+      ["updateMirrors", { deepSleepAnimationOnAc: false }],
+      ["sendToRenderer", "deep-sleep-animation-on-ac-change", false],
     ]);
   });
 
@@ -787,6 +804,7 @@ describe("settings-effect-router", () => {
       makeWindow("destroyed", calls, { destroyed: true }),
       makeWindow("web-destroyed", calls, { webContentsDestroyed: true }),
       makeWindow("no-webcontents", calls, { noWebContents: true }),
+      makeWindow("crashed", calls, { crashed: true }),
     ];
     const { emit } = createHarness({
       BrowserWindow: { getAllWindows: () => windows },
@@ -803,6 +821,20 @@ describe("settings-effect-router", () => {
     assert.strictEqual(calls[0][2], "settings-changed");
     assert.deepStrictEqual(calls[0][3].changes, { soundVolume: 0.25 });
     assert.strictEqual(calls[0][3].snapshot.soundVolume, 0.25);
+  });
+
+  it("broadcasts to a window whose webContents lacks isCrashed (test doubles, older Electron)", () => {
+    const calls = [];
+    const windows = [makeWindow("live", calls)];
+    const { emit } = createHarness({
+      BrowserWindow: { getAllWindows: () => windows },
+      routerOptions: { updateMirrors: () => {} },
+    });
+
+    emit({ soundVolume: 0.25 });
+
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0][1], "live");
   });
 
   it("rebuilds shortcut menus only when the toggle-pet shortcut changes", () => {
@@ -880,3 +912,41 @@ for (const changes of [
     harness.router.dispose();
   });
 }
+
+describe("issue #1323: theme appearance routing", () => {
+  it("issue #1323: commits route themeAppearance to the appearance sync", () => {
+    const synced = [];
+    const { emit } = createHarness({
+      routerOptions: {
+        syncActiveThemeAppearance: () => synced.push("sync"),
+      },
+    });
+
+    emit({ themeAppearance: { night: "dark" } });
+
+    assert.deepStrictEqual(synced, ["sync"]);
+  });
+
+  it("issue #1323: a throwing appearance sync is contained by safeCall", () => {
+    const { emit, logs } = createHarness({
+      routerOptions: {
+        syncActiveThemeAppearance: () => {
+          throw new Error("sync exploded");
+        },
+      },
+    });
+
+    assert.doesNotThrow(() => emit({ themeAppearance: { night: "light" } }));
+    assert.ok(logs.some((entry) => String(entry[0]).includes("appearance")));
+  });
+});
+
+
+describe("quota ring selection effects", () => {
+  it("remeasures and repositions when manual provider selection changes", () => {
+    const { emit, calls } = createHarness();
+    emit({ quotaRingShownProviders: ["kimiQuota"] });
+    assert.strictEqual(calls.filter(call => call[0] === "syncSessionHudVisibility").length, 1);
+    assert.strictEqual(calls.filter(call => call[0] === "repositionFloatingBubbles").length, 1);
+  });
+});

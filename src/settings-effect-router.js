@@ -103,6 +103,7 @@ function createSettingsEffectRouter(options = {}) {
   const exitMiniMode = options.exitMiniMode || noop;
   const getMiniMode = options.getMiniMode || (() => false);
   const getActiveTheme = options.getActiveTheme || (() => null);
+  const syncActiveThemeAppearance = options.syncActiveThemeAppearance || noop;
   const syncHitWin = options.syncHitWin || noop;
   const refreshIdleVisual = options.refreshIdleVisual || noop;
   const refreshDisplayedVisual = options.refreshDisplayedVisual || noop;
@@ -191,10 +192,21 @@ function createSettingsEffectRouter(options = {}) {
         syncSessionHudVisibility
       );
     }
+    if ("deepSleepAnimationOnAc" in changes) {
+      // The renderer owns the power reading and the pause policy. When its
+      // decision changes the asset (Cloudling's static sleep image), it asks
+      // main to re-send the current state through low-power-visual-refresh.
+      sendToRenderer("deep-sleep-animation-on-ac-change", changes.deepSleepAnimationOnAc === true);
+    }
     if ("petTint" in changes) {
       const activeTheme = getActiveTheme();
       const tintId = getPetTintIdForTheme(changes.petTint, activeTheme && activeTheme._id);
       sendToRenderer("pet-tint-change", resolvePetTintPayload(tintId, activeTheme));
+    }
+    if ("themeAppearance" in changes) {
+      // Prefs are already committed here, so the runtime reads the new value
+      // itself; no appearance argument needs to be threaded through commands.
+      safeCall(logWarn, "Clawd: theme appearance sync failed:", syncActiveThemeAppearance);
     }
     if (
       "petAccessory" in changes
@@ -218,7 +230,8 @@ function createSettingsEffectRouter(options = {}) {
     }
     // Localized display labels live in snapshots. Refresh after mirrors and
     // dictionaries, also coalescing a simultaneous alias change into one send.
-    if ("lang" in changes || "sessionAliases" in changes) {
+    // Claude profile labels come from agents["claude-code"].configDirs.
+    if ("lang" in changes || "sessionAliases" in changes || "agents" in changes) {
       safeCall(
         logWarn,
         "Clawd: session title snapshot broadcast failed:",
@@ -378,6 +391,7 @@ function createSettingsEffectRouter(options = {}) {
       // would leave the transparent window (and its auto-hide hot zone) sized
       // for coins that no longer draw.
       || "quotaRingHiddenProviders" in changes
+      || "quotaRingShownProviders" in changes
     ) {
       try {
         syncSessionHudVisibility();
@@ -469,6 +483,9 @@ function createSettingsEffectRouter(options = {}) {
     try {
       for (const bw of BrowserWindow.getAllWindows()) {
         if (!bw.isDestroyed() && bw.webContents && !bw.webContents.isDestroyed()) {
+          // A crashed render process cannot receive the message, and Electron
+          // logs "Render frame was disposed" for the attempt.
+          if (typeof bw.webContents.isCrashed === "function" && bw.webContents.isCrashed()) continue;
           bw.webContents.send("settings-changed", {
             changes,
             snapshot: settingsController.getSnapshot(),

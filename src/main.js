@@ -71,6 +71,7 @@ if (_xwaylandRelaunch) {
 }
 
 const { clampTextScale, scaleWidth, scaleHeight, resolveTextScaleForKey } = require("./text-scale");
+const { estimateHostBootTimeMs } = require("./host-boot-time");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -100,6 +101,9 @@ const { createRecapRuntime } = require("./recap-runtime");
 const { createKimiQuotaClient } = require("./kimi-quota-client");
 const { createKimiQuotaCredentialStore } = require("./kimi-quota-credential-store");
 const { createKimiQuotaRuntime } = require("./kimi-quota-runtime");
+const { createDeepseekBalanceClient } = require("./deepseek-balance-client");
+const { createDeepseekBalanceCredentialStore } = require("./deepseek-balance-credential-store");
+const { createDeepseekBalanceRuntime } = require("./deepseek-balance-runtime");
 const {
   getPetTintIdForTheme,
   resolvePetTintPayload,
@@ -194,8 +198,10 @@ const { startMobilePreviewServerSafely } = require("./network/mobile-preview-lif
 const createThemeFadeSequencer = require("./theme-fade-sequencer");
 const createThemeRuntime = require("./theme-runtime");
 const createAgentRuntimeMain = require("./agent-runtime-main");
+const { loadCodexProfiles } = require("./codex-profiles");
 const createFloatingWindowRuntime = require("./floating-window-runtime");
 const createPetWindowRuntime = require("./pet-window-runtime");
+const { createWinDragWatchdog } = require("./win-drag-watchdog");
 const { createRendererConfigChannel } = require("./renderer-config-channel");
 const { collectRequiredAssetFiles } = require("./theme-schema");
 const { describeGeometrySync } = require("./pet-accessory-state");
@@ -203,12 +209,16 @@ const { createDisplayedVisualProjection } = require("./displayed-visual-projecti
 const { getRightSideMirrorFiles, isVisualMirrored, resolveMirroredFile } = require("./mirrored-files");
 const { createTestReactionHandler } = require("./test-reaction");
 const createMacHideController = require("./mac-hide");
+const { createMeetingModeController } = require("./meeting-mode");
 const {
   getFocusableLocalHudSessionIds: selectFocusableLocalHudSessionIds,
   getSessionFocusTarget,
+  getSessionFocusWtHwnd,
   mergeSessionFocusEntry,
+  isKdeWaylandSession,
 } = require("./session-focus");
-const { focusCodexThreadTarget, focusDshDesktopTarget } = require("./session-focus-handoff");
+const { focusCodexThreadTarget, focusDshDesktopTarget, focusCodeBuddyIdeTarget } = require("./session-focus-handoff");
+const { publishDshFocus } = require("./dsh-focus-stream");
 const { isSessionInProgress } = require("./state-session-snapshot");
 const { restoreSessionsFromRecoveryLeases } = require("./session-recovery-loader");
 const { createSessionHistoryRuntime } = require("./session-history-runtime");
@@ -225,6 +235,7 @@ const LINUX_WINDOW_TYPE = "toolbar";
 const THEME_SWITCH_FADE_OUT_MS = 140;
 const THEME_SWITCH_FADE_IN_MS = 180;
 const THEME_SWITCH_FADE_FALLBACK_MS = 4000;
+const FOCUS_HELPER_START_FALLBACK_MS = 5000;
 
 applyWindowsAppUserModelId(app, process.platform);
 
@@ -351,7 +362,10 @@ const SIZES = {
 // `_settingsController.applyUpdate()`, which auto-persists.
 const prefsModule = require("./prefs");
 const { createSettingsController } = require("./settings-controller");
-const { loadOrCreateInstallationIdentity } = require("./remote-ssh-identity");
+const {
+  hasPersistedRemoteAuthority,
+  loadOrCreateInstallationIdentity,
+} = require("./remote-ssh-identity");
 const { createTranslator, i18n, SUPPORTED_LANGS } = require("./i18n");
 const { setClaudeCollectionWithConsent } = require("./claude-statusline-consent");
 const {
@@ -360,6 +374,7 @@ const {
 } = require("./bubble-policy");
 const loginItemHelpers = require("./login-item");
 const { writeCodexAutoStartGate } = require("../hooks/server-config");
+const { effectiveClaudeConfigDirs, claudeConfigDirKey } = require("../hooks/claude-config-dirs");
 const { createCodexAutoStartGateEvaluator } = require("./agent-gate");
 const PREFS_PATH = path.join(app.getPath("userData"), "clawd-prefs.json");
 const _initialPrefsLoad = prefsModule.load(PREFS_PATH);
@@ -465,6 +480,12 @@ function _getAgentIntegrationOptions(agentId) {
   return options;
 }
 
+function _getClaudeConfigDirEntries() {
+  const agents = _settingsController && _settingsController.get("agents");
+  const entry = agents && agents["claude-code"];
+  return entry && Array.isArray(entry.configDirs) ? entry.configDirs : [];
+}
+
 function _resolveAgentDisplayName(agentId) {
   return resolveAgentDisplayName(agentId, _settingsController.get("customApplications"));
 }
@@ -497,6 +518,7 @@ function _restartClawdNow() {
 
 let shortcutRuntime = null;
 let themeRuntime = null;
+let systemThemeAppearanceHandler = null;
 // Official downloadable theme owner (created after the settings controller).
 let officialThemeMain = null;
 let agentRuntime = null;
@@ -566,6 +588,8 @@ const _settingsController = createSettingsController({
       },
     }),
     uninstallClaudeHooksNow: _uninstallClaudeHooksNow,
+    installClaudeConfigDir: (dir) => _server.installClaudeConfigDir(dir),
+    uninstallClaudeConfigDir: (dir) => _server.uninstallClaudeConfigDir(dir),
     startClaudeSettingsWatcher: () => _server.startClaudeSettingsWatcher(),
     stopClaudeSettingsWatcher: () => _server.stopClaudeSettingsWatcher(),
     setOpenAtLogin: _writeSystemOpenAtLogin,
@@ -651,7 +675,7 @@ const _settingsController = createSettingsController({
     refreshActiveThemeHitboxOverrides: (id, overrideMap) =>
       themeRuntime.refreshActiveThemeHitboxOverrides(id, overrideMap),
     getThemeInfo: (id) => themeRuntime.getThemeInfo(id),
-    removeThemeDir: (id) => themeRuntime.removeThemeDir(id),
+    removeThemeDir: (id) => { themeRuntime.removeThemeDir(id); companionPets?.invalidateThemes(); },
     getActiveTheme: () => themeRuntime.getActiveTheme(),
     waitForThemeReloadSettled: (opts) => themeRuntime.waitForThemeReloadSettled(opts),
     // Lazy getter: the official-theme owner is constructed after the controller
@@ -694,21 +718,27 @@ _settingsController.subscribeKey("autoStartWithCodex", (_enabled, snapshot) => {
   if (_settingsController.isLocked()) return;
   _syncCodexAutoStartGate(snapshot, "settings");
 });
+
+function _claudeConfigDirWatcherKey(agents) {
+  const entries = agents && agents["claude-code"] && agents["claude-code"].configDirs;
+  const dirs = effectiveClaudeConfigDirs(entries).map(({ dir }) => claudeConfigDirKey(dir));
+  return JSON.stringify(dirs.sort());
+}
+let _lastClaudeConfigDirWatcherKey = _claudeConfigDirWatcherKey(_settingsController.get("agents"));
+_settingsController.subscribeKey("agents", (agents) => {
+  if (_settingsController.isLocked()) return;
+  const key = _claudeConfigDirWatcherKey(agents);
+  if (key === _lastClaudeConfigDirWatcherKey) return;
+  // Advance the baseline only after sync succeeds so a failure can be retried.
+  _server.syncClaudeConfigDirWatchers();
+  _lastClaudeConfigDirWatcherKey = key;
+});
 let _remoteSshInstallationIdentity = null;
 let _remoteSshInstallationIdentityPromise = null;
 
 async function initializeRemoteSshInstallationIdentity() {
   const remoteSsh = _settingsController.get("remoteSsh") || {};
-  const persistedAuthorityPresent = Array.isArray(remoteSsh.profiles)
-    && remoteSsh.profiles.some((profile) => profile && (
-      typeof profile.routingNonce === "string"
-      || typeof profile.previousNonce === "string"
-      || !!profile.identityTxn
-      || profile.isolatedActive === true
-      || !!profile.isolatedRuntime
-      || (Array.isArray(profile.managedDeployTargets) && profile.managedDeployTargets.length > 0)
-      || (Number.isFinite(profile.lastDeployedAt) && profile.lastDeployedAt > 0)
-    ));
+  const persistedAuthorityPresent = hasPersistedRemoteAuthority(remoteSsh.profiles);
   const identity = loadOrCreateInstallationIdentity({
     userDataDir: app.getPath("userData"),
     expectedInstallId: remoteSsh.installId,
@@ -874,6 +904,7 @@ function safeConsoleError(...args) {
 }
 
 // ── Theme loader ──
+let companionPets = null;
 const themeLoader = require("./theme-loader");
 const createCodexPetMain = require("./codex-pet-main");
 const createOfficialThemeMain = require("./official-theme-main");
@@ -890,6 +921,7 @@ themeRuntime = createThemeRuntime({
   getMiniRuntime: () => _mini,
   getAnimationOverridesRuntime: () => animationOverridesMain,
   getFadeSequencer: () => themeFadeSequencer,
+  getSystemPrefersDark: () => nativeTheme.shouldUseDarkColors === true,
   getPetWindowBounds,
   applyPetWindowBounds,
   computeFinalDragBounds,
@@ -1014,7 +1046,7 @@ codexPetMain = createCodexPetMain({
   getSettingsWindow,
   path,
   reloadActiveTheme: () => themeRuntime.reloadActiveTheme(),
-  rebuildAllMenus: () => rebuildAllMenus(),
+  rebuildAllMenus: () => { companionPets?.invalidateThemes(); rebuildAllMenus(); },
   settingsController: _settingsController,
   shell,
   themeLoader,
@@ -1033,7 +1065,7 @@ officialThemeMain = createOfficialThemeMain({
   settingsController: _settingsController,
   getActiveTheme: () => getActiveTheme(),
   waitForThemeReloadSettled: (opts) => themeRuntime.waitForThemeReloadSettled(opts),
-  rebuildAllMenus: () => rebuildAllMenus(),
+  rebuildAllMenus: () => { companionPets?.invalidateThemes(); rebuildAllMenus(); },
   sendToSettingsWindow: (channel, payload) => broadcastSettingsWindow(channel, payload),
   getLang: () => lang,
 });
@@ -1177,18 +1209,71 @@ function setAccessoryMirrored(mirrored) {
   syncHitWin();
 }
 
+// A forced release asks the hit window to end the gesture first; this is how
+// long main waits for its reply before finishing the gesture itself. A live
+// window answers within a frame or two (the reply is its own IPC handler's
+// synchronous stop), a stalled one never does. A reply that arrives later is
+// harmless: main skips a late drag-end as already finished, a late
+// end-drag-reaction is held while the pet is still falling, and otherwise
+// ends a pose that has already ended. Such a late message cannot land on a
+// newer gesture: IPC from one renderer arrives in order, so the reply
+// precedes anything a later press in that document sends.
+const STRANDED_DRAG_FINISH_GRACE_MS = 80;
+let petInteractionIpc = null;
+let strandedDragFinishTimer = null;
+// The press that held the drag lock when the hit window last began loading a
+// document. did-start-loading fires before any script of the new document can
+// press, so a lock still held by this press at did-finish-load is a gesture
+// stranded by the previous document.
+let hitLoadStartedHolderPress = null;
+
+// The hit window is told to end the gesture first; when it does not answer in
+// time (stalled, or its document was replaced), main finishes the gesture the
+// way its drag-end would have. The drag id names the gesture, so a window that
+// did answer cannot have the same gesture finished twice; and the finish is
+// bound to the press that held the lock when main asked, so a press that
+// arrived since (a new document after a reload) keeps its own gesture.
+function finishStrandedDragGesture(dragId) {
+  if (strandedDragFinishTimer) clearTimeout(strandedDragFinishTimer);
+  const holderPress = petInteractionIpc.currentDragLockHolderPress();
+  strandedDragFinishTimer = setTimeout(() => {
+    strandedDragFinishTimer = null;
+    // Nothing is left to finish for a closing app or a destroyed pet window.
+    if (isQuitting || !win || win.isDestroyed()) return;
+    try {
+      petInteractionIpc.finishDragGestureOnBehalf(dragId, holderPress);
+    } catch (err) {
+      safeConsoleError("Clawd: stranded drag finish failed:", err && err.message);
+    }
+  }, STRANDED_DRAG_FINISH_GRACE_MS);
+}
+
 const petWindowRuntime = createPetWindowRuntime({
   // Every stranded-lock release entry (bring to primary display, send to
   // display, manual hide) funnels through releaseStrandedDragLock and hence
   // through this hook: one full cross-process cleanup instead of each caller
   // reimplementing it.
-  onStrandedDragLockReleased: () => {
+  onStrandedDragLockReleased: (dragId, { finishGesture, documentReplaced } = {}) => {
+    dragWatchdog.disarm();
     idlePaused = false;
     mouseOverPet = false;
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
-    sendToHitWin("force-drag-release");
+    // After the document was replaced, a drag may already be running in the
+    // new one and an id-less release would stop it: only a release by the old
+    // drag's own id goes out then. Without a usable id the hit window is left
+    // alone and main's own finish below ends the gesture.
+    if (!documentReplaced || Number.isFinite(dragId)) sendToHitWin("force-drag-release", dragId);
+    // The watchdog's stranded release and the reload recovery: a stalled input
+    // window, or one whose document was replaced mid-drag, never answers, so
+    // main finishes the gesture itself (final clamp, drop, drag pose ends
+    // after landing). The user-invoked releases (bring to primary display,
+    // send to display, hide) place the pet on purpose and only free the lock;
+    // on Windows the drag pose ends at once, since a stalled hit window may
+    // never answer the release.
+    if (finishGesture) finishStrandedDragGesture(dragId);
+    else if (isWin) sendRawToRenderer("end-drag-reaction");
   },
   screen,
   isWin,
@@ -1250,7 +1335,7 @@ const petWindowRuntime = createPetWindowRuntime({
   // Issue #690 plan §4.3.10's fourth reconcile protection period (lazy-bound
   // like isMiniAnimating above — _roam is constructed after petWindowRuntime,
   // but this closure isn't invoked until well after module load finishes).
-  isRoamAnimating: () => _roam.isRoamAnimating(),
+  isRoamAnimating: () => _roam.isRoamAnimating() || _gravity.isFalling(),
   isNearWorkAreaEdge: (bounds) => isNearWorkAreaEdge(bounds),
   flushRuntimeStateToPrefs: () => flushRuntimeStateToPrefs(),
   handleMiniDisplayChange: () => _mini.handleDisplayChange(),
@@ -1262,6 +1347,14 @@ const petWindowRuntime = createPetWindowRuntime({
   // whichever of its own three transition-end points comes next.
   notifyMiniTopologyChangedDuringTransition: () => _mini.notifyTopologyChangedDuringTransition(),
   exitMiniMode: () => exitMiniMode(),
+});
+
+const dragWatchdog = createWinDragWatchdog({
+  isWin,
+  logError: safeConsoleError,
+  onStrandedRelease: (dragId) => {
+    if (petWindowRuntime.releaseStrandedDragLock(dragId, { finishGesture: true })) petWindowRuntime.syncHitWin();
+  },
 });
 
 function getObjRect(bounds) {
@@ -1412,8 +1505,10 @@ let sessionHudShowElapsed = _settingsController.get("sessionHudShowElapsed");
 let sessionHudShowContextUsage = _settingsController.get("sessionHudShowContextUsage");
 let sessionHudShowQuota = _settingsController.get("sessionHudShowQuota");
 let quotaRingDisplayMode = _settingsController.get("quotaRingDisplayMode");
+let quotaRingShownProviders = _settingsController.get("quotaRingShownProviders");
 let quotaRingHiddenProviders = _settingsController.get("quotaRingHiddenProviders");
 let claudeQuotaCollectionEnabled = _settingsController.get("claudeQuotaCollectionEnabled");
+let deepseekBalanceCollectionEnabled = _settingsController.get("deepseekBalanceCollectionEnabled");
 let kimiQuotaCollectionEnabled = _settingsController.get("kimiQuotaCollectionEnabled");
 let quotaMergeSources = _settingsController.get("quotaMergeSources");
 let sessionHudCleanupDetached = _settingsController.get("sessionHudCleanupDetached");
@@ -1563,6 +1658,12 @@ function prepManualPetVisibility() {
 }
 function togglePetVisibility() {
   prepManualPetVisibility();
+  // #1382: during meeting mode the pet is hidden on purpose, so the toggle
+  // means "show it": end the meeting, then apply the user's show intent to
+  // clear fullscreen auto-hide too (the meeting's own restore preserves it).
+  if (meetingMode.noteUserOverride("pet-shown")) {
+    return petWindowRuntime.setPetHidden(false);
+  }
   return petWindowRuntime.togglePetVisibility();
 }
 // Explicit-direction variant for the menus: the Show/Hide Pet items apply the
@@ -1571,11 +1672,18 @@ function togglePetVisibility() {
 // action (see menu.js).
 function setPetVisibility(visible) {
   prepManualPetVisibility();
+  if (visible) meetingMode.noteUserOverride("pet-shown");
   return petWindowRuntime.setPetHidden(!visible);
 }
 function bringPetToPrimaryDisplay() {
+  if (petWindowRuntime.isPetEffectivelyHidden() && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
+    meetingMode.noteUserOverride("pet-shown");
+  }
   prepManualPetVisibility();
-  return petWindowRuntime.bringPetToPrimaryDisplay();
+  const result = petWindowRuntime.bringPetToPrimaryDisplay();
+  // Gravity on: the centered pet drops to the floor of the primary display.
+  _gravity.startFall();
+  return result;
 }
 
 function sendRawToRenderer(channel, ...args) {
@@ -1709,6 +1817,8 @@ function resolveDragReactionFile(direction) {
 }
 
 function requestDragReaction(direction) {
+  // Ignore queued moves from a gesture that main already released.
+  if (isWin && !petWindowRuntime.isDragLocked()) return null;
   const normalizedDirection = direction === "left" || direction === "right" ? direction : null;
   const file = resolveDragReactionFile(normalizedDirection);
   if (!file) return null;
@@ -1734,8 +1844,70 @@ function requestClickReaction(file, duration) {
   });
 }
 
+// The renderer's released-pose fallback (a lost state reply, or media that
+// failed) swaps its file itself, without a visual request, so the projection
+// would keep naming the drag pose and its hit box. The renderer names the file
+// it is loading; only its two fallback targets are accepted.
+//
+// Accept it only while the released drag pose is still main's latest intent.
+// A renderer load failure leaves it so: the pending request is cleared and the
+// drag pose stays committed. A lost state reply stays pending instead, and the
+// projection's own settlement timeout re-requests it. Any newer intent has
+// either a request in flight or another visual committed.
+function requestReleasedPoseFallbackVisual(file) {
+  if (typeof file !== "string" || !file || _mini.getMiniMode() || _mini.getMiniTransitioning()) return false;
+  if (petWindowRuntime.isDragLocked()) return false;
+  const snapshot = displayedVisualProjection?.getSnapshot();
+  if (!snapshot || snapshot.requested) return false;
+  const theme = getActiveTheme();
+  if (!isThemeDragReactionVisual(snapshot.committed, theme)) return false;
+  const state = _state.getCurrentState();
+  // Known limit: a mirrored variant, a low-power static substitute or an
+  // idle-animation file is refused here; the projection then keeps the drag
+  // file until the next state change, as before.
+  if (file === _state.getCurrentSvg()) {
+    return !!requestDisplayedVisual(state, file, { logicalState: state });
+  }
+  const initialIdleFile = getIdleVisualChoice() || (theme && theme.states && theme.states.idle?.[0]);
+  if (file !== initialIdleFile) return false;
+  return !!requestDisplayedVisual("idle", file, { logicalState: state });
+}
+
+function isThemeDragReactionVisual(visual, theme) {
+  const drag = theme?.reactions?.drag;
+  return !!(drag && visual?.source === "reaction" && visual.themeId === theme._id
+    && visual.file && [drag.file, drag.fileLeft, drag.fileRight].includes(visual.file));
+}
+
+// state.js has already recorded the new logical state. Do not supersede a
+// physical drag with a routine state refresh: a two-argument state-change
+// without options. A state-change with options is an explicit request (restart
+// the animation, a settlement callback) and skips this filter. That includes
+// resume-from-reaction carrying { resumeFromReaction: true }: the drag lock it
+// sees may already belong to the next press, which never ends a drag, so
+// nothing else would deliver the state. A drag's resume from an earlier
+// gesture is dropped by the resume-from-reaction handler in
+// pet-interaction-ipc.js while the lock is still held by a press that has
+// started its drag pose; one that arrives after that press has released is
+// not dropped, and reaches this filter as an explicit request.
+function keepHeldDragForRefresh(state, file) {
+  if (!isWin || !["idle", "working", "thinking"].includes(state)
+      || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
+      || petWindowRuntime.isPetEffectivelyHidden() || _mini.getMiniMode() || _mini.getMiniTransitioning()
+      || themeRuntime.isReloadInProgress() || _state.isSettingsPreviewVisual()
+      || state !== _state.getCurrentState() || file !== _state.getCurrentSvg()) return false;
+
+  const snapshot = displayedVisualProjection?.getSnapshot();
+  const active = snapshot?.requested || snapshot?.committed;
+  return isThemeDragReactionVisual(active, getActiveTheme());
+}
+
 function sendToRenderer(channel, ...args) {
+  if (channel === "pet-hidden-change") companionPets?.sync();
   if (channel === "state-change") {
+    companionPets?.scheduleSync();
+    const isRoutineRefresh = args.length === 2;
+    if (isRoutineRefresh && keepHeldDragForRefresh(args[0], args[1])) return;
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
   }
   return sendRawToRenderer(channel, ...args);
@@ -1750,6 +1922,46 @@ function broadcastSettingsWindow(channel, payload) {
     if (!settingsWin.webContents || settingsWin.webContents.isDestroyed()) return;
     settingsWin.webContents.send(channel, payload);
   } catch {}
+}
+
+let lastQuotaRingProvidersWindow = null;
+let lastQuotaRingProvidersSignature = null;
+function broadcastQuotaRingProviders(snapshot) {
+  const settingsWin = getSettingsWindow();
+  if (!settingsWin || settingsWin.isDestroyed()
+    || !settingsWin.webContents || settingsWin.webContents.isDestroyed()) {
+    lastQuotaRingProvidersWindow = null;
+    lastQuotaRingProvidersSignature = null;
+    return;
+  }
+  const providers = _ringGeom.listQuotaRingProviders(
+    snapshot, quotaRingHiddenProviders, quotaRingShownProviders
+  );
+  const signature = JSON.stringify(providers);
+  if (settingsWin === lastQuotaRingProvidersWindow
+    && signature === lastQuotaRingProvidersSignature) return;
+  broadcastSettingsWindow("settings:quota-ring-providers-changed", providers);
+  lastQuotaRingProvidersWindow = settingsWin;
+  lastQuotaRingProvidersSignature = signature;
+}
+
+let lastDeepseekBalanceStatusWindow = null;
+let lastDeepseekBalanceStatusSignature = null;
+function broadcastDeepseekBalanceStatus() {
+  const settingsWin = getSettingsWindow();
+  if (!settingsWin || settingsWin.isDestroyed()
+      || !settingsWin.webContents || settingsWin.webContents.isDestroyed()) {
+    lastDeepseekBalanceStatusWindow = null;
+    lastDeepseekBalanceStatusSignature = null;
+    return;
+  }
+  const status = _deepseekBalanceRuntime.getStatus();
+  const signature = JSON.stringify(status);
+  if (settingsWin === lastDeepseekBalanceStatusWindow
+      && signature === lastDeepseekBalanceStatusSignature) return;
+  broadcastSettingsWindow("settings:deepseek-balance-status-changed", status);
+  lastDeepseekBalanceStatusWindow = settingsWin;
+  lastDeepseekBalanceStatusSignature = signature;
 }
 
 function getThemeSoundPreloadUrls() {
@@ -1799,6 +2011,9 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
   sendToRenderer("pet-tint-change", resolvePetTintPayload(tintId, activeTheme));
   deliverAccessorySlotsSnapshot(activeTheme);
   sendToRenderer("low-power-idle-mode-change", lowPowerIdleMode);
+  // A reloaded renderer starts with the switch off and no power reading; this
+  // makes it subscribe to the battery again when the switch is on.
+  sendToRenderer("deep-sleep-animation-on-ac-change", _settingsController.get("deepSleepAnimationOnAc") === true);
   sendToRenderer("pet-hidden-change", petWindowRuntime.isPetEffectivelyHidden());
   if (_mini.getMiniMode()) {
     sendToRenderer("mini-mode-change", true, _mini.getMiniEdge());
@@ -2117,6 +2332,8 @@ const topmostRuntime = createTopmostRuntime({
   // pet-window-runtime's single ignore-mouse writer instead of this module
   // calling hitWin.setIgnoreMouseEvents() directly.
   setImeEditingPetDodge: (value) => petWindowRuntime.setImeEditingPetDodge(value),
+  // companionPets is only set once the companion pets start, so it is read when a replay runs.
+  getCompanionPetWindows: () => companionPets?.windows() || [],
 });
 const {
   reassertWinTopmost,
@@ -2139,16 +2356,21 @@ const _runtimeAgentGate = createRuntimeAgentGate({
   // but only a clean load after restart can re-open agent paths.
   isAuthoritative: () => !_initialPrefsRecovered && !_settingsController.hasReadFailure(),
 });
-const refreshPermissionPresentation = require("./permission-presentation-refresh")({
+const _refreshMainPermissionPresentation = require("./permission-presentation-refresh")({
   getStateRuntime: () => _state,
   isDisposed: () => isQuitting,
 });
+function refreshPermissionPresentation() {
+  _refreshMainPermissionPresentation();
+  companionPets?.scheduleSync();
+}
 const createCodexRemoteFallbackNotice = require("./codex-remote-fallback-notice");
 const {
   isCodexRemoteFallbackSuppressed: isRemoteFallbackSuppressed,
 } = createCodexRemoteFallbackNotice;
 let _codexRemoteFallbackNotice = null;
 const _permCtx = {
+  getClaudeConfigDirs: () => effectiveClaudeConfigDirs(_getClaudeConfigDirEntries()),
   onPermissionsChanged: refreshPermissionPresentation,
   get win() { return win; },
   get lang() { return lang; },
@@ -2315,6 +2537,7 @@ const claudeTurnAskReminder = createClaudeTurnAskReminder({
   },
 });
 app.on("will-quit", () => claudeTurnAskReminder.dispose());
+app.on("will-quit", () => { if (_kwinCursor) _kwinCursor.disposeSync(); });
 
 function getPendingPermissionFocusEntry(sessionId) {
   const id = String(sessionId || "");
@@ -2335,6 +2558,7 @@ function getPendingPermissionFocusEntry(sessionId) {
   if (entry.model) focusEntry.model = entry.model;
   if (entry.codexOriginator) focusEntry.codexOriginator = entry.codexOriginator;
   if (entry.codexSource) focusEntry.codexSource = entry.codexSource;
+  if (entry.codexProfileId) focusEntry.codexProfileId = entry.codexProfileId;
   return focusEntry;
 }
 
@@ -2476,18 +2700,23 @@ const recapRuntime = createRecapRuntime({
   onRecorded: () => settingsWindowRuntime.notifyRecapChanged(),
 });
 
+const codexProfiles = loadCodexProfiles({ logWarn: console.warn });
 const _stateCtx = {
+  onCompanionActivityChanged: () => companionPets?.scheduleSync(),
+  get isAgentDisplayedOnMainPet() { return companionPets?.snapshot().enabled ? companionPets.isDisplayedOnMain : undefined; },
   get theme() { return getActiveTheme(); },
   get win() { return win; },
   get hitWin() { return hitWin; },
   // Last-known account quota survives app restarts (state-account-quota.js).
   accountQuotaPersistPath: require("./state-account-quota").DEFAULT_PERSIST_PATH,
+  codexProfiles,
   recapSink: recapRuntime,
   get claudeQuotaCollectionEnabled() { return claudeQuotaCollectionEnabled; },
+  get deepseekBalanceCollectionEnabled() { return deepseekBalanceCollectionEnabled; },
   get kimiQuotaCollectionEnabled() { return kimiQuotaCollectionEnabled; },
   get quotaMergeSources() { return quotaMergeSources; },
   get doNotDisturb() { return doNotDisturb; },
-  set doNotDisturb(v) { doNotDisturb = v; },
+  set doNotDisturb(v) { doNotDisturb = v; companionPets?.scheduleSync(); },
   get miniMode() { return _mini.getMiniMode(); },
   get miniTransitioning() { return _mini.getMiniTransitioning(); },
   get mouseOverPet() { return mouseOverPet; },
@@ -2501,6 +2730,8 @@ const _stateCtx = {
   get forceEyeResend() { return forceEyeResend; },
   set forceEyeResend(v) { setForceEyeResend(v); },
   get mouseStillSince() { return _tick ? _tick._mouseStillSince : Date.now(); },
+  // Wake poll (#1410): called from timers only, after _kwinCursor is set up.
+  getVisualCursorPoint: () => (_kwinCursor ? _kwinCursor.getPoint() : null),
   get pendingPermissions() { return pendingPermissions; },
   notifyUpdaterSilentExit: () => notifyUpdaterSilentExit(),
   sendToRenderer,
@@ -2535,10 +2766,12 @@ const _stateCtx = {
   buildTrayMenu: () => buildTrayMenu(),
   debugLog: (msg) => sessionLog(msg),
   broadcastSessionSnapshot: (snapshot) => {
+    companionPets?.scheduleSync();
     quotaAlertsRuntime?.observeQuota();
     reconcilePowerSaveBlocker();
     broadcastDashboardSessionSnapshot(snapshot);
     broadcastSessionHudSnapshot(snapshot);
+    broadcastQuotaRingProviders(snapshot);
     repositionFloatingBubbles();
     // R1a: best-effort completion notifications. Must never throw or block the
     // broadcast — the companion computes synchronously and fires sends async.
@@ -2595,12 +2828,15 @@ const _stateCtx = {
     && telegramDirectSend.hasReplyableCompletionMapping(sessionId, session)
   ),
   getSessionAliases: () => _settingsController.get("sessionAliases"),
+  getClaudeConfigDirs: () => effectiveClaudeConfigDirs(_getClaudeConfigDirEntries()),
   getSessionAutomationRecords: () =>
     sessionAutomationStore ? sessionAutomationStore.list() : [],
   getPermissionAutomationMode: () =>
     _settingsController.get("permissionAutomationMode") || "off",
   getKiroDesktopPendingSessionIds: () => agentRuntime?.getKiroDesktopPendingSessionIds() || new Set(),
+  isQoderDesktopSession: (session) => agentRuntime?.isQoderDesktopSession?.(session) === true,
   getCopilotTerminalWaitSessionIds: () => agentRuntime?.getCopilotTerminalWaitSessionIds() || new Set(),
+  hasPendingClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.isPending(sessionId),
   onSessionDeleted: (sessionId) => {
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
@@ -2657,6 +2893,22 @@ displayedVisualProjection = createDisplayedVisualProjection({
     petWindowRuntime.reloadWindowWebContents(win);
   },
 });
+const _deepseekBalanceRuntime = createDeepseekBalanceRuntime({
+  credentialStore: createDeepseekBalanceCredentialStore({ safeStorage }),
+  client: createDeepseekBalanceClient(),
+  getSettingsSnapshot: () => _settingsController.getSnapshot(),
+  setCollectionEnabled: (enabled) => _settingsController.applyCommand(
+    "setDeepseekBalanceCollectionEnabled", { enabled }
+  ),
+  commitLocalDeepseekQuota: (quota) => _state.commitLocalDeepseekQuota(quota),
+  clearLocalDeepseekQuota: () => _state.clearLocalDeepseekQuota(),
+  onStatusChanged: () => broadcastDeepseekBalanceStatus(),
+});
+_settingsController.subscribeKey("deepseekBalanceCollectionEnabled", () => {
+  _deepseekBalanceRuntime.onSettingsChanged();
+});
+_settingsController.subscribeKey("agents", () => _deepseekBalanceRuntime.onSettingsChanged());
+app.on("before-quit", () => _deepseekBalanceRuntime.dispose());
 const _kimiQuotaCredentialStore = createKimiQuotaCredentialStore({ safeStorage });
 const _kimiQuotaRuntime = createKimiQuotaRuntime({
   credentialStore: _kimiQuotaCredentialStore,
@@ -2686,10 +2938,39 @@ const { setState, applyState, updateSession, resolveDisplayState, getSvgOverride
         startStartupRecovery: _startStartupRecovery } = _state;
 const sessions = _state.sessions;
 
-function disableDoNotDisturb() {
+function disableDoNotDisturbAndObserveQuota() {
   const result = disableDoNotDisturbState();
   quotaAlertsRuntime?.observeQuota();
   return result;
+}
+
+// #1382: meeting mode drives the manual pet hide and DND. Its own restore
+// calls the raw setters below; the user-facing setters above end the meeting
+// first when the user shows the pet or wakes Clawd.
+const meetingMode = createMeetingModeController({
+  hidePet: () => {
+    prepManualPetVisibility();
+    petWindowRuntime.setPetHidden(true);
+  },
+  showPet: () => {
+    prepManualPetVisibility();
+    petWindowRuntime.setPetHidden(false, { keepFullscreenAutoHide: true });
+  },
+  isBusy: () => _mini.getMiniTransitioning(),
+  isPetHidden: () => petWindowRuntime.isPetHidden(),
+  enableDnd: () => enableDoNotDisturb(),
+  disableDnd: () => disableDoNotDisturbAndObserveQuota(),
+  isDnd: () => doNotDisturb,
+  onChange: () => {
+    buildTrayMenu();
+    buildContextMenu();
+  },
+  log: (message) => console.log(`Clawd: ${message}`),
+});
+
+function disableDoNotDisturb() {
+  if (meetingMode.noteUserOverride("wake") && !doNotDisturb) return undefined;
+  return disableDoNotDisturbAndObserveQuota();
 }
 
 function showQuotaAlert(event) {
@@ -2746,7 +3027,7 @@ sessionAutomationCoordinator = createSessionAutomationCoordinator({
 // (kept as a pure helper so the semantics are unit-tested).
 let powerSaveBlockerId = null;
 function anySessionInProgress() {
-  if (_state.hasActiveCodexSubagents()) return true;
+  if (_state.hasActiveCodexSubagents() || _state.hasActiveQoderSubagents()) return true;
   for (const [, s] of sessions) {
     if (isSessionInProgress(s)) return true;
   }
@@ -2779,6 +3060,33 @@ function releasePowerSaveBlocker() {
 function getHitRectScreen(bounds) { return petWindowRuntime.getHitRectScreen(bounds); }
 function getUpdateBubbleAnchorRect(bounds) { return petWindowRuntime.getUpdateBubbleAnchorRect(bounds); }
 function getSessionHudAnchorRect(bounds) { return petWindowRuntime.getSessionHudAnchorRect(bounds); }
+
+// ── KDE Plasma Wayland eye follow (#1410) — src/linux-kwin-cursor.js ──
+// Under the XWayland relaunch the X11 cursor query freezes over native Wayland
+// windows; a KWin script pushes the global cursor to the local server instead.
+// Eye follow, theme pointer payloads, idle/sleep timing, roam cancel (tick.js)
+// and the wake poll (state.js) read it; drag, menus and hover do not.
+const _kwinCursorModule = require("./linux-kwin-cursor");
+const kwinCursorEligible = _kwinCursorModule.isLinuxKwinCursorEligible({
+  ozonePlatform: app.commandLine.getSwitchValue("ozone-platform"),
+  isKdeWaylandSession: isKdeWaylandSession(),
+});
+const _kwinCursor = kwinCursorEligible
+  ? _kwinCursorModule.createKwinCursorBridge({
+    kwinScripting: require("./kwin-scripting").createKwinScripting({ execFile: require("child_process").execFile }),
+    logWarn: (message) => console.warn(message),
+  })
+  : null;
+let kwinCursorStarted = false;
+// port: the local server's actual bound port, passed once it is listening.
+function syncKwinCursor(port) {
+  if (!_kwinCursor) return;
+  if (port !== undefined) kwinCursorStarted = true;
+  if (!kwinCursorStarted) return;
+  const enabled = eyeTrackingEnabledCached !== false;
+  if (!enabled && port !== undefined) _kwinCursor.unloadStale();
+  _kwinCursor.setEnabled(enabled, port);
+}
 
 // ── Main tick — delegated to src/tick.js ──
 // ── Clawd Alive: XWayland cursor trust (spec 2026-11-04 §4, Ruling N2) ──
@@ -2907,6 +3215,9 @@ const _tickCtx = {
   getObjRect,
   getHitRectScreen,
   getAssetPointerPayload,
+  tickDragWatchdog: () => dragWatchdog.tick(),
+  // Never drag, menus or hover; null → use the regular cursor query.
+  getVisualCursorPoint: _kwinCursor ? () => _kwinCursor.getPoint() : null,
   get roam() { return _roam; },
   get idleActivity() { return _idleActivity; },
   get companion() { return _companion; },
@@ -2922,9 +3233,14 @@ const {
   killFocusHelper,
   focusTerminalWindow,
   focusProcessAppWindow,
+  findCodeBuddyMacApp,
+  findCodeBuddyWindowsApp,
+  openCodeBuddyMacApp,
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
 } = _focus;
+const { startAfterPendingLoads } = require("./start-after-pending-loads");
+const { webContents: electronWebContents } = require("electron");
 
 function getFocusableLocalHudSessionIds() {
   if (!_state || typeof _state.buildSessionSnapshot !== "function") return [];
@@ -2935,7 +3251,7 @@ function focusTerminalSession(session, sessionId, requestSource) {
   if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;
   return focusTerminalWindow({
     sourcePid: session.sourcePid,
-    wtHwnd: session.wtHwnd,
+    wtHwnd: getSessionFocusWtHwnd(session),
     cwd: session.cwd,
     editor: session.editor,
     pidChain: session.pidChain,
@@ -2986,6 +3302,24 @@ function focusDashboardSession(sessionId, options = {}) {
     return true;
   }
 
+  if (focusTarget.type === "codebuddy-ide") {
+    const isWindowsHost = process.platform === "win32";
+    focusCodeBuddyIdeTarget({
+      shell,
+      focusEntry,
+      sessionId: id,
+      requestSource,
+      focusLog,
+      focusTerminalSession,
+      platform: process.platform,
+      findApp: isWindowsHost ? findCodeBuddyWindowsApp : findCodeBuddyMacApp,
+      // Windows has no bundle activation; leaving openApp unset makes a build
+      // without the route (or a failed deep link) use the window focus below.
+      ...(isWindowsHost ? {} : { openApp: openCodeBuddyMacApp }),
+    });
+    return true;
+  }
+
   if (focusTarget.type === "dsh-desktop" && focusTarget.url) {
     focusDshDesktopTarget({
       shell,
@@ -2994,6 +3328,7 @@ function focusDashboardSession(sessionId, options = {}) {
       requestSource,
       url: focusTarget.url,
       focusLog,
+      publishDshFocus,
     });
     return true;
   }
@@ -3005,7 +3340,7 @@ function focusDashboardSession(sessionId, options = {}) {
   if (focusEntry.platform === "webui") {
     focusLog(`focus result branch=none reason=webui-unfocusable source=${requestSource} sid=${id}`);
   } else {
-    focusLog(`focus result branch=none reason=no-source-pid source=${requestSource} sid=${id}`);
+    focusLog(`focus result branch=none reason=${focusTarget.reason || "no-source-pid"} source=${requestSource} sid=${id}`);
   }
   return false;
 }
@@ -3197,6 +3532,7 @@ const _sessionHud = require("./session-hud")({
   get sessionHudShowContextUsage() { return sessionHudShowContextUsage; },
   get sessionHudShowQuota() { return sessionHudShowQuota; },
   get quotaRingDisplayMode() { return quotaRingDisplayMode; },
+  get quotaRingShownProviders() { return quotaRingShownProviders; },
   get quotaRingHiddenProviders() { return quotaRingHiddenProviders; },
   get sessionHudPinned() { return sessionHudPinned; },
   get lowPowerIdleMode() { return lowPowerIdleMode; },
@@ -3225,6 +3561,11 @@ getSessionHudWindow = _sessionHud.getWindow;
 getQuotaRingWindow = _sessionHud.getQuotaRingWindow;
 
 agentRuntime = createAgentRuntimeMain({
+  // Local rollout files survive a host reboot; their old unfinished turns do
+  // not prove a Codex client has started again in this boot. Null means no
+  // boundary (uptime unavailable) and must not block startup.
+  localCodexBootTimeMs: estimateHostBootTimeMs(),
+  codexProfiles,
   getServer: () => _server,
   getStateRuntime: () => _state,
   getPermissionRuntime: () => _perm,
@@ -3244,6 +3585,7 @@ agentRuntime = createAgentRuntimeMain({
 
 // ── HTTP server — delegated to src/server.js ──
 const _serverCtx = {
+  handleKwinCursorRequest: _kwinCursor ? (req, res) => _kwinCursor.handleRequest(req, res) : null,
   get manageClaudeHooksAutomatically() { return manageClaudeHooksAutomatically; },
   get autoStartWithClaude() { return autoStartWithClaude; },
   get claudeQuotaCollectionEnabled() { return claudeQuotaCollectionEnabled; },
@@ -3255,6 +3597,9 @@ const _serverCtx = {
   get PASSTHROUGH_TOOLS() { return PASSTHROUGH_TOOLS; },
   get STATE_SVGS() { return _state.STATE_SVGS; },
   get sessions() { return sessions; },
+  getCodexProfiles: () => agentRuntime && typeof agentRuntime.getCodexProfiles === "function"
+    ? agentRuntime.getCodexProfiles()
+    : [],
   getCustomAgentIds: () => (_settingsController.get("customApplications") || [])
     .map((application) => application && application.id)
     .filter(Boolean),
@@ -3279,6 +3624,9 @@ const _serverCtx = {
   shouldSyncAgentIntegration: (agentId) =>
     _runtimeAgentGate.shouldSyncAgentIntegration(agentId),
   getAgentIntegrationOptions: _getAgentIntegrationOptions,
+  // Extra Claude config folders (prefs.agents["claude-code"].configDirs),
+  // read live so every queued hook task sees the current list.
+  getClaudeConfigDirs: _getClaudeConfigDirEntries,
   isAgentPermissionsEnabled: (agentId) => _runtimeAgentGate.isAgentPermissionsEnabled(agentId),
   notifyCodexRemoteFallback: (payload) => (
     _codexRemoteFallbackNotice ? _codexRemoteFallbackNotice.notify(payload) : false
@@ -4852,11 +5200,46 @@ function nudgeCompanionMood(result) {
   try { companionMoodFeed.notify(); } catch {}
   return result;
 }
+const companionSettings = {
+  snapshot: () => companionPets?.snapshot() || { enabled: false, pets: [], assignments: {} },
+  action: payload => companionPets.action(payload),
+};
+
+function startCompanionPets() {
+  const { createCompanionPetsStore } = require("./companion-pets-store");
+  const { createCompanionPets } = require("./companion-pets");
+  companionPets = createCompanionPets({
+    store: createCompanionPetsStore(app.getPath("userData"), SIZES),
+    createWindows: savePosition => require("./companion-pet-runtime").createCompanionPetRuntime({
+      BrowserWindow, ipcMain, screen, Menu: require("electron").Menu, sizes: SIZES, getMainBounds: getPetWindowBounds,
+      savePosition, hidePet: id => companionPets.action({ op: "visibility", id, visible: false }),
+      openManagement: () => settingsWindowRuntime.open({ tab: "companions" }), t,
+      // _menu is created further down at module level, so it is read when a menu is opened.
+      popupMenu: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
+      // macOS only: a shown companion gets its window level, and a moved or resized one is
+      // checked against the text-input bubbles. Read when called, like the menu above.
+      onShown: win => topmostRuntime.refreshCompanionPet(win),
+      onGeometryChanged: () => topmostRuntime.syncCompanionDodges(),
+    }),
+    getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
+      isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),
+      quiet: doNotDisturb, mainSleeping: _state.isMainPetSleeping() }),
+    getWindowOptions: () => ({ hidden: petWindowRuntime.isPetEffectivelyHidden(), alwaysOnTop: getPetAlwaysOnTopEffective(),
+      dark: nativeTheme.shouldUseDarkColors, lowPowerIdleMode, allowEdgePinning: allowEdgePinningCached }),
+    refreshMain: () => _state.refreshPetPresentation({ ownershipChanged: true }),
+    changed: () => { rebuildAllMenus(); broadcastSettingsWindow("settings:companions-changed"); },
+    knownAgent: id => !!getAgent(id) || (_settingsController.get("customApplications") || []).some(a => a.id === id),
+    knownTheme: id => themeLoader.discoverThemes().some(theme => theme.id === id),
+  });
+}
+
 const _menuCtx = {
+  companions: companionSettings,
   get win() { return win; },
   get petAlwaysOnTop() { return getPetAlwaysOnTopEffective(); },
   get sessions() { return sessions; },
   cancelRoam: () => _roam.cancelRoam(),
+  cancelGravityFall: () => _gravity.cancel(),
   resetKeepSizeFrozen: () => resetKeepSizeFrozen(),
   // Recovery actions must defeat a stranded drag lock (syncHitWin defers while
   // it is held); see pet-window-runtime releaseStrandedDragLock.
@@ -4934,6 +5317,13 @@ const _menuCtx = {
   set contextMenu(v) { contextMenu = v; },
   enableDoNotDisturb: () => enableDoNotDisturb(),
   disableDoNotDisturb: () => disableDoNotDisturb(),
+  getMeetingMode: () => meetingMode.getState(),
+  startMeetingMode: (minutes) => {
+    // Keep a pre-existing OS hide after the meeting, without unhiding the app.
+    if (macHideController) macHideController.noteManualChange();
+    return meetingMode.start(minutes);
+  },
+  endMeetingMode: () => meetingMode.end("menu"),
   enterMiniViaMenu: () => {
     if (!disableMiniModeCached) enterMiniViaMenu();
   },
@@ -4944,6 +5334,7 @@ const _menuCtx = {
   miniHandleResize: (sizeKey) => _mini.handleResize(sizeKey),
   checkForUpdates: (...args) => checkForUpdates(...args),
   getUpdateMenuItem: () => getUpdateMenuItem(),
+  startGravityFall: () => _gravity.startFall(),
   openDashboard: () => showDashboard(),
   launchClaudeSession: (mode, cwd, sessionId) => launchClaudeSession(mode, cwd, sessionId),
   newSessionWithFolder: async (t) => {
@@ -5065,10 +5456,11 @@ const SETTINGS_MIRROR_SETTERS = {
   sessionHudShowContextUsage: (v) => { sessionHudShowContextUsage = v; },
   sessionHudShowQuota: (v) => { sessionHudShowQuota = v; },
   quotaRingDisplayMode: (v) => { quotaRingDisplayMode = v; },
-  // Normalized to an array here as well as in prefs: this mirror also takes the
-  // value straight from a settings broadcast, and every consumer indexes it.
+  // Preserve null as automatic mode when mirroring settings broadcasts.
+  quotaRingShownProviders: (v) => { quotaRingShownProviders = Array.isArray(v) ? v : null; },
   quotaRingHiddenProviders: (v) => { quotaRingHiddenProviders = Array.isArray(v) ? v : []; },
   claudeQuotaCollectionEnabled: (v) => { claudeQuotaCollectionEnabled = v; },
+  deepseekBalanceCollectionEnabled: (v) => { deepseekBalanceCollectionEnabled = v; },
   kimiQuotaCollectionEnabled: (v) => { kimiQuotaCollectionEnabled = v; },
   quotaMergeSources: (v) => { quotaMergeSources = v; },
   sessionHudCleanupDetached: (v) => { sessionHudCleanupDetached = v; },
@@ -5078,10 +5470,10 @@ const SETTINGS_MIRROR_SETTERS = {
   sessionStaleMs: (v) => { sessionStaleMs = v; }, workingStaleMs: (v) => { workingStaleMs = v; },
   codexWorkingStaleMs: (v) => { codexWorkingStaleMs = v; },
   detachedIdleStaleMs: (v) => { detachedIdleStaleMs = v; },
-  soundMuted: (v) => { soundMuted = v; }, soundVolume: (v) => { soundVolume = v; }, lowPowerIdleMode: (v) => { lowPowerIdleMode = v; },
+  soundMuted: (v) => { soundMuted = v; }, soundVolume: (v) => { soundVolume = v; }, lowPowerIdleMode: (v) => { lowPowerIdleMode = v; companionPets?.scheduleSync(); },
   keepAwakeWhileWorking: (v) => { keepAwakeWhileWorking = v; },
   petTint: (v) => { petTint = v; },
-  allowEdgePinning: (v) => { allowEdgePinningCached = v; }, disableMiniMode: (v) => { disableMiniModeCached = v; }, eyeTrackingEnabled: (v) => { eyeTrackingEnabledCached = v; }, keepSizeAcrossDisplays: (v) => { keepSizeAcrossDisplaysCached = v; resetKeepSizeFrozen(); },
+  allowEdgePinning: (v) => { allowEdgePinningCached = v; companionPets?.sync(); }, disableMiniMode: (v) => { disableMiniModeCached = v; }, eyeTrackingEnabled: (v) => { eyeTrackingEnabledCached = v; }, keepSizeAcrossDisplays: (v) => { keepSizeAcrossDisplaysCached = v; resetKeepSizeFrozen(); },
   fullscreenOverlay: (v) => { fullscreenOverlayCached = v; },
   fullscreenAutoHide: (v) => {
     fullscreenAutoHideCached = v;
@@ -5094,6 +5486,7 @@ const SETTINGS_MIRROR_SETTERS = {
   // pet cannot return to all ordinary Spaces. Other platforms apply now.
   petAlwaysOnTop: (v) => {
     petAlwaysOnTopCached = v;
+    companionPets?.scheduleSync();
     if (!isMac) topmostRuntime.applyPetAlwaysOnTopPreference();
   },
   freeRoam: (v) => { _roam.setEnabled(v); },
@@ -5170,10 +5563,14 @@ const settingsEffectRouter = createSettingsEffectRouter({
   // #1276: the tick owns gaze dedup state, so it also owns the enable/disable
   // transition (resend on enable, park-at-center + pointer-bridge reset on
   // disable). Runs after the mirror above already updated eyeTrackingEnabledCached.
-  applyEyeTrackingEnabledChange: (enabled) => _tick.handleEyeTrackingPreferenceChange(enabled === true),
+  applyEyeTrackingEnabledChange: (enabled) => {
+    _tick.handleEyeTrackingPreferenceChange(enabled === true);
+    syncKwinCursor();
+  },
   exitMiniMode: () => exitMiniMode(),
   getMiniMode: () => _mini.getMiniMode(),
   getActiveTheme: () => getActiveTheme(),
+  syncActiveThemeAppearance: () => themeRuntime.syncActiveThemeAppearance(),
   syncHitWin,
   // #509: re-rest the pet on the newly selected idle visual right away, but
   // only while actually idle — task/sleep/mini states pick it up on their
@@ -5292,6 +5689,7 @@ const _updaterCtx = {
   get lang() { return lang; },
   t, rebuildAllMenus, updateLog,
   showUpdateBubble: (payload) => showUpdateBubble(payload),
+  setUpdateBubbleProgress: (progress) => _updateBubble.setUpdateBubbleProgress(progress),
   hideUpdateBubble: () => hideUpdateBubble(),
   setUpdateVisualState: (kind) => _state.setUpdateVisualState(kind),
   applyState: (state, svgOverride) => applyState(state, svgOverride),
@@ -5458,6 +5856,14 @@ const settingsIpcRuntime = registerSettingsIpc({
   // this at call time.
   get companionRuntime() { return _companion; },
   get pointerExtension() { return _pointerExtension; },
+  companions: companionSettings,
+  confirmCompanionDelete: async name => {
+    const { response } = await dialog.showMessageBox(getSettingsWindow(), {
+      type: "question", message: t("companionDeleteConfirm").replace("{name}", () => name),
+      buttons: [t("cancel"), t("companionDelete")], defaultId: 0, cancelId: 0,
+    });
+    return response === 1;
+  },
   ipcMain,
   app,
   BrowserWindow,
@@ -5470,7 +5876,8 @@ const settingsIpcRuntime = registerSettingsIpc({
   getQuotaSourceCount: () => _state.getQuotaSourceCount(),
   getQuotaRingProviders: () => _ringGeom.listQuotaRingProviders(
     _state.buildSessionSnapshot(),
-    quotaRingHiddenProviders
+    quotaRingHiddenProviders,
+    quotaRingShownProviders
   ),
   themeLoader,
   codexPetMain,
@@ -5513,6 +5920,7 @@ const settingsIpcRuntime = registerSettingsIpc({
   getHookServerPort: () => getHookServerPort(),
   getRecentHookEvents: (options) => _server.getRecentHookEvents(options),
   kimiQuotaRuntime: _kimiQuotaRuntime,
+  deepseekBalanceRuntime: _deepseekBalanceRuntime,
   checkForUpdates,
   getUpdateCheckSnapshot,
   clearUpdateError,
@@ -5681,17 +6089,72 @@ function createWindow() {
       const hitConfig = themeRuntime.getHitRendererConfig();
       rendererConfigChannel.setHitConfig(hitConfig);
       sendToHitWin("theme-config", hitConfig);
+      // A drag whose pointerup was lost in the previous document still holds
+      // main's lock, and nothing in the new one knows about it. Like the
+      // watchdog and the crash recovery, this is Windows only. The watchdog
+      // covers the case it armed for (mouse, first read already down); every
+      // other drag is released through the watchdog's own entry, so it gets
+      // the same cleanup (watchdog disarmed, hover and idle flags reset, hit
+      // window told to drop) and the same finish on main's behalf. The press
+      // captured when this load began is the stranded gesture's; a press that
+      // took the lock since (a fresh press in the new document) owns its own
+      // gesture, which main leaves alone. The release goes out by the old
+      // drag's own id, since the new document may already be dragging.
+      if (isWin && !dragWatchdog.isArmed() && petWindowRuntime.isDragLocked()
+        && petInteractionIpc.currentDragLockHolderPress() === hitLoadStartedHolderPress) {
+        petWindowRuntime.releaseStrandedDragLock(petInteractionIpc.currentDragLockDragId(), {
+          finishGesture: true,
+          documentReplaced: true,
+        });
+      }
       if (themeRuntime.isReloadInProgress()) return;
       syncHitStateAfterLoad();
     },
     onRenderProcessGone: (details, ownedHitWin) => {
+      if (isQuitting || ownedHitWin !== hitWin) return;
       safeConsoleError("hitWin renderer crashed:", details.reason);
-      petWindowRuntime.setDragLocked(false);
-      petWindowRuntime.clearDragSnapshot();
-      idlePaused = false;
-      mouseOverPet = false;
-      petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+      // The reload must not depend on any cleanup step before it: a hit window
+      // without a document takes no input at all.
+      try {
+        const interrupted = isWin && petWindowRuntime.isDragLocked();
+        dragWatchdog.disarm();
+        petWindowRuntime.setDragLocked(false);
+        petWindowRuntime.clearDragSnapshot();
+        idlePaused = false;
+        mouseOverPet = false;
+        // The input renderer cannot send drag-end after a crash. Loose drag
+        // bounds can put the whole hit area in a gap between offset displays, and
+        // a pet released in mid-air has to fall. Main finishes the gesture the
+        // way the hit window's drag-end would have, as a step of its own so a
+        // throw there is logged and the reload below still runs.
+        const recoverStep = (label, step) => {
+          try {
+            step();
+          } catch (err) {
+            safeConsoleError(`Could not ${label} after input renderer loss:`, err.message);
+          }
+        };
+        if (interrupted) {
+          if (_mini.getMiniMode() || _mini.getMiniTransitioning()) {
+            // Mini owns the window now; only the pose has to go.
+            recoverStep("end the drag pose", () => sendToRenderer("end-drag-reaction"));
+          } else {
+            recoverStep("restore pet position", () => petInteractionIpc.finishDragGestureOnBehalf());
+          }
+        }
+      } finally {
+        try {
+          petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+        } catch (err) {
+          safeConsoleError("Could not reload hitWin after render-process-gone:", err.message);
+        }
+      }
     },
+  });
+  // Registered after the first load has begun, which is fine: nothing can
+  // hold the drag lock before the first document has loaded.
+  hitWin.webContents.on("did-start-loading", () => {
+    hitLoadStartedHolderPress = petInteractionIpc.currentDragLockHolderPress();
   });
 
   // Issue #690 plan §4.3.9: these replace (not supplement) the previous
@@ -5710,7 +6173,7 @@ function createWindow() {
 
   syncSessionHudVisibility();
 
-  registerPetInteractionIpc({
+  const petInteractionIpcHandle = registerPetInteractionIpc({
     ipcMain,
     showContextMenu: (_event, options) => showPetContextMenu({ shiftKey: (options && options.shiftKey === true) || _pointerBridge.isShiftHeld() }),
     moveWindowForDrag: () => moveWindowForDrag(),
@@ -5721,8 +6184,16 @@ function createWindow() {
     getCurrentState: () => _state.getCurrentState(),
     getCurrentSvg: () => _state.getCurrentSvg(),
     sendToRenderer,
+    refreshLowPowerVisual: refreshDisplayedVisualForLowPowerMode,
+    isReactionVisualActive: () => {
+      if (!displayedVisualProjection) return false;
+      const snapshot = displayedVisualProjection.getSnapshot();
+      const visual = snapshot.requested || snapshot.committed;
+      return !!(visual && visual.source === "reaction");
+    },
     requestDragReaction,
     requestClickReaction,
+    requestReleasedPoseFallback: requestReleasedPoseFallbackVisual,
     refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => {
       if (
@@ -5738,15 +6209,30 @@ function createWindow() {
       if (themeRuntime.isReloadInProgress()) return;
       petWindowRuntime.recoverVisiblePetAfterRendererLoad();
     },
-    setDragLocked: (value) => {
+    setDragLocked: (value, releaseDelta) => {
       if (value) {
         _mini.cancelPendingMiniPeek(true);
         topmostRuntime.raisePetWindows();
+      } else {
+        dragWatchdog.disarm();
       }
-      petWindowRuntime.setDragLocked(value);
+      petWindowRuntime.setDragLocked(value, releaseDelta);
+    },
+    isDragLocked: () => petWindowRuntime.isDragLocked(),
+    onDragWatchdogStart: (drag) => dragWatchdog.onDragStart(drag),
+    onDragWatchdogMove: () => dragWatchdog.onDragMove(),
+    onDragWatchdogEnd: () => dragWatchdog.disarm(),
+    onDragLockAcquired: () => {
+      if (_tick && typeof _tick.scheduleSoon === "function") _tick.scheduleSoon(50);
     },
     setMouseOverPet: (value) => { mouseOverPet = !!value; },
     cancelRoam: () => _roam.cancelRoam(),
+    startGravityFall: (onEnd, intentional) => _gravity.release(onEnd, intentional),
+    beginGravityDrag: () => _gravity.beginDrag(),
+    recordGravityDragSample: () => _gravity.recordDragSample(),
+    endGravityPress: () => _gravity.endPress(),
+    isGravityFalling: () => _gravity.isFalling(),
+    setGravityFallEndHandler: (handler) => _gravity.setFallEndHandler(handler),
     beginDragSnapshot: () => beginDragSnapshot(),
     clearDragSnapshot: () => clearDragSnapshot(),
     syncHitWin: () => syncHitWin(),
@@ -5798,6 +6284,7 @@ function createWindow() {
     getDisplayNearestPoint: (point) => screen.getDisplayNearestPoint(point),
     companionLog: (message) => console.warn(`Clawd: ${message}`),
   });
+  petInteractionIpc = petInteractionIpcHandle;
 
   registerPermissionIpc({
     ipcMain,
@@ -5809,7 +6296,6 @@ function createWindow() {
     updateBubble: _updateBubble,
   });
 
-  initFocusHelper();
   startMainTick();
   // Silently connect any remote SSH profile flagged "connect on launch" once
   // the hook server is ACTUALLY listening and its real port is known.
@@ -5822,6 +6308,7 @@ function createWindow() {
   // never block startup.
   startHttpServer().then((port) => {
     if (port == null) return;
+    syncKwinCursor(port);
     const restoredSessionIds = restoreSessionsFromRecoveryLeases(_state, {
       isAgentEnabled: (agentId) => (
         _runtimeAgentGate.isAgentEnabled(agentId)
@@ -5844,6 +6331,9 @@ function createWindow() {
       }
       sessionLog(`startup recovery restored sessions=${restoredSessionIds.join(",")}`);
     }
+    // Restored Qoder rows may predate delegation/archive recognition in
+    // main.sqlite; reconcile them against the native database once on launch.
+    try { agentRuntime?.sweepQoderDesktopSessions?.(); } catch {}
     void _remoteSshIpc.connectOnLaunchProfiles().catch((err) => {
       console.warn("Clawd remote-ssh: connect-on-launch failed:", err && err.message);
     });
@@ -5896,6 +6386,7 @@ function createWindow() {
       displayMetricsGeometryTimer = null;
       petWindowRuntime.handleDisplayMetricsChanged();
       settingsWindowRuntime.notifySizeContextChanged();
+      _gravity.resumeSuspended();
     }, 400);
   };
   // PR #751 second-review C-6 (Codex non-blocking): §4.3.14's
@@ -5915,6 +6406,8 @@ function createWindow() {
     petWindowRuntime.invalidateDisplaysCache();
     reapplyDisplayGeometryAfterMetricsChange();
   });
+  // Pause gravity while the display geometry settles.
+  screen.on("display-metrics-changed", () => _gravity.suspend());
   // PR #751 second-review C-4 (Codex B4): display-removed/added now also
   // clear the inset table (handleDisplayRemoved()/handleDisplayAdded()
   // themselves do this now, as their own first lines alongside their
@@ -5922,12 +6415,16 @@ function createWindow() {
   // metrics-changed did, leaving a stale inset alive across a monitor
   // unplug/replug or a genuine topology addition.
   screen.on("display-removed", () => {
+    _gravity.suspend();
     petWindowRuntime.handleDisplayRemoved();
     settingsWindowRuntime.notifySizeContextChanged();
+    _gravity.resumeSuspended();
   });
   screen.on("display-added", () => {
+    _gravity.suspend();
     petWindowRuntime.handleDisplayAdded();
     settingsWindowRuntime.notifySizeContextChanged();
+    _gravity.resumeSuspended();
   });
 
   // textScale is per-display: when the topology changes, window→display
@@ -5997,13 +6494,15 @@ function computeFinalDragBounds(bounds, size, clampPosition = clampToScreenVisua
 
 // ── Mini Mode — initialized here after state module ──
 const _miniCtx = {
+  isMeetingModeActive: () => meetingMode.isActive(),
+  applyDndSleepState: () => _state.applyDndSleepState(),
   hasPendingReminderAttention: () => _state.hasPendingReminderAttention(),
   getReminderReselectionOptions: (state) => _state.getReminderReselectionOptions(state),
   get theme() { return getActiveTheme(); },
   get win() { return win; },
   get currentSize() { return currentSize; },
   get doNotDisturb() { return doNotDisturb; },
-  set doNotDisturb(v) { doNotDisturb = v; },
+  set doNotDisturb(v) { doNotDisturb = v; companionPets?.scheduleSync(); },
   get currentState() { return _state.getCurrentState(); },
   get mouseOverPet() { return mouseOverPet; },
   get dragLocked() { return petWindowRuntime.isDragLocked(); },
@@ -6069,6 +6568,10 @@ const _roamCtx = {
   resolveDisplayState,
   get win() { return win; },
   get dragLocked() { return petWindowRuntime.isDragLocked(); },
+  // Gravity (_gravity is built below): roam holds still while the pet falls
+  // and, with gravity on, walks only along the floor.
+  isGravityFalling: () => _gravity.isFalling(),
+  isGravityEnabled: () => _gravity.isEnabled(),
   getPetWindowBounds,
   applyPetWindowBounds,
   // #569: lets roam anchor to the keep-size frozen size when that toggle is on
@@ -6134,6 +6637,13 @@ const _roamCtx = {
   roamFence: roamFenceLoader,
 };
 const _roam = require("./roam")(_roamCtx);
+// Gravity: the fall reuses roam's window context. It starts from the
+// `gravity` pref and follows its changes below, next to Free roam's.
+const _gravity = require("./gravity")(_roamCtx, {
+  enabled: _settingsController.get("gravity") === true,
+  // A throw spins the drawing in the pet window.
+  setRotation: (degrees) => sendToRenderer("gravity-rotation", degrees),
+});
 // #810: resolve the fence's initial status right away so the first roam
 // round doesn't have to hold on an UNKNOWN state (get() === null) when a
 // fence file exists — or confirm quickly that none does.
@@ -6152,6 +6662,13 @@ try {
 } catch (err) {
   console.warn("Clawd: freeRoam subscribeKey failed:", err && err.message);
 }
+try {
+  _settingsController.subscribeKey("gravity", (value) => {
+    _gravity.setEnabled(value === true);
+  });
+} catch (err) {
+  console.warn("Clawd: gravity subscribeKey failed:", err && err.message);
+}
 
 // ── Idle activities — decorative state beats while no agent is active (#1252) ──
 // The controller keeps the logical state at "idle" and only swaps the visual,
@@ -6168,7 +6685,8 @@ function canPlayIdleActivity() {
 function isPetFreeForIdle() {
   if (!win || win.isDestroyed()) return false;
   if (doNotDisturb || lowPowerIdlePaused || idlePaused || menuOpen) return false;
-  if (petWindowRuntime.isDragLocked()) return false;
+  // A gravity fall keeps the drag pose on until the pet lands.
+  if (petWindowRuntime.isDragLocked() || _gravity.isFalling()) return false;
   if (_mini.getMiniMode() || _mini.getMiniTransitioning()) return false;
   if (anySessionInProgress()) return false;
   if (_perm.hasVisiblePermissionBubbles()) return false;
@@ -6280,7 +6798,8 @@ function getCompanionDebugBlockReason() {
   if (_perm.hasVisiblePermissionBubbles()) return "permission";
   if (anySessionInProgress()) return "agent-busy";
   if (!win || win.isDestroyed() || (typeof win.isVisible === "function" && !win.isVisible())) return "agent-busy";
-  if (petWindowRuntime.isDragLocked() || petWindowRuntime.isSettingsSizePreviewActive()) return "agent-busy";
+  if (petWindowRuntime.isDragLocked() || _gravity.isFalling()) return "agent-busy";
+  if (petWindowRuntime.isSettingsSizePreviewActive()) return "agent-busy";
   if (petWindowRuntime.isPetEffectivelyHidden() || _state.isSettingsPreviewVisual()) return "agent-busy";
   return null;
 }
@@ -6448,6 +6967,7 @@ if (!gotTheLock) {
   _syncCodexAutoStartGate(startupGateSnapshot, "startup");
   app.on("second-instance", (_event, commandLine) => {
     if (petWindowRuntime.isPetEffectivelyHidden()) {
+      meetingMode.noteUserOverride("pet-shown");
       prepManualPetVisibility();
       petWindowRuntime.setPetHidden(false);
     } else {
@@ -6619,16 +7139,31 @@ if (!gotTheLock) {
     try { syncDiscordPresence("startup"); }
     catch (err) { console.warn("Clawd: discord presence startup failed:", err && err.message); }
     queueFeishuApprovalSync("startup");
+    startCompanionPets();
     createWindow();
     try { recapRuntime.start(); }
     catch (err) { console.warn("Clawd: local recap startup failed:", err && err.code ? err.code : "storage-error"); }
-    // Reconcile the local quota binding only after the app has visible UI.
-    // initialize() reads opaque credential metadata but never decrypts the key
-    // or performs a network request, so ordinary startup cannot be held behind
-    // a Keychain/DPAPI prompt.
+    companionPets.sync();
+    // nativeTheme reads are only used to pick an appearance, so subscribing
+    // after the pet window exists keeps startup free of extra reloads. The
+    // first did-finish-load repeats the resolution once because the value
+    // read before app.whenReady is not guaranteed on every platform.
+    systemThemeAppearanceHandler = () => { themeRuntime.syncActiveThemeAppearance(); companionPets?.scheduleSync(); };
+    nativeTheme.on("updated", systemThemeAppearanceHandler);
+    if (win && !win.isDestroyed()) {
+      win.webContents.once("did-finish-load", () => themeRuntime.syncActiveThemeAppearance());
+    }
+    // Reconcile local quota bindings from opaque credential metadata only.
+    // Kimi remains manual-only, and DeepSeek waits for its first scheduled
+    // poll before decrypting the key or making a balance request.
     void _kimiQuotaRuntime.initialize().catch((err) => {
       console.warn("Clawd: Kimi quota startup reconciliation failed:", err && err.message);
     });
+    void _deepseekBalanceRuntime.initialize().catch(() => {
+      console.warn("Clawd: DeepSeek balance startup reconciliation failed");
+    });
+    powerMonitor.on("suspend", () => _deepseekBalanceRuntime.suspend());
+    powerMonitor.on("resume", () => _deepseekBalanceRuntime.resume());
     notifyPrefsAuthorityFailure();
     if (feishuApprovalMigrationNudge) {
       void feishuApprovalMigrationNudge.sync({ allowNotify: true });
@@ -6667,6 +7202,9 @@ if (!gotTheLock) {
     // timeout (system-wake-recovery.js finishWithTimeout), while un-cloaking is
     // a main-process concern that must not depend on renderer health. The two
     // paths coexist; recoverIfCloaked() is a no-op when nothing is cloaked.
+    // #1382: timers may not advance while the machine sleeps.
+    powerMonitor.on("resume", () => meetingMode.checkExpiry());
+    powerMonitor.on("unlock-screen", () => meetingMode.checkExpiry());
     if (isWin) {
       powerMonitor.on("resume", () => petWindowRuntime.recoverIfCloaked());
       powerMonitor.on("unlock-screen", () => petWindowRuntime.recoverIfCloaked());
@@ -6680,6 +7218,7 @@ if (!gotTheLock) {
         isMac,
         app,
         getShowDock: () => showDock,
+        beforeManualShow: () => meetingMode.noteUserOverride("pet-shown"),
         isPetHidden: () => petWindowRuntime.isPetHidden(),
         setPetHidden: (hidden) => petWindowRuntime.setPetHidden(hidden),
       });
@@ -6698,6 +7237,13 @@ if (!gotTheLock) {
     } catch (err) {
       console.warn("Clawd: failed to open first-run tutorial:", err && err.message);
     }
+    // Start the focus helper once the startup windows have launched their
+    // renderers; see start-after-pending-loads.js.
+    startAfterPendingLoads(electronWebContents.getAllWebContents(), initFocusHelper, {
+      fallbackMs: FOCUS_HELPER_START_FALLBACK_MS,
+      isQuitting: () => isQuitting,
+      onError: (err) => focusLog(`focus helper start failed error=${err && err.message}`),
+    });
     codexPetMain.enqueueImportUrlsFromArgv(process.argv);
     codexPetMain.flushPendingImportUrls().catch((err) => {
       console.warn("Clawd: Codex Pet import queue failed:", err && err.message);
@@ -6739,7 +7285,13 @@ if (!gotTheLock) {
 
   app.on("before-quit", (event) => {
     quotaNotificationIpc.dispose();
+    companionPets?.dispose();
     isQuitting = true;
+    // A stranded-drag fallback must not finish a gesture on a closing app.
+    if (strandedDragFinishTimer) {
+      clearTimeout(strandedDragFinishTimer);
+      strandedDragFinishTimer = null;
+    }
     if (!appQuitDrainReady) {
       event.preventDefault();
       if (!appQuitDrainStarted) {
@@ -6797,6 +7349,10 @@ if (!gotTheLock) {
     agentRuntime.cleanup();
     topmostRuntime.cleanup();
     themeRuntime.cleanup();
+    if (systemThemeAppearanceHandler) {
+      nativeTheme.removeListener("updated", systemThemeAppearanceHandler);
+      systemThemeAppearanceHandler = null;
+    }
     _focus.cleanup();
     if (animationOverridesMain) animationOverridesMain.cleanup();
     try { _remoteSshIpc.dispose(); } catch {}

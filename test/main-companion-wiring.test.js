@@ -35,6 +35,7 @@ function gateHarness() {
     lowPowerIdlePaused: false,
     idlePaused: false,
     menuOpen: false,
+    _gravity: { isFalling: () => false },
     petWindowRuntime: {
       isDragLocked: () => false,
       isSettingsSizePreviewActive: () => false,
@@ -63,6 +64,7 @@ it("canPlayIdleActivity delegates to isPetFreeForIdle", () => {
     (c) => { c.doNotDisturb = true; },
     (c) => { c._mini.getMiniTransitioning = () => true; },
     (c) => { c.anySessionInProgress = () => true; },
+    (c) => { c._gravity.isFalling = () => true; },
     (c) => { c.Date.now = () => 61000; },
   ]) {
     const h = gateHarness();
@@ -386,6 +388,7 @@ it("companionHoverInfo reads the cursor once in viewBox units of the displayed p
     hoverInfoFromPointer: geometry.hoverInfoFromPointer,
     getPetWindowBounds: () => ({ x: 100, y: 200, width: 173, height: 173 }),
     screen: { getCursorScreenPoint: () => { calls.push("cursor"); return { x: 120, y: 330 }; } },
+    _gravity: { isFalling: () => false },
     petWindowRuntime: {
       getAssetPointerPayload: (bounds, point) => {
         calls.push(["payload", bounds.x, point.x]);
@@ -438,6 +441,7 @@ it("the runtime gets the test-mode gate reasons and the roam interrupt", () => {
       _perm: { hasVisiblePermissionBubbles: () => false },
       anySessionInProgress: () => false,
       win: { isDestroyed: () => false, isVisible: () => true },
+      _gravity: { isFalling: () => false },
       petWindowRuntime: {
         isDragLocked: () => false, isSettingsSizePreviewActive: () => false, isPetEffectivelyHidden: () => false,
       },
@@ -454,6 +458,7 @@ it("the runtime gets the test-mode gate reasons and the roam interrupt", () => {
     [(c) => { c._perm.hasVisiblePermissionBubbles = () => true; }, "permission"],
     [(c) => { c.anySessionInProgress = () => true; }, "agent-busy"],
     [(c) => { c.petWindowRuntime.isDragLocked = () => true; }, "agent-busy"],
+    [(c) => { c._gravity.isFalling = () => true; }, "agent-busy"],
     [(c) => { c.win.isVisible = () => false; }, "agent-busy"],
   ]) {
     const h = harness();

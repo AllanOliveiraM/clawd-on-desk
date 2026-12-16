@@ -1,5 +1,9 @@
 const { describe, it, beforeEach, mock } = require("node:test");
 const assert = require("node:assert");
+const path = require("node:path");
+const { createHttpError, HttpExecutor, newError } = require(require.resolve("builder-util-runtime", {
+  paths: [path.dirname(require.resolve("electron-updater"))],
+}));
 
 let initUpdater = require("../src/updater");
 
@@ -28,6 +32,257 @@ it("classifies stable update error codes from codes, HTTP status, phase, and con
     { code: "ERR_UPDATER_NO_FILES_PROVIDED" }
   )), "NO_COMPATIBLE_ASSET");
   assert.equal(initUpdater.__test.isUpdate404Error(new Error("Cannot find latest-mac.yml (404)")), true);
+});
+
+function makeGatewayTimeoutError() {
+  return Object.assign(new Error([
+    "504",
+    'method: GET url: https://example.test/releases/download/v9.9.9/latest.yml',
+    '<html><body><h1>504 Gateway Time-out</h1></body></html>',
+    'Headers: { "x-github-request-id": "F404:EXAMPLE" }',
+  ].join("\n")), { code: "HTTP_ERROR_504", statusCode: 504 });
+}
+
+it("reports a gateway timeout whose response headers contain 404 as a service error", () => {
+  const err = makeGatewayTimeoutError();
+  assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+  assert.equal(initUpdater.__test.classifyUpdateError(err, {
+    phase: "availability-check", mode: "packaged", releaseConfirmed: true,
+  }), "HTTP_SERVICE_ERROR");
+});
+
+it("uses structured HTTP status before missing-channel text", () => {
+  for (const fields of [
+    { statusCode: 504 },
+    { status: "503" },
+    { response: { status: 502 } },
+    { code: "HTTP_ERROR_504" },
+  ]) {
+    const err = Object.assign(new Error("Cannot find latest.yml (404)"), fields);
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false, JSON.stringify(fields));
+    assert.equal(initUpdater.__test.classifyUpdateError(err, {
+      releaseConfirmed: true,
+    }), "HTTP_SERVICE_ERROR", JSON.stringify(fields));
+  }
+});
+
+it("does not infer missing updater metadata from 404 in diagnostic data", () => {
+  for (const message of [
+    'Request failed\nHeaders: { "x-github-request-id": "F404:EXAMPLE" }',
+    "Request failed for https://example.test/404/latest.yml",
+    "Request failed\n<html><h1>404 Not Found</h1></html>",
+    "Request failed\nCannot find latest.yml (404)",
+  ]) {
+    const err = new Error(message);
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false, message);
+    assert.notEqual(initUpdater.__test.classifyUpdateError(err, {
+      releaseConfirmed: true,
+    }), "NO_COMPATIBLE_ASSET", message);
+  }
+});
+
+it("keeps genuine HTTP 404 and explicit missing-channel errors compatible", () => {
+  for (const err of [
+    Object.assign(new Error("Not Found"), { statusCode: 404 }),
+    Object.assign(new Error("Not Found"), { status: "404" }),
+    Object.assign(new Error("Not Found"), { response: { status: 404 } }),
+    Object.assign(new Error("Not Found"), { code: "HTTP_ERROR_404" }),
+    Object.assign(new Error("Missing channel"), { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" }),
+    new Error("404 Not Found"),
+    new Error("HTTP 404: Not Found"),
+    new Error("Cannot find latest.yml (404)"),
+    new Error("Cannot find latest-mac.yml (404)"),
+  ]) {
+    assert.equal(initUpdater.__test.isUpdate404Error(err), true, err.message);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, {
+      releaseConfirmed: true,
+    }), "NO_COMPATIBLE_ASSET", err.message);
+  }
+});
+
+// doDownload is internal to electron-updater's dependency; if this helper fails,
+// recheck its download error format against getUpdateHttpStatus.
+function makeDownloadError(statusCode, statusMessage) {
+  const executor = new class extends HttpExecutor {
+    createRequest(_options, callback) {
+      callback({ statusCode, statusMessage });
+      return {
+        on() { return this; },
+        end() {},
+        setTimeout() {},
+        abort() {},
+      };
+    }
+  }();
+  let error;
+  // builder-util-runtime HttpExecutor.doDownload creates the real error before any file IO.
+  executor.doDownload({
+    hostname: "github.com",
+    path: "/example/clawd/releases/download/v1.0.0/Clawd.exe",
+  }, { callback: (err) => { error = err; } }, 0);
+  assert.ok(error instanceof Error);
+  return error;
+}
+
+// Production embeds e.stack; tests use the error header without stack frames so checkout
+// paths containing "offline", "timeout", or "proxy" cannot affect keyword checks.
+function makeLatestVersionError(err) {
+  const url = "https://github.com/example/clawd/releases/latest";
+  // electron-updater GitHubProvider.getLatestTagName ("Unable to find latest version on GitHub ...").
+  return newError(`Unable to find latest version on GitHub (${url}), please ensure a production release exists: ${err.name}: ${err.message}`,
+    "ERR_UPDATER_LATEST_VERSION_NOT_FOUND");
+}
+
+function makeReleaseFeedError(err, feedXml = "<feed/>") {
+  // electron-updater GitHubProvider.getLatestVersion ("Cannot parse releases feed: ...").
+  return newError(`Cannot parse releases feed: ${err.name}: ${err.message},\nXML:\n${feedXml}`,
+    "ERR_UPDATER_INVALID_RELEASE_FEED");
+}
+
+describe("dependency HTTP update errors", () => {
+  const availabilityMeta = { phase: "availability-check", releaseConfirmed: true };
+  const downloadMeta = { phase: "download", releaseConfirmed: true };
+
+  it("recognizes a real download 404 as a missing compatible asset", () => {
+    const err = makeDownloadError(404, "Not Found");
+    assert.equal(initUpdater.__test.isUpdate404Error(err), true);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, downloadMeta), "NO_COMPATIBLE_ASSET");
+  });
+
+  it("classifies a real download 504 Gateway Timeout as a service error", () => {
+    const err = makeDownloadError(504, "Gateway Timeout");
+    assert.equal(initUpdater.__test.classifyUpdateError(err, downloadMeta), "HTTP_SERVICE_ERROR");
+  });
+
+  it("keeps a real GitHub download 403 as a download failure", () => {
+    const err = makeDownloadError(403, "Forbidden");
+    assert.equal(initUpdater.__test.classifyUpdateError(err, downloadMeta), "DOWNLOAD_FAILED");
+  });
+
+  it("prioritizes HttpError 504 over Gateway Timeout and keep-alive timeout text", () => {
+    const err = createHttpError({
+      statusCode: 504, statusMessage: "Gateway Timeout", headers: { "keep-alive": "timeout=5" },
+    });
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "HTTP_SERVICE_ERROR");
+  });
+
+  it("prioritizes HttpError 429 over keep-alive timeout text", () => {
+    const err = createHttpError({
+      statusCode: 429, statusMessage: "Too Many Requests", headers: { "keep-alive": "timeout=5" },
+    });
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "GITHUB_RATE_LIMIT");
+  });
+
+  it("recovers HTTP 504 through both GitHubProvider wrappers", () => {
+    const inner = createHttpError({ statusCode: 504, statusMessage: "Gateway Time-out", headers: {} });
+    const err = makeReleaseFeedError(makeLatestVersionError(inner),
+      "<feed><entry>offline proxy timeout download</entry></feed>");
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "HTTP_SERVICE_ERROR");
+  });
+
+  it("recovers HTTP 404 through both GitHubProvider wrappers", () => {
+    const inner = createHttpError({ statusCode: 404, statusMessage: "Not Found", headers: {} });
+    const err = makeReleaseFeedError(makeLatestVersionError(inner));
+    assert.equal(initUpdater.__test.isUpdate404Error(err), true);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "NO_COMPATIBLE_ASSET");
+  });
+
+  it("recovers HTTP 503 from the latest-version wrapper alone", () => {
+    const inner = createHttpError({ statusCode: 503, statusMessage: "Service Unavailable", headers: {} });
+    const err = makeLatestVersionError(inner);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "HTTP_SERVICE_ERROR");
+  });
+
+  it("ignores offline and HttpError text in feed XML around a DNS failure", () => {
+    const err = makeReleaseFeedError(makeLatestVersionError(new Error("getaddrinfo ENOTFOUND github.com")),
+      "<feed><entry>offline HttpError: 404</entry></feed>");
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "DNS_FAILED");
+  });
+
+  it("ignores a download status appearing only on the second line", () => {
+    const err = new Error(`Request failed\n${makeDownloadError(404, "Not Found").message}`);
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+  });
+
+  it("ignores a wrapped HttpError appearing only on the second line", () => {
+    const inner = createHttpError({ statusCode: 404, statusMessage: "Not Found", headers: {} });
+    const err = newError(`Cannot parse releases feed\n: ${inner.name}: ${inner.message}`,
+      "ERR_UPDATER_INVALID_RELEASE_FEED");
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+  });
+
+  it("ignores quoted HttpError text inside a wrapped SyntaxError", () => {
+    const inner = new SyntaxError(`Unexpected token 'H', "HttpError: 404" is not valid JSON`);
+    const err = makeReleaseFeedError(makeLatestVersionError(inner));
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "UNKNOWN");
+  });
+
+  it("ignores quoted wrapped HttpError text inside a wrapped SyntaxError", () => {
+    const inner = new SyntaxError(`Unexpected token 'x', "x: HttpError: 404" is not valid JSON`);
+    const err = makeReleaseFeedError(makeLatestVersionError(inner));
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "UNKNOWN");
+  });
+
+  it("ignores quoted wrapped HttpError text inside an invalid version", () => {
+    // electron-updater AppUpdater.isUpdateAvailable uses this message for an invalid version.
+    const err = newError(
+      'This file could not be downloaded, or the latest version (from update server) '
+        + 'does not have a valid semver version: "x: HttpError: 404"',
+      "ERR_UPDATER_INVALID_VERSION"
+    );
+    assert.equal(initUpdater.__test.isUpdate404Error(err), false);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "DOWNLOAD_FAILED");
+  });
+
+  it("recovers wrapped HTTP 503 with an empty reason phrase", () => {
+    const inner = createHttpError({ statusCode: 503, statusMessage: "", headers: {} });
+    const err = makeReleaseFeedError(makeLatestVersionError(inner));
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "HTTP_SERVICE_ERROR");
+  });
+
+  it("keeps HTTP 408 Request Timeout classified as a timeout", () => {
+    const err = createHttpError({ statusCode: 408, statusMessage: "Request Timeout", headers: {} });
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "CONNECTION_TIMEOUT");
+  });
+
+  it("keeps download 408 Request Timeout classified as a timeout", () => {
+    const err = makeDownloadError(408, "Request Timeout");
+    assert.equal(initUpdater.__test.classifyUpdateError(err, downloadMeta), "CONNECTION_TIMEOUT");
+  });
+
+  it("keeps HTTP 407 Proxy Authentication Required classified as a proxy error", () => {
+    const err = createHttpError({
+      statusCode: 407, statusMessage: "Proxy Authentication Required", headers: {},
+    });
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "TLS_OR_PROXY");
+  });
+
+  it("prioritizes Forbidden by proxy over the GitHub 403 rate-limit rule", () => {
+    const err = createHttpError({
+      statusCode: 403, statusMessage: "Forbidden by proxy", headers: {},
+    }, "method: GET url: https://github.com/example/clawd/releases/download/v1.0.0/latest.yml");
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "TLS_OR_PROXY");
+  });
+
+  it("keeps download 410 Gone classified as a download failure", () => {
+    const err = makeDownloadError(410, "Gone");
+    assert.equal(initUpdater.__test.classifyUpdateError(err, downloadMeta), "DOWNLOAD_FAILED");
+  });
+
+  it("classifies a GitHub check-stage 403 as rate limiting without rate text", () => {
+    const err = createHttpError({ statusCode: 403, statusMessage: "Forbidden", headers: {} },
+      { url: "https://github.com/example/clawd/releases/latest" });
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "GITHUB_RATE_LIMIT");
+  });
+
+  it("recognizes a wrapped HttpError even when the outer error has no updater code", () => {
+    const inner = createHttpError({ statusCode: 503, statusMessage: "Service Unavailable", headers: {} });
+    const err = new Error(makeLatestVersionError(inner).message);
+    assert.equal(initUpdater.__test.classifyUpdateError(err, availabilityMeta), "HTTP_SERVICE_ERROR");
+  });
 });
 
 it("redacts credentials and URL queries and bounds copied update details", () => {
@@ -642,6 +897,34 @@ describe("updater visual flow", () => {
     assert.deepStrictEqual(bubbles.map((bubble) => bubble.mode), ["checking", "up-to-date"]);
   });
 
+  it("reports rate limiting when GitHub API and redirect fallback both return 403", async () => {
+    const bubbles = [];
+    const requests = [];
+    const updater = initUpdater(makeCtx({
+      showUpdateBubble: (payload) => bubbles.push(payload),
+    }), makeDeps({
+      httpsGetImpl: makeSequencedHttpsGet([
+        {
+          statusCode: 403,
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "60" },
+          body: JSON.stringify({ message: "API rate limit exceeded" }),
+        },
+        { statusCode: 403, body: "Forbidden" },
+      ], requests),
+    }));
+
+    const snapshot = await updater.checkForUpdates(true);
+
+    assert.deepStrictEqual(requests, [
+      "api.github.com/repos/rullerzhou-afk/clawd-on-desk/releases/latest",
+      "github.com/rullerzhou-afk/clawd-on-desk/releases/latest",
+    ]);
+    assert.equal(snapshot.state, "error");
+    assert.equal(snapshot.error.code, "GITHUB_RATE_LIMIT");
+    assert.equal(snapshot.error.phase, "release-lookup");
+    assert.deepStrictEqual(bubbles.map((bubble) => bubble.mode), ["checking", "error"]);
+  });
+
   it("continues into electron-updater when redirect fallback finds a newer version", async () => {
     const bubbles = [];
     const requests = [];
@@ -724,6 +1007,31 @@ describe("updater visual flow", () => {
     assert.match(bubbles[1].detail, /GitHub releases redirect returned 200/);
   });
 
+  it("reports a service error when GitHub API and redirect fallback both return 503", async () => {
+    const bubbles = [];
+    const requests = [];
+    const updater = initUpdater(makeCtx({
+      showUpdateBubble: (payload) => bubbles.push(payload),
+    }), makeDeps({
+      httpsGetImpl: makeSequencedHttpsGet([
+        { statusCode: 503, body: "Service Unavailable" },
+        { statusCode: 503, body: "Service Unavailable" },
+      ], requests),
+    }));
+
+    const snapshot = await updater.checkForUpdates(true);
+
+    assert.deepStrictEqual(requests, [
+      "api.github.com/repos/rullerzhou-afk/clawd-on-desk/releases/latest",
+      "github.com/rullerzhou-afk/clawd-on-desk/releases/latest",
+    ]);
+    assert.equal(snapshot.state, "error");
+    assert.equal(snapshot.error.phase, "release-lookup");
+    assert.equal(snapshot.error.code, "HTTP_SERVICE_ERROR");
+    assert.deepStrictEqual(bubbles.map((bubble) => bubble.mode), ["checking", "error"]);
+    assert.match(bubbles[1].detail, /Code: HTTP_SERVICE_ERROR/);
+  });
+
   it("does not fallback when GitHub reports that no releases exist", async () => {
     const bubbles = [];
     const requests = [];
@@ -774,6 +1082,43 @@ describe("updater visual flow", () => {
     assert.match(bubbles[1].detail, /NO_COMPATIBLE_ASSET/);
   });
 
+  for (const emitError of [false, true]) {
+    it(`shows a service error for a confirmed release's HTTP 504${emitError ? " emitted before rejection" : " rejection"}`, async () => {
+      const bubbles = [];
+      const handlers = {};
+      const updater = initUpdater(makeCtx({
+        showUpdateBubble: (payload) => bubbles.push(payload),
+      }), makeDeps({
+        autoUpdaterFactory: () => ({
+          on(event, handler) { handlers[event] = handler; },
+          async checkForUpdates() {
+            const err = makeGatewayTimeoutError();
+            if (emitError) await handlers.error(err);
+            throw err;
+          },
+        }),
+        httpsGetImpl: makeLatestReleaseResponse({ tag_name: "v0.5.11" }),
+      }));
+      updater.setupAutoUpdater();
+
+      const snapshot = await updater.checkForUpdates(true);
+
+      assert.equal(snapshot.state, "error");
+      assert.equal(snapshot.error.code, "HTTP_SERVICE_ERROR");
+      assert.equal(snapshot.error.phase, "availability-check");
+      assert.match(snapshot.error.message, /temporary server error/);
+      assert.match(snapshot.error.copyText, /HTTP Status: 504/);
+      assert.match(snapshot.error.copyText, /HTTP_ERROR_504/);
+      assert.equal(bubbles[0].mode, "checking");
+      assert.ok(bubbles.length >= 2);
+      for (const bubble of bubbles.slice(1)) {
+        assert.equal(bubble.mode, "error");
+        assert.match(bubble.detail, /HTTP_SERVICE_ERROR/);
+        assert.doesNotMatch(bubble.detail, /NO_COMPATIBLE_ASSET/);
+      }
+    });
+  }
+
   it("shows a real error bubble when packaged download fails after user starts it", async () => {
     const bubbles = [];
     const handlers = {};
@@ -819,6 +1164,42 @@ describe("updater visual flow", () => {
 
     assert.deepStrictEqual(bubbles.map((bubble) => bubble.mode), ["checking", "available", "downloading", "error"]);
     assert.match(bubbles[3].detail, /download exploded/);
+  });
+
+  it("reports a real download 404 in the error bubble and snapshot after the user starts downloading", async () => {
+    const bubbles = [];
+    const handlers = {};
+    const downloadError = makeDownloadError(404, "Not Found");
+    const updater = initUpdater(makeCtx({
+      showUpdateBubble: async (payload) => {
+        bubbles.push(payload);
+        if (payload.mode === "available") return "primary";
+        return payload.defaultAction || null;
+      },
+    }), makeDeps({
+      autoUpdaterFactory: () => ({
+        on(event, handler) { handlers[event] = handler; },
+        checkForUpdates: async () => ({ updateInfo: { version: "0.5.11" } }),
+        downloadUpdate() {
+          return Promise.resolve().then(() => handlers.error(downloadError));
+        },
+      }),
+      httpsGetImpl: makeLatestReleaseResponse({ tag_name: "v0.5.11" }),
+    }));
+
+    updater.setupAutoUpdater();
+    await updater.checkForUpdates(true);
+    await handlers["update-available"]({ version: "0.5.11" });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(bubbles.map((bubble) => bubble.mode), [
+      "checking", "available", "downloading", "error",
+    ]);
+    const snapshot = updater.getUpdateCheckSnapshot();
+    assert.equal(snapshot.state, "error");
+    assert.equal(snapshot.error.phase, "download");
+    assert.equal(snapshot.error.code, "NO_COMPATIBLE_ASSET");
+    assert.match(bubbles[3].detail, /Code: NO_COMPATIBLE_ASSET/);
   });
 
   it("keeps confirmed-release context when a packaged download fails with 404", async () => {
@@ -1861,6 +2242,428 @@ describe("downloaded update reuse after the ready bubble closes", () => {
     assert.strictEqual(h.counts.installs, 2);
     assert.strictEqual(h.counts.release, 0); assert.strictEqual(h.counts.checks, 0); assert.strictEqual(h.counts.downloads, 0);
   });
+});
+
+describe("packaged update download progress", () => {
+  const translations = {
+    updating: "Updating…",
+    updatePreparing: "Preparing Update…",
+    updateDownloadingPercent: "Downloading Update… {percent}%",
+    updateDownloadProgress: "{percent}% downloaded",
+  };
+
+  function progressFixture({ context = {}, deps = {}, autoUpdater = {}, availableResult = "primary" } = {}) {
+    const handlers = {};
+    const snapshots = [];
+    const builtMenus = [];
+    const bubbleProgress = [];
+    const bubbles = [];
+    const registrationOrder = [];
+    const lookups = { release: 0 };
+    let clock = 1_000_000;
+    let updater;
+    updater = initUpdater(makeCtx({
+      t: (key) => translations[key] || key,
+      onUpdateCheckStatusChanged: (snapshot) => snapshots.push(snapshot),
+      rebuildAllMenus: () => {
+        builtMenus.push({ state: updater.getUpdateCheckSnapshot().state, item: updater.getUpdateMenuItem() });
+      },
+      setUpdateBubbleProgress: (progress) => bubbleProgress.push(progress),
+      showUpdateBubble: async (payload) => {
+        bubbles.push(payload);
+        if (payload.mode === "available") return typeof availableResult === "function" ? availableResult() : availableResult;
+        return payload.defaultAction || null;
+      },
+      ...context,
+    }), makeDeps({
+      now: () => clock,
+      autoUpdaterFactory: () => ({
+        on(event, handler) { registrationOrder.push(`on:${event}`); handlers[event] = handler; },
+        checkForUpdates: async () => ({ updateInfo: { version: "0.5.11" } }),
+        downloadUpdate() { registrationOrder.push("downloadUpdate"); },
+        quitAndInstall() {},
+        ...autoUpdater,
+      }),
+      httpsGetImpl: (options, callback) => {
+        lookups.release += 1;
+        makeLatestReleaseResponse({ tag_name: "v0.5.11" })(options, callback);
+      },
+      ...deps,
+    }));
+    updater.setupAutoUpdater();
+    return {
+      updater,
+      handlers,
+      snapshots,
+      bubbles,
+      bubbleProgress,
+      registrationOrder,
+      lookups,
+      lastMenu: () => builtMenus.at(-1).item,
+      everyMenuLabel: () => builtMenus.map((entry) => entry.item.label),
+      percentHistory: () => snapshots.filter((snapshot) => "percent" in snapshot).map((snapshot) => snapshot.percent),
+      activity: () => [snapshots.length, builtMenus.length, bubbleProgress.length],
+      report: (value) => handlers["download-progress"](value),
+      advance: (ms) => { clock += ms; },
+    };
+  }
+
+  async function startDownload(harness) {
+    await harness.handlers["update-available"]({ version: "0.5.11" });
+  }
+
+  for (const entry of ["manual confirmation", "scheduled download intent"]) {
+    it(`shows the download as preparing before any progress arrives (${entry})`, async () => {
+      const h = progressFixture();
+      if (entry === "manual confirmation") await h.updater.checkForUpdates(true);
+      else await h.updater.checkForUpdates({ trigger: "manual", intent: "download" });
+      await h.handlers["update-available"]({ version: "0.5.11" });
+
+      assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), { state: "downloading", version: "0.5.11" });
+      assert.strictEqual(h.lastMenu().label, "Preparing Update…");
+      assert.strictEqual(h.lastMenu().enabled, false);
+      const download = h.bubbles.at(-1);
+      assert.strictEqual(download.mode, "downloading");
+      assert.strictEqual(download.title, "Updating…");
+      assert.strictEqual(download.message, "Preparing Update…");
+      assert.strictEqual(download.version, "0.5.11");
+      assert.deepStrictEqual(download.progress, { percent: null });
+      assert.strictEqual(h.registrationOrder.filter((step) => step === "downloadUpdate").length, 1);
+    });
+  }
+
+  it("publishes the floored percentage to the snapshot, menu, and bubble", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 42.7 });
+
+    assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), { state: "downloading", version: "0.5.11", percent: 42 });
+    assert.strictEqual(h.lastMenu().label, "Downloading Update… 42%");
+    assert.deepStrictEqual(h.bubbleProgress, [{ percent: 42, message: "42% downloaded" }]);
+  });
+
+  it("keeps an integer zero percent", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 0 });
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().percent, 0);
+    assert.strictEqual(h.lastMenu().label, "Downloading Update… 0%");
+    assert.deepStrictEqual(h.bubbleProgress, [{ percent: 0, message: "0% downloaded" }]);
+  });
+
+  it("ignores a progress event that rounds to the percentage already shown", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42.1 });
+    const before = h.activity();
+
+    h.advance(1_000);
+    h.report({ percent: 42.9 });
+
+    assert.deepStrictEqual(h.activity(), before);
+    assert.deepStrictEqual(h.percentHistory(), [42]);
+  });
+
+  it("accepts at most one progress event per second, except for 100%", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 33 });
+    h.advance(10);
+    h.report({ percent: 66 });
+    h.advance(10);
+    h.report({ percent: 100 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100]);
+
+    h.advance(900);
+    h.report({ percent: 50 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50], "a lower value after the interval is shown as-is");
+
+    h.advance(899);
+    h.report({ percent: 51 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50]);
+
+    h.advance(1);
+    h.report({ percent: 51 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50, 51]);
+
+    // A system clock that moved backwards must not hold progress back.
+    h.advance(-3_600_000);
+    h.report({ percent: 52 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50, 51, 52]);
+  });
+
+  it("goes from preparing straight to ready without a percentage when the download is served from cache", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    await h.handlers["update-downloaded"]({ version: "0.5.11" });
+
+    assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), { state: "ready", version: "0.5.11" });
+    assert.deepStrictEqual(h.percentHistory(), []);
+    assert.ok(h.everyMenuLabel().every((label) => !String(label).includes("%")));
+    assert.deepStrictEqual(h.bubbleProgress, []);
+    assert.strictEqual(h.lastMenu().label, "Update Ready");
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  it("shows a single 100% before a fast download becomes ready", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 100 });
+    await h.handlers["update-downloaded"]({ version: "0.5.11" });
+
+    assert.deepStrictEqual(h.percentHistory(), [100]);
+    assert.strictEqual(h.lastMenu().label, "Update Ready");
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  it("leaves the percentage behind on ready and error and ignores progress outside downloading", async () => {
+    const h = progressFixture({ availableResult: () => new Promise(() => {}) });
+    await h.updater.checkForUpdates({ trigger: "manual", intent: "download" });
+    await h.handlers["update-available"]({ version: "0.5.11" });
+    h.report({ percent: 42 });
+
+    const steps = [
+      ["ready", () => h.handlers["update-downloaded"]({ version: "0.5.11" })],
+      // The snapshot stays on ready while the installer quits the app.
+      ["ready", () => h.updater.getUpdateMenuItem().click()],
+      ["error", () => h.handlers.error(new Error("fixture staging failure"))],
+      ["idle", () => h.updater.clearUpdateError()],
+      // The prompt stays open; only the synchronous part up to its first await matters here.
+      ["available", () => { h.handlers["update-available"]({ version: "0.5.12" }); }],
+    ];
+    for (const [state, step] of steps) {
+      await step();
+      assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, state);
+      assert.ok(!String(h.lastMenu().label).includes("%"), `${state} menu label must not keep a percentage`);
+      const snapshot = h.updater.getUpdateCheckSnapshot();
+      const before = h.activity();
+
+      h.advance(1_000);
+      h.report({ percent: 55 });
+
+      assert.deepStrictEqual(h.activity(), before, state);
+      assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), snapshot, state);
+    }
+  });
+
+  it("starts a fresh throttle window when the same version downloads again after an error", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42 });
+    await h.handlers.error(new Error("fixture download failure"));
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+
+    await startDownload(h);
+    h.advance(10);
+    h.report({ percent: 0 });
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().percent, 0);
+    assert.strictEqual(h.lastMenu().label, "Downloading Update… 0%");
+  });
+
+  it("rebuilds the tray menu after a download error so it is clickable and has no percentage", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42 });
+    assert.strictEqual(h.lastMenu().enabled, false);
+
+    await h.handlers.error(new Error("fixture download failure"));
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+    assert.ok(!String(h.lastMenu().label).includes("%"));
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  it("rebuilds the tray menu after a manual update check fails", async () => {
+    const offline = (options, callback) => ({
+      on(event, handler) {
+        if (event === "error") handler(Object.assign(new Error("fixture offline"), { code: "ENETDOWN" }));
+        return this;
+      },
+      setTimeout() {},
+    });
+    const h = progressFixture({ deps: { httpsGetImpl: offline } });
+
+    await h.updater.checkForUpdates(true);
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+    assert.strictEqual(h.lastMenu().label, "Check for Updates");
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  const backgroundCheckFailures = [
+    ["the release lookup fails", () => {
+      const offline = (options, callback) => ({
+        on(event, handler) {
+          if (event === "error") handler(Object.assign(new Error("fixture offline"), { code: "ENETDOWN" }));
+          return this;
+        },
+        setTimeout() {},
+      });
+      return progressFixture({ deps: { httpsGetImpl: offline } });
+    }],
+    ["the updater is unavailable", () => progressFixture({
+      deps: { autoUpdaterFactory: () => null },
+    })],
+    ["the updater throws", () => progressFixture({
+      autoUpdater: { checkForUpdates: () => Promise.reject(new Error("fixture updater failure")) },
+    })],
+    ["the source checkout cannot be read", () => progressFixture({
+      deps: {
+        app: { isPackaged: false, getVersion: () => "0.5.10", relaunch() {}, exit() {} },
+        fsImpl: { statSync: () => ({ isDirectory: () => true }) },
+        execFileImpl: (_command, _args, _options, callback) => {
+          process.nextTick(() => callback(new Error("fixture git failure")));
+        },
+      },
+    })],
+  ];
+
+  for (const [cause, createHarness] of backgroundCheckFailures) {
+    it(`rebuilds the tray menu after a background update check fails because ${cause}`, async () => {
+      const h = createHarness();
+
+      await h.updater.checkForUpdates(false);
+
+      assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+      assert.ok(h.everyMenuLabel().includes("Checking for Updates..."), "the check must have built a checking menu first");
+      assert.notStrictEqual(h.lastMenu().label, "Checking for Updates...");
+      assert.strictEqual(h.lastMenu().enabled, true);
+    });
+  }
+
+  it("rebuilds the tray menu after an installer failure and lets a click reopen the ready prompt", async () => {
+    const h = progressFixture({
+      autoUpdater: {
+        quitAndInstall() { throw new Error("fixture temporary install failure"); },
+      },
+    });
+    await h.handlers["update-downloaded"]({ version: "0.5.11" });
+    const lookupsBefore = h.lookups.release;
+
+    await h.updater.getUpdateMenuItem().click();
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+    assert.notStrictEqual(h.lastMenu().label, "Update Ready");
+    assert.strictEqual(h.lastMenu().enabled, true);
+
+    const bubblesBefore = h.bubbles.length;
+    await h.updater.getUpdateMenuItem().click();
+    assert.ok(h.bubbles.slice(bubblesBefore).some((bubble) => bubble.mode === "ready"));
+    assert.strictEqual(h.lookups.release, lookupsBefore);
+  });
+
+  it("returns the current percentage when a manual check arrives during a download", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42 });
+    const before = h.activity();
+    const lookupsBefore = h.lookups.release;
+
+    const snapshot = await h.updater.checkForUpdates(true);
+
+    assert.deepStrictEqual(snapshot, { state: "downloading", version: "0.5.11", percent: 42 });
+    assert.deepStrictEqual(h.activity(), before);
+    assert.strictEqual(h.lookups.release, lookupsBefore);
+  });
+
+  it("registers the download-progress listener before the first download starts", async () => {
+    const h = progressFixture();
+
+    await startDownload(h);
+
+    assert.ok(
+      h.registrationOrder.indexOf("on:download-progress") < h.registrationOrder.indexOf("downloadUpdate"),
+      "electron-updater only reports progress when a listener exists when the download begins"
+    );
+    h.report({ percent: 42 });
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().percent, 42);
+  });
+
+  it("keeps the git-mode menu label unchanged while a source update runs", async () => {
+    const builtMenus = [];
+    const bubbles = [];
+    const stdoutByArgs = new Map([
+      ["rev-parse --abbrev-ref HEAD", "main"],
+      ["fetch origin main", ""],
+      ["rev-parse HEAD", "aaaaaaaa"],
+      ["rev-parse origin/main", "bbbbbbbb"],
+      ["show origin/main:package.json", JSON.stringify({ version: "0.5.11" })],
+      ["status --porcelain", ""],
+    ]);
+    let updater;
+    updater = initUpdater(makeCtx({
+      t: (key) => (key === "updating" ? "Updating…" : key),
+      rebuildAllMenus: () => {
+        builtMenus.push({ state: updater.getUpdateCheckSnapshot().state, item: updater.getUpdateMenuItem() });
+      },
+      showUpdateBubble: async (payload) => {
+        bubbles.push(payload);
+        if (payload.mode === "available") return "primary";
+        return payload.defaultAction || null;
+      },
+    }), makeDeps({
+      app: { isPackaged: false, getVersion: () => "0.5.10", relaunch() {}, exit() {} },
+      fsImpl: { statSync: () => ({ isDirectory: () => true }) },
+      execFileImpl: (_command, args, _options, callback) => {
+        const key = args.join(" ");
+        process.nextTick(() => {
+          if (key === "pull origin main") callback(new Error("fixture pull failure"));
+          else callback(null, stdoutByArgs.get(key) || "");
+        });
+      },
+    }));
+
+    await updater.checkForUpdates(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const downloading = builtMenus.find((entry) => entry.state === "downloading");
+    assert.ok(downloading);
+    assert.strictEqual(downloading.item.label, "Updating…");
+    assert.ok(builtMenus.every((entry) => entry.item.label !== "Preparing Update…"));
+    assert.strictEqual(bubbles.at(-1).mode, "error");
+    assert.ok(!("progress" in bubbles.find((bubble) => bubble.mode === "downloading")));
+  });
+});
+
+it("normalizes download progress into a clamped integer percentage", () => {
+  const normalize = initUpdater.__test.normalizeDownloadPercent;
+
+  assert.strictEqual(normalize({ percent: 0, transferred: 50, total: 100 }), 0);
+  assert.strictEqual(normalize({ percent: 42.9 }), 42);
+  assert.strictEqual(normalize({ transferred: 42, total: 100 }), 42);
+  assert.strictEqual(normalize({ transferred: 1, total: 3 }), 33);
+  assert.strictEqual(normalize({ percent: -5 }), 0);
+  assert.strictEqual(normalize({ percent: 140 }), 100);
+  assert.strictEqual(normalize({ transferred: 300, total: 200 }), 100);
+
+  for (const progress of [
+    null,
+    undefined,
+    "42",
+    42,
+    {},
+    { percent: "42" },
+    { percent: NaN },
+    { percent: Infinity },
+    { percent: null },
+    { transferred: "42", total: 100 },
+    { transferred: 42 },
+    { transferred: 42, total: 0 },
+    { transferred: 42, total: -100 },
+    { transferred: -1, total: 100 },
+    { transferred: NaN, total: 100 },
+    { transferred: 42, total: Infinity },
+  ]) {
+    assert.strictEqual(normalize(progress), null, JSON.stringify(progress) || String(progress));
+  }
 });
 
 describe("updater Windows ARM64 migration helpers", () => {

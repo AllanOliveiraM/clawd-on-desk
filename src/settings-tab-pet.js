@@ -14,6 +14,7 @@
     "eyeTrackingEnabled",
     "freeRoam",
     "roamConstrainAxis",
+    "gravity",
     "idleActivities",
     "idleActivityFrequency",
     "fullscreenAutoHide",
@@ -1109,6 +1110,8 @@
     subtitle.textContent = t("petSubtitle");
     parent.appendChild(subtitle);
 
+    if (window.settingsAPI?.companions) root.ClawdSettingsCompanions.render(parent, { helpers, ops, readers });
+
     parent.appendChild(helpers.buildSection(t("sectionPetSize"), [
       buildSizeSliderRow(),
       helpers.buildSwitchRow({
@@ -1121,6 +1124,11 @@
     parent.appendChild(helpers.buildSection(t("sectionPetMovement"), [
       buildIdleBehaviorGroup(),
       helpers.buildSwitchRow({
+        key: "gravity",
+        labelKey: "rowGravity",
+        descKey: "rowGravityDesc",
+      }),
+      helpers.buildSwitchRow({
         key: "allowEdgePinning",
         labelKey: "rowAllowEdgePinning",
         descKey: "rowAllowEdgePinningDesc",
@@ -1129,6 +1137,7 @@
         key: "disableMiniMode",
         labelKey: "rowDisableMiniMode",
         descKey: "rowDisableMiniModeDesc",
+        invert: true,
       }),
       ...(i18n && (i18n.IS_WIN || i18n.IS_MAC) ? [helpers.buildSwitchRow({
         key: "fullscreenAutoHide",

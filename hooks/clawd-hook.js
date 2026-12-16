@@ -11,7 +11,8 @@ const { fitStateBodyToByteBudget } = require("./state-payload-size");
 const { extractClaudeContextUsageFromEntries } = require("./context-usage");
 const { createPidResolver, readStdinJsonDetailed, getPlatformConfig, applyOrcaPaneKey } = require("./shared-process");
 const { updateRecoveryLeaseFromStateBody } = require("./session-recovery-lease");
-const { recordSessionHistoryFromStateBody } = require("./session-history");
+const { recordSessionHistoryFromStateBody, resolveClaudeProfileFromEnv } = require("./session-history");
+const { normalizeClaudeConfigDir } = require("./claude-config-dirs");
 const { normalizeModelId } = require("./claude-rate-limits");
 const { normalizeClaudePhaseId, extractClaudeBatchToolUseIds } = require("./claude-tool-batch");
 // #634: the pid cache + lifecycle orchestration is owned by the shared resolver
@@ -39,6 +40,11 @@ const API_ERROR_TYPES = new Set([
   "max_output_tokens",
 ]);
 const SESSION_TITLE_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
+// Claude Code reports its launcher in CLAUDE_CODE_ENTRYPOINT. Clawd only
+// forwards a small opaque token; the server decides what it means. The same
+// allowlist lives in src/server-route-state.js — keep the two in sync.
+const CLAUDE_ENTRYPOINT_MAX_LENGTH = 64;
+const CLAUDE_ENTRYPOINT_RE = /^[A-Za-z0-9._-]+$/;
 const SESSION_TITLE_MAX = 80;
 const PROMPT_TITLE_MAX = 40;
 const PROMPT_TITLE_SECRET_RE =
@@ -59,6 +65,15 @@ function resolveReportingAgentId(payload) {
     && cursorVersion.length <= CURSOR_VERSION_MAX
     && !/[\0\r\n]/.test(cursorVersion);
   return isCursorCompatibilityHook ? "cursor-agent" : "claude-code";
+}
+
+function normalizeClaudeEntrypoint(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > CLAUDE_ENTRYPOINT_MAX_LENGTH || !CLAUDE_ENTRYPOINT_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 function normalizeTitle(value) {
@@ -597,6 +612,19 @@ function applyAgentPidFields(body, agentPid, headless) {
   if (headless === true) body.headless = true;
 }
 
+// #1392: the observed Windows Claude Desktop chain is
+// hook -> bundled CLI `claude.exe` -> desktop app `claude.exe` -> sihost -> svchost.
+// The CLI is the agent PID and the desktop window is its parent, but the walk
+// otherwise anchors on a short-lived PowerShell wrapper or on sihost, neither of
+// which leads the focus walk to the window. Prefer the CLI agent PID the same
+// way Codex Desktop prefers its app-server. `body.claude_entrypoint` is set only
+// for the canonical `claude-code` agent, so Cursor's imported hooks never match
+// even when the same environment token is present.
+function shouldPreferClaudeDesktopAgentPid(body, options = {}) {
+  const platform = options.platform || process.platform;
+  return platform === "win32" && body.claude_entrypoint === "claude-desktop";
+}
+
 // Applies the shared resolver's process metadata to the body. Works for all
 // three resolver result shapes (#634):
 //   - fresh          → full fields, including pid_chain and (on SessionStart)
@@ -607,9 +635,15 @@ function applyAgentPidFields(body, agentPid, headless) {
 //   - empty (prompt/end miss) → every pid field is null/[], so source_pid,
 //     agent_pid, pid_chain, etc. are all left off (never a degraded
 //     process.ppid). source_pid is guarded so an empty result ships no null pid.
-function applyResolvedFields(body, resolved, event) {
+function applyResolvedFields(body, resolved, event, { preferAgentPid = false } = {}) {
   const { stablePid, agentPid, headless, detectedEditor, pidChain, foregroundWtHwnd, tmuxSocket, tmuxClient } = resolved;
-  if (stablePid) body.source_pid = stablePid;
+  // #1392: cache hits return the pre-upgrade anchor unchanged and carry no start
+  // identity, so the adapter corrects the reported value just like the resolver
+  // corrects a fresh walk; prompt/end must never spawn. Claude keeps the same
+  // headless guard as the resolver (one more than Codex checks here): a
+  // `claude -p` run must not move onto its agent.
+  const sourcePid = preferAgentPid && agentPid && headless !== true ? agentPid : stablePid;
+  if (sourcePid) body.source_pid = sourcePid;
   if (detectedEditor) body.editor = detectedEditor;
   applyAgentPidFields(body, agentPid, headless);
   if (pidChain && pidChain.length) body.pid_chain = pidChain;
@@ -633,7 +667,7 @@ function applyResolvedFields(body, resolved, event) {
   }
 }
 
-function buildStateBody(event, payload, resolve) {
+function buildStateBody(event, payload, resolve, options = {}) {
   const state = EVENT_TO_STATE[event];
   if (!state) return null;
   const promptId = normalizeClaudePhaseId(payload.prompt_id);
@@ -718,6 +752,22 @@ function buildStateBody(event, payload, resolve) {
     }
   }
   if (cwd) body.cwd = cwd;
+  // Claude Code passes CLAUDE_CONFIG_DIR to hooks, so this names the profile
+  // folder the session runs in. Unset means ~/.claude and is sent as nothing.
+  if (body.agent_id === "claude-code") {
+    const profile = resolveClaudeProfileFromEnv({ env: options.env });
+    const configDir = profile && profile.kind === "custom" ? normalizeClaudeConfigDir(profile.configDir) : null;
+    if (configDir) body.claude_config_dir = configDir;
+  }
+  // The Claude desktop app keeps one long-lived process per opened
+  // conversation, so a live PID cannot vouch for an individual session's turn.
+  // Forward the launcher token (env resolution matches the profile resolver
+  // above); src/server-route-state.js decides what `claude-desktop` means.
+  if (body.agent_id === "claude-code") {
+    const env = options.env && typeof options.env === "object" ? options.env : process.env;
+    const entrypoint = normalizeClaudeEntrypoint(env.CLAUDE_CODE_ENTRYPOINT);
+    if (entrypoint) body.claude_entrypoint = entrypoint;
+  }
   // Only SessionStart carries a model, and even there it is optional (`clear`
   // omits it). state.js merges it stickily, so one report is enough.
   const model = normalizeModelId(payload.model);
@@ -861,14 +911,16 @@ function buildStateBody(event, payload, resolve) {
     // process-metadata fields; the server MERGE (state.js) keeps whatever the
     // session already had — never a degraded process.ppid.
     const cacheCwd = cwd;
+    const preferAgentPid = shouldPreferClaudeDesktopAgentPid(body, options);
     const resolved = resolve({
       namespace: "claude-code",
       sessionId,
       cacheCwd,
       lifecycle: EVENT_TO_LIFECYCLE[event] || "event",
       cacheable: sessionId !== "default" && !!cacheCwd,
+      ...(preferAgentPid ? { preferAgentPid: true } : {}),
     });
-    applyResolvedFields(body, resolved, event);
+    applyResolvedFields(body, resolved, event, { preferAgentPid });
 
     if (wslDistro) {
       body.wsl_distro = wslDistro;

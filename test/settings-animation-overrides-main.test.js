@@ -1162,7 +1162,13 @@ test("original animation cards are unchanged by companion animations", () => {
   try {
     const strip = (sections) => JSON.parse(JSON.stringify(sections
       .filter((section) => section.group !== "companion")
-      .map((section) => ({ ...section, cards: section.cards.map((card) => ({ ...card, currentFileUrl: null, currentFilePreviewUrl: null })) }))));
+      .map((section) => ({ ...section, cards: section.cards.map((card) => ({
+        ...card,
+        currentFileUrl: null,
+        currentFilePreviewUrl: null,
+        // Holds the temp dir of each harness.
+        currentFilePreviewPosterCacheKey: null,
+      })) }))));
     assert.deepStrictEqual(
       strip(withCompanion.runtime.buildAnimationOverrideSections()),
       strip(plain.runtime.buildAnimationOverrideSections())

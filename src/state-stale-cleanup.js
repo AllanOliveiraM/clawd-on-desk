@@ -92,6 +92,50 @@ function isLocalWorkBuddyDesktopIdleSession(session) {
     && session.state === "idle";
 }
 
+function isLocalQoderDesktopIdleSession(session) {
+  return !!session
+    && session.agentId === "qoder"
+    && (!session.profileId || session.profileId === "local")
+    && !session.host
+    && !session.wslDistro
+    && String(session.platform || "").trim().toLowerCase() !== "wsl"
+    && !session.headless
+    && session.state === "idle";
+}
+
+function isQoderDesktopSession(session, options) {
+  if (typeof options.isQoderDesktopSession !== "function") return false;
+  try {
+    return options.isQoderDesktopSession(session) === true;
+  } catch {
+    return false;
+  }
+}
+
+function isLocalClaudeDesktopIdleSession(session) {
+  return !!session
+    && session.agentId === "claude-code"
+    && !session.host
+    && !session.headless
+    // A WSL session can carry only wslDistro (no host prefix), so exclude both
+    // markers explicitly; its Linux PIDs must never be probed as local ones.
+    && !isWslSourced({ wslDistro: session.wslDistro, host: session.host })
+    && session.state === "idle"
+    && session.claudeEntrypoint === "claude-desktop";
+}
+
+function isLocalCodeBuddyIdeSession(session) {
+  return !!session
+    && session.agentId === "codebuddy"
+    && session.codebuddyClient === "CodeBuddyIDE"
+    && !session.host
+    && !session.headless
+    // A WSL session can carry only wslDistro (no host prefix), so exclude both
+    // markers explicitly; its Linux PIDs must never be probed as local ones.
+    && !isWslSourced({ wslDistro: session.wslDistro, host: session.host })
+    && session.platform !== "wsl";
+}
+
 function getStaleSessionDecision(session, options = {}) {
   const now = options.now;
   const config = options.staleConfig || {};
@@ -148,7 +192,17 @@ function getStaleSessionDecision(session, options = {}) {
   const hasReachableAgentPid = !!(pidReachable && session.agentPid);
   const agentAlive = hasReachableAgentPid ? isProcessAliveOnce(session.agentPid) : null;
 
-  if (hasReachableAgentPid && !agentAlive) {
+  // The IDE extension host owns agent-harness.exe and restarts it on a crash or
+  // window reload while the IDE stays open. sourcePid can be the IDE's own
+  // launcher, so it cannot keep the row alive forever: this only defers the
+  // exit to the session timeout below.
+  const codeBuddyIdeAgentExitWithLiveSource = hasReachableAgentPid
+    && !agentAlive
+    && isLocalCodeBuddyIdeSession(session)
+    && !!session.sourcePid
+    && isProcessAliveOnce(session.sourcePid);
+
+  if (hasReachableAgentPid && !agentAlive && !codeBuddyIdeAgentExitWithLiveSource) {
     return { action: "delete", reason: "agent-exit" };
   }
 
@@ -241,6 +295,37 @@ function getStaleSessionDecision(session, options = {}) {
     return { action: "delete", reason: "workbuddy-desktop-idle-timeout" };
   }
 
+  // The Claude desktop app keeps one long-lived `claude` process per opened
+  // conversation, and per the issue report it only ends that process when the
+  // conversation is archived or the app quits (no SessionEnd on window close).
+  // A live process therefore cannot vouch for a finished conversation. Keep the
+  // row while an interaction is still pending (permission/elicitation/wrap_up
+  // card) or while its completion can still be replied to; otherwise apply the
+  // user's configured idle cutoff. agent-exit above still wins when the process
+  // really ends.
+  if (
+    sessionStaleMs > 0
+    && age > sessionStaleMs
+    && isLocalClaudeDesktopIdleSession(session)
+  ) {
+    if (options.hasPendingClaudeInteraction === true) return { action: null };
+    if (hasReplyableCompletionMapping(session, options)) return { action: null };
+    return { action: "delete", reason: "claude-desktop-idle-timeout" };
+  }
+
+  // Qoder Desktop keeps its main process alive after an individual task ends.
+  // A known desktop database row lets the idle cutoff retire that task while
+  // the app is open. qodercli never writes that database, so terminal sessions
+  // follow the usual process-liveness rules.
+  if (
+    sessionStaleMs > 0
+    && age > sessionStaleMs
+    && isLocalQoderDesktopIdleSession(session)
+    && isQoderDesktopSession(session, options)
+  ) {
+    return { action: "delete", reason: "qoder-desktop-idle-timeout" };
+  }
+
   // NOTE: requiresCompletionAck does NOT hold a session out of stale cleanup.
   // The completion notification (e.g. Telegram push) already fires once at the
   // completion instant, so an unacknowledged remote session has already been
@@ -293,6 +378,12 @@ function getStaleSessionDecision(session, options = {}) {
     return { action: null };
   }
 
+  // Past the idle cutoff a CodeBuddy IDE row whose source is still alive is
+  // retired by age; working-like states already took the branch above.
+  if (sessionStaleMs > 0 && age > sessionStaleMs && codeBuddyIdeAgentExitWithLiveSource) {
+    return { action: "delete", reason: "codebuddy-ide-agent-exit-timeout" };
+  }
+
   // sessionStaleMs === 0 disables the idle/non-working age cutoff entirely.
   if (sessionStaleMs > 0 && age > sessionStaleMs) {
     if (pidReachable && session.sourcePid) {
@@ -329,5 +420,8 @@ module.exports = {
   isLocalZcodeDesktopIdleSession,
   isLocalTraeDesktopIdleSession,
   isLocalWorkBuddyDesktopIdleSession,
+  isLocalClaudeDesktopIdleSession,
+  isLocalCodeBuddyIdeSession,
+  isLocalQoderDesktopIdleSession,
   getStaleSessionDecision,
 };

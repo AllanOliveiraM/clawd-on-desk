@@ -10,6 +10,30 @@ const RELEASES_LATEST_URL = "https://github.com/rullerzhou-afk/clawd-on-desk/rel
 const APT_GUIDE_URL = "https://apt.clawdondesk.com/";
 const DEPENDENCY_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const UPDATE_ERROR_DETAIL_MAX_LENGTH = 8 * 1024;
+// Whole-package downloads report about once per second. At exactly 1000 ms the
+// two sides' clocks can differ by a millisecond, which would drop every other
+// event and refresh the UI every two seconds instead.
+const DOWNLOAD_PROGRESS_MIN_INTERVAL_MS = 900;
+
+// electron-updater reports `percent` on every progress event. `transferred` /
+// `total` is only a fallback for events that lack the field. No implicit
+// coercion: a string or missing field means "no progress" rather than a guess.
+function normalizeDownloadPercent(progress) {
+  let value = null;
+  if (!progress || typeof progress !== "object") return null;
+  if (typeof progress.percent === "number" && Number.isFinite(progress.percent)) {
+    value = progress.percent;
+  } else if (
+    typeof progress.transferred === "number" && Number.isFinite(progress.transferred)
+    && typeof progress.total === "number" && Number.isFinite(progress.total)
+    && progress.total > 0
+    && progress.transferred >= 0
+  ) {
+    value = (progress.transferred / progress.total) * 100;
+  }
+  if (!Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, Math.floor(value)));
+}
 
 const UPDATE_ERROR_COPY = Object.freeze({
   NETWORK_OFFLINE: {
@@ -120,12 +144,33 @@ function compareVersions(v1, v2) {
   return 0;
 }
 
+function getUpdateHttpStatus(err) {
+  const status = Number(err && (err.statusCode || err.status || (err.response && err.response.status)));
+  if (Number.isInteger(status) && status >= 100 && status <= 599) return status;
+  const match = /^HTTP_ERROR_([1-5]\d{2})$/i.exec(String(err && err.code || ""));
+  if (match) return Number(match[1]);
+  const message = getErrorMessage(err);
+  // builder-util-runtime HttpExecutor.doDownload emits this error without status fields.
+  const downloadMatch = /^Cannot download "[^"]+", status ([1-5]\d{2})\b/.exec(message);
+  if (downloadMatch) return Number(downloadMatch[1]);
+  // electron-updater GitHubProvider.getLatestVersion/getLatestTagName embed createHttpError's stack after ": ".
+  // A real inner HttpError ends the first line (even with an empty reason phrase);
+  // quoted JSON/version text has a closing quote, so it cannot match.
+  const firstLine = message.split("\n", 1)[0];
+  const wrappedMatch = /: HttpError: ([1-5]\d{2})(?: [^"]*)?$/.exec(firstLine);
+  return wrappedMatch ? Number(wrappedMatch[1]) : null;
+}
+
 function isUpdate404Error(err) {
-  return !!(err && (
-    err.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" ||
-    String(err.message || "").includes("404") ||
-    /Cannot find latest(?:-[^/\\\s]+)?\.yml/i.test(String(err.message || ""))
-  ));
+  if (!err) return false;
+  const status = getUpdateHttpStatus(err);
+  if (status !== null) return status === 404;
+  // electron-updater includes response headers/body in messages. Only legacy
+  // error prefixes can imply 404; a request ID such as F404 is not a status.
+  const message = getErrorMessage(err);
+  return err.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" ||
+    /^(?:HTTP(?: error| status)?[:\s]+)?404\b/i.test(message) ||
+    /^Cannot find latest(?:-[^/\\\s]+)?\.yml\b/i.test(message);
 }
 
 function getErrorMessage(err) {
@@ -194,15 +239,21 @@ function sanitizeUpdateErrorDetail(value, maxLength = UPDATE_ERROR_DETAIL_MAX_LE
 
 function classifyUpdateError(err, meta = {}) {
   const code = String(err && err.code || "").toUpperCase();
-  const status = Number(err && (err.statusCode || err.status || (err.response && err.response.status)));
-  const text = getErrorMessage(err).toLowerCase();
+  const status = getUpdateHttpStatus(err);
+  const message = getErrorMessage(err);
+  // electron-updater GitHubProvider.getLatestVersion appends the feed after "\nXML:\n".
+  const text = (code === "ERR_UPDATER_INVALID_RELEASE_FEED"
+    ? message.split("\nXML:\n", 1)[0]
+    : message).toLowerCase();
   const phase = String(meta.phase || "").toLowerCase();
   const mode = String(meta.mode || "").toLowerCase();
 
   if (["ERR_UPDATER_ZIP_FILE_NOT_FOUND", "ERR_UPDATER_NO_FILES_PROVIDED"].includes(code)) {
     return "NO_COMPATIBLE_ASSET";
   }
-  if ((meta.releaseConfirmed === true) && (status === 404 || isUpdate404Error(err))) return "NO_COMPATIBLE_ASSET";
+  if (meta.releaseConfirmed === true && isUpdate404Error(err)) return "NO_COMPATIBLE_ASSET";
+  if (status === 429) return "GITHUB_RATE_LIMIT";
+  if (status >= 500) return "HTTP_SERVICE_ERROR";
   if (["ENETDOWN", "ENETUNREACH", "ERR_INTERNET_DISCONNECTED", "ERR_NETWORK_CHANGED"].includes(code)
       || text.includes("network is offline") || text.includes("network down") || text.includes("offline")) return "NETWORK_OFFLINE";
   if (["ENOTFOUND", "EAI_AGAIN", "ERR_NAME_NOT_RESOLVED"].includes(code)
@@ -211,8 +262,8 @@ function classifyUpdateError(err, meta = {}) {
       || text.includes("timed out") || text.includes("timeout")) return "CONNECTION_TIMEOUT";
   if (code.startsWith("ERR_TLS") || code.includes("CERT") || text.includes("certificate")
       || text.includes("self signed") || text.includes("proxy")) return "TLS_OR_PROXY";
-  if (status === 429 || (status === 403 && (text.includes("rate") || text.includes("github")))) return "GITHUB_RATE_LIMIT";
-  if (status >= 500) return "HTTP_SERVICE_ERROR";
+  // Download URLs already contain "github"; a download 403 alone is no evidence of rate limiting.
+  if (status === 403 && phase !== "download" && (text.includes("rate") || text.includes("github"))) return "GITHUB_RATE_LIMIT";
   if (text.includes("dirty worktree") || text.includes("uncommitted") || text.includes("local files have been modified")) {
     return "GIT_DIRTY_WORKTREE";
   }
@@ -291,6 +342,9 @@ function initUpdater(ctx, deps = {}) {
   // a bubble closing must not discard it or invent a persisted installer path.
   // Discard this record when the updater reports an error.
   let downloadedUpdate = null;
+  // Time of the last accepted download-progress event for the current download.
+  // null until the first event of a download is accepted.
+  let lastDownloadProgressAt = null;
   let readyPrompt = null;
   let readyPromptGeneration = 0;
   let overlayKind = null;
@@ -315,6 +369,7 @@ function initUpdater(ctx, deps = {}) {
     updateStatus = stateName;
     const next = { state: stateName };
     if (details.version) next.version = String(details.version);
+    if (stateName === "downloading" && Number.isInteger(details.percent)) next.percent = details.percent;
     if (details.error) next.error = { ...details.error };
     updateCheckSnapshot = Object.freeze(next);
     if (typeof ctx.onUpdateCheckStatusChanged === "function") {
@@ -598,7 +653,7 @@ function initUpdater(ctx, deps = {}) {
   }
 
   function showInfoBubble(mode, title, message, extra = {}) {
-    return showBubble({
+    const payload = {
       mode,
       title,
       message,
@@ -608,7 +663,16 @@ function initUpdater(ctx, deps = {}) {
       defaultAction: extra.defaultAction != null ? extra.defaultAction : null,
       lang: ctx.lang || "en",
       requireAction: !!extra.requireAction,
-    });
+    };
+    if (Object.hasOwn(extra, "progress")) payload.progress = extra.progress;
+    return showBubble(payload);
+  }
+
+  // Menus are rebuilt from the published snapshot, so the rebuild has to follow
+  // the error publish or the tray keeps the pre-error label and stays disabled.
+  function publishUpdateError(report) {
+    publishUpdateCheckSnapshot("error", { error: report });
+    rebuildMenus();
   }
 
   async function showErrorBubble(detailOrReport, messageOverride = null) {
@@ -618,7 +682,7 @@ function initUpdater(ctx, deps = {}) {
     const report = candidate.code && candidate.copyText
       ? candidate
       : buildUpdateErrorReport(candidate.error || candidate.reason || candidate.detail, candidate);
-    publishUpdateCheckSnapshot("error", { error: report });
+    publishUpdateError(report);
     pulseState("error");
     const suggestionLabel = t("updateErrorSuggestionLabel", "Repair suggestion (for reference only):");
     return showBubble({
@@ -764,7 +828,9 @@ function initUpdater(ctx, deps = {}) {
             // the normal updater path while the GitHub API is unavailable.
             return resolve({ tag_name: tag, assets: [] });
           }
-          reject(new Error(`GitHub releases redirect returned ${res.statusCode}${data ? `: ${data.slice(0, 160)}` : ""}`));
+          const err = new Error(`GitHub releases redirect returned ${res.statusCode}${data ? `: ${data.slice(0, 160)}` : ""}`);
+          if (res.statusCode >= 400) err.statusCode = res.statusCode;
+          reject(err);
         });
         res.on("error", reject);
       });
@@ -1322,7 +1388,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
       return getUpdateCheckSnapshot();
     }
@@ -1434,10 +1500,13 @@ function initUpdater(ctx, deps = {}) {
         publishUpdateCheckSnapshot("downloading", { version: info.version });
         setOverlay("downloading");
         rebuildMenus();
+        // A new download starts its own throttle window.
+        lastDownloadProgressAt = null;
         await showInfoBubble(
           "downloading",
-          t("updateDownloading", "Downloading Update..."),
-          t("updateDownloading", "Downloading Update...")
+          t("updating", "Updating..."),
+          t("updatePreparing", "Preparing Update..."),
+          { version: info.version, progress: { percent: null } }
         );
         if (downloadedUpdate || installRequested) return;
         autoUpdater.downloadUpdate();
@@ -1457,6 +1526,33 @@ function initUpdater(ctx, deps = {}) {
         version: info.version,
         onPrimary,
       });
+    });
+
+    // Differential downloads report once per range with no throttling of their
+    // own, so several events can arrive within a few milliseconds.
+    autoUpdater.on("download-progress", (progress) => {
+      if (updateStatus !== "downloading") return;
+      // Defensive: every current path out of downloading also changes updateStatus.
+      if (downloadedUpdate || installRequested) return;
+      const percent = normalizeDownloadPercent(progress);
+      if (percent === null || percent === updateCheckSnapshot.percent) return;
+      const at = now();
+      // A negative gap means the system clock moved backwards; drop only
+      // gaps inside the throttle window so progress is not held back.
+      if (
+        lastDownloadProgressAt !== null
+        && percent !== 100
+        && at - lastDownloadProgressAt >= 0
+        && at - lastDownloadProgressAt < DOWNLOAD_PROGRESS_MIN_INTERVAL_MS
+      ) return;
+      lastDownloadProgressAt = at;
+      const message = t("updateDownloadProgress", "{percent}% downloaded")
+        .replace("{percent}", String(percent));
+      publishUpdateCheckSnapshot("downloading", { version: updateCheckSnapshot.version, percent });
+      rebuildMenus();
+      if (typeof ctx.setUpdateBubbleProgress === "function") {
+        ctx.setUpdateBubbleProgress({ percent, message });
+      }
     });
 
     autoUpdater.on("update-not-available", async () => {
@@ -1609,7 +1705,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
       return getUpdateCheckSnapshot();
     }
@@ -1678,7 +1774,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
       return getUpdateCheckSnapshot();
     }
@@ -1706,7 +1802,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
     }
     return getUpdateCheckSnapshot();
@@ -1717,9 +1813,11 @@ function initUpdater(ctx, deps = {}) {
       case "checking":
         return t("checkingForUpdates", "Checking for Updates...");
       case "downloading":
-        return getRepoRoot()
-          ? t("updating", "Updating...")
-          : t("updateDownloading", "Downloading Update...");
+        if (getRepoRoot()) return t("updating", "Updating...");
+        return Number.isInteger(updateCheckSnapshot.percent)
+          ? t("updateDownloadingPercent", "Downloading Update... {percent}%")
+            .replace("{percent}", String(updateCheckSnapshot.percent))
+          : t("updatePreparing", "Preparing Update...");
       case "ready":
         return t("updateReady", "Update Ready");
       default:
@@ -1769,6 +1867,7 @@ module.exports.__test = {
   formatVersionForMessage,
   isUpdate404Error,
   classifyUpdateError,
+  normalizeDownloadPercent,
   sanitizeUpdateErrorDetail,
   shouldPromptNativeArm64,
   UPDATE_ERROR_DETAIL_MAX_LENGTH,
