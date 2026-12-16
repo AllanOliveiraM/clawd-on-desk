@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500" shape-rendering="crispEdges">
+  <defs>
+    <style>
+      /* 0.9-Second One-Shot — Box drop: a friend's Clawd arrives by mail. Starts on
+         an empty frame: the closed, taped box is above the top of the frame. It
+         falls (stretched), slams on the floor line (squash, two puffs of dust),
+         bounces once, bounces a little less, and settles. The last 230 ms hold the
+         plain closed box of boxAway, the first frame of boxOut; it plays once and
+         stays on that frame. */
+      .bd-fall {
+        animation: bd-fall 900ms linear 1 forwards;
+      }
+      .bd-squash {
+        transform-origin: 7.5px 15px;
+        animation: bd-squash 900ms linear 1 forwards;
+      }
+      .bd-shadow {
+        transform-origin: 7.5px 15.5px;
+        animation: bd-shadow 900ms linear 1 forwards;
+      }
+      .bd-dust {
+        animation: bd-dust 900ms linear 1 forwards;
+      }
+      .bd-dustl {
+        animation: bd-dustl 900ms linear 1 forwards;
+      }
+      .bd-dustr {
+        animation: bd-dustr 900ms linear 1 forwards;
+      }
+
+      /* --- Keyframes --- */
+
+      @keyframes bd-fall {
+0%{transform:translate(0px,-42px);animation-timing-function:cubic-bezier(0.55,0,1,0.6)}
+35.556%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+47.778%{transform:translate(0px,-4px);animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+58.889%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+66.667%{transform:translate(0px,-1.5px);animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+74.444%{transform:translate(0px,0px)}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes bd-squash {
+0%{transform:scale(0.94,1.08)}
+33.333%{transform:scale(0.94,1.08);animation-timing-function:step-end}
+35.556%{transform:scale(1.18,0.78);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+43.333%{transform:scale(0.95,1.06);animation-timing-function:ease-in-out}
+50%{transform:scale(1,1)}
+57.778%{transform:scale(1,1);animation-timing-function:step-end}
+58.889%{transform:scale(1.08,0.9);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+64.444%{transform:scale(1,1)}
+73.333%{transform:scale(1,1);animation-timing-function:step-end}
+74.444%{transform:scale(1.04,0.95);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+82.222%{transform:scale(1,1)}
+100%{transform:scale(1,1)}
+}
+
+      @keyframes bd-shadow {
+0%{transform:scale(0.2,1);opacity:0;animation-timing-function:cubic-bezier(0.55,0,1,0.6)}
+35.556%{transform:scale(1.1,1);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+47.778%{transform:scale(0.8,1);opacity:1;animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+58.889%{transform:scale(1.04,1);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+66.667%{transform:scale(0.92,1);opacity:1;animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+74.444%{transform:scale(1,1);opacity:1}
+100%{transform:scale(1,1);opacity:1}
+}
+
+      @keyframes bd-dust {
+0%{opacity:0;animation-timing-function:step-end}
+35.556%{opacity:1;animation-timing-function:step-end}
+52.222%{opacity:0.6;animation-timing-function:step-end}
+62.222%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bd-dustl {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+35.556%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+62.222%{transform:translate(-3px,-2px)}
+100%{transform:translate(-3px,-2px)}
+}
+
+      @keyframes bd-dustr {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+35.556%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+62.222%{transform:translate(3px,-2px)}
+100%{transform:translate(3px,-2px)}
+}
+
+    </style>
+  </defs>
+
+  <!-- Ground shadow: grows as the box comes down -->
+  <g class="bd-shadow">
+    <rect x="0" y="15" width="15" height="1" fill="#000000" opacity="0.5"/>
+  </g>
+
+  <!-- Dust kicked out by the first landing -->
+  <g class="bd-dust" fill="#B9B0A2">
+    <g class="bd-dustl">
+      <rect x="-1" y="13" width="1" height="1"/>
+      <rect x="-2" y="14" width="1" height="1"/>
+    </g>
+    <g class="bd-dustr">
+      <rect x="15" y="13" width="1" height="1"/>
+      <rect x="16" y="14" width="1" height="1"/>
+    </g>
+  </g>
+
+  <!-- The closed box: falls from above the frame, bounces twice -->
+  <g class="bd-fall">
+    <g class="bd-squash">
+      <rect x="0" y="8" width="15" height="7" fill="#C99A5F"/>
+      <rect x="14" y="8" width="1" height="7" fill="#A97B46"/>
+      <rect x="0" y="14" width="15" height="1" fill="#A97B46"/>
+      <rect x="0" y="8" width="15" height="1" fill="#D9AE74"/>
+      <rect x="1" y="10" width="3" height="2" fill="#F2E5C8"/>
+      <rect x="1" y="11" width="2" height="1" fill="#B89466"/>
+      <rect x="5" y="11" width="5" height="2" fill="#5E4024"/>
+      <rect x="0" y="7" width="7" height="1" fill="#B8874E"/>
+      <rect x="8" y="7" width="7" height="1" fill="#A97B46"/>
+      <rect x="7" y="7" width="1" height="3" fill="#ECCF9C"/>
+    </g>
+  </g>
+</svg>

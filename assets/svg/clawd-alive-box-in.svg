@@ -1,0 +1,412 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500" shape-rendering="crispEdges">
+  <defs>
+    <style>
+      /* 2.6-Second One-Shot — Into the box: he mails himself to a friend. Starts on
+         the exact rest pose of clawd-idle-follow.svg. He looks right, stretches his
+         right arm to the edge of the frame, grabs a cardboard box there (flaps
+         folded, no tape yet) and hauls it in: one long pull, a lean back and a heave
+         that slides it behind him, right where he stands. He waves goodbye with the
+         other arm (and blinks), crouches and jumps; the flaps pop open under him
+         while he shrinks in mid-air (the whole body group goes from scale 1 to
+         0.05). From the top of the jump the box is drawn in front of him: the dot
+         drops in through the opening, the box gives a thud and two specks of dust,
+         the left flap and then the right one fold shut, and the tape runs down over
+         the seam by itself. Once inside he is shrunk to 0.002, so worn pieces that
+         follow #torso never show over the cardboard. The last 220 ms hold the plain
+         closed box of boxAway; it plays once and stays on that frame. */
+      .bi-bpos {
+        animation: bi-bpos 2600ms linear 1 forwards;
+      }
+      .bi-bsquash {
+        transform-origin: 7.5px 15px;
+        animation: bi-bsquash 2600ms linear 1 forwards;
+      }
+      .bi-bc {
+        animation: bi-bc 2600ms linear 1 forwards;
+      }
+      .bi-bi {
+        animation: bi-bi 2600ms linear 1 forwards;
+      }
+      .bi-bu {
+        animation: bi-bu 2600ms linear 1 forwards;
+      }
+      .bi-bo {
+        animation: bi-bo 2600ms linear 1 forwards;
+      }
+      .bi-front {
+        animation: bi-front 2600ms linear 1 forwards;
+      }
+      .bi-flo {
+        animation: bi-flo 2600ms linear 1 forwards;
+      }
+      .bi-flu {
+        animation: bi-flu 2600ms linear 1 forwards;
+      }
+      .bi-fli {
+        animation: bi-fli 2600ms linear 1 forwards;
+      }
+      .bi-flc {
+        animation: bi-flc 2600ms linear 1 forwards;
+      }
+      .bi-fro {
+        animation: bi-fro 2600ms linear 1 forwards;
+      }
+      .bi-fru {
+        animation: bi-fru 2600ms linear 1 forwards;
+      }
+      .bi-fri {
+        animation: bi-fri 2600ms linear 1 forwards;
+      }
+      .bi-frc {
+        animation: bi-frc 2600ms linear 1 forwards;
+      }
+      .bi-tape {
+        transform-origin: 7px 7px;
+        animation: bi-tape 2600ms linear 1 forwards;
+      }
+      .bi-plop {
+        animation: bi-plop 2600ms linear 1 forwards;
+      }
+      .bi-cshadow {
+        animation: bi-cshadow 2600ms linear 1 forwards;
+      }
+      .bi-bshadow {
+        animation: bi-bshadow 2600ms linear 1 forwards;
+      }
+      .bi-jump {
+        transform-origin: 7.5px 10.5px;
+        animation: bi-jump 2600ms linear 1 forwards;
+      }
+      .bi-vis {
+        animation: bi-vis 2600ms linear 1 forwards;
+      }
+      .bi-squash {
+        transform-origin: 7.5px 15px;
+        animation: bi-squash 2600ms linear 1 forwards;
+      }
+      .bi-lean {
+        transform-origin: 7.5px 15px;
+        animation: bi-lean 2600ms linear 1 forwards;
+      }
+      .bi-armr {
+        transform-origin: 13px 10px;
+        animation: bi-armr 2600ms linear 1 forwards;
+      }
+      .bi-arml {
+        transform-origin: 2px 10px;
+        animation: bi-arml 2600ms linear 1 forwards;
+      }
+      .bi-look {
+        animation: bi-look 2600ms linear 1 forwards;
+      }
+      .bi-blink {
+        transform-origin: 7.5px 9px;
+        animation: bi-blink 2600ms linear 1 forwards;
+      }
+
+      /* --- Keyframes --- */
+
+      @keyframes bi-bpos {
+0%{transform:translate(31px,0px);animation-timing-function:step-end}
+16.154%{transform:translate(31px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+18.077%{transform:translate(23px,0px);animation-timing-function:step-end}
+18.462%{transform:translate(23px,0px);animation-timing-function:ease-in-out}
+23.846%{transform:translate(15px,0px);animation-timing-function:step-end}
+26.538%{transform:translate(15px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+31.538%{transform:translate(-0.5px,0px);animation-timing-function:ease-in-out}
+33.846%{transform:translate(0px,0px)}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes bi-bsquash {
+0%{transform:scale(1,1);animation-timing-function:step-end}
+71.538%{transform:scale(1,1);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+73.077%{transform:scale(1.07,0.92);animation-timing-function:ease-in-out}
+76.154%{transform:scale(1,1);animation-timing-function:step-end}
+85%{transform:scale(1.03,0.95);animation-timing-function:ease-in-out}
+87.308%{transform:scale(1,1);animation-timing-function:step-end}
+92.308%{transform:scale(1.02,0.97);animation-timing-function:ease-in-out}
+94.231%{transform:scale(1,1)}
+100%{transform:scale(1,1)}
+}
+
+      @keyframes bi-bc {
+0%{opacity:1;animation-timing-function:step-end}
+56.923%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-bi {
+0%{opacity:0;animation-timing-function:step-end}
+56.923%{opacity:1;animation-timing-function:step-end}
+58.462%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-bu {
+0%{opacity:0;animation-timing-function:step-end}
+58.462%{opacity:1;animation-timing-function:step-end}
+60%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-bo {
+0%{opacity:0;animation-timing-function:step-end}
+60%{opacity:1;animation-timing-function:step-end}
+65.385%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-front {
+0%{opacity:0;animation-timing-function:step-end}
+65.385%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bi-flo {
+0%{opacity:1;animation-timing-function:step-end}
+76.923%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-flu {
+0%{opacity:0;animation-timing-function:step-end}
+76.923%{opacity:1;animation-timing-function:step-end}
+79.231%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-fli {
+0%{opacity:0;animation-timing-function:step-end}
+79.231%{opacity:1;animation-timing-function:step-end}
+81.538%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-flc {
+0%{opacity:0;animation-timing-function:step-end}
+81.538%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bi-fro {
+0%{opacity:1;animation-timing-function:step-end}
+80.385%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-fru {
+0%{opacity:0;animation-timing-function:step-end}
+80.385%{opacity:1;animation-timing-function:step-end}
+82.692%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-fri {
+0%{opacity:0;animation-timing-function:step-end}
+82.692%{opacity:1;animation-timing-function:step-end}
+85%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-frc {
+0%{opacity:0;animation-timing-function:step-end}
+85%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bi-tape {
+0%{transform:scale(1,0);animation-timing-function:step-end}
+87.692%{transform:scale(1,0.333);animation-timing-function:step-end}
+89.615%{transform:scale(1,0.667);animation-timing-function:step-end}
+91.538%{transform:scale(1,1);animation-timing-function:step-end}
+100%{transform:scale(1,1)}
+}
+
+      @keyframes bi-plop {
+0%{transform:translate(0px,0px);opacity:0;animation-timing-function:step-end}
+71.538%{transform:translate(0px,0px);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+76.538%{transform:translate(0px,-2px);opacity:0}
+100%{transform:translate(0px,-2px);opacity:0}
+}
+
+      @keyframes bi-cshadow {
+0%{opacity:1;animation-timing-function:step-end}
+31.538%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-bshadow {
+0%{opacity:1;animation-timing-function:step-end}
+26.923%{opacity:0;animation-timing-function:step-end}
+31.538%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bi-jump {
+0%{transform:translate(0px,0px) scale(1);animation-timing-function:step-end}
+54.615%{transform:translate(0px,0px) scale(1);animation-timing-function:cubic-bezier(0.3,0.6,0.6,1)}
+60%{transform:translate(0px,-6.5px) scale(0.5);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+65.385%{transform:translate(0px,-9px) scale(0.05)}
+66.923%{transform:translate(0px,-9px) scale(0.05);animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+71.538%{transform:translate(0px,-2.75px) scale(0.05);animation-timing-function:step-end}
+71.923%{transform:translate(0px,0.5px) scale(0.002);animation-timing-function:step-end}
+100%{transform:translate(0px,0.5px) scale(0.002)}
+}
+
+      @keyframes bi-vis {
+0%{opacity:1;animation-timing-function:step-end}
+71.538%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bi-squash {
+0%{transform:scale(1,1);animation-timing-function:step-end}
+23.846%{transform:scale(1,1);animation-timing-function:ease-in-out}
+26.538%{transform:scale(1.05,0.93);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+29.231%{transform:scale(1,1);animation-timing-function:step-end}
+50%{transform:scale(1,1);animation-timing-function:ease-in-out}
+54.231%{transform:scale(1.1,0.82);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+56.538%{transform:scale(0.9,1.12);animation-timing-function:ease-in-out}
+60%{transform:scale(1,1)}
+100%{transform:scale(1,1)}
+}
+
+      @keyframes bi-lean {
+0%{transform:rotate(0deg);animation-timing-function:step-end}
+7.692%{transform:rotate(0deg);animation-timing-function:ease-in-out}
+14.615%{transform:rotate(4deg);animation-timing-function:step-end}
+18.462%{transform:rotate(4deg);animation-timing-function:ease-in-out}
+23.846%{transform:rotate(-3deg);animation-timing-function:ease-in-out}
+26.538%{transform:rotate(-6deg);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+29.615%{transform:rotate(2deg);animation-timing-function:ease-in-out}
+33.846%{transform:rotate(0deg)}
+100%{transform:rotate(0deg)}
+}
+
+      @keyframes bi-armr {
+0%{transform:scale(1,1);animation-timing-function:step-end}
+10.769%{transform:scale(1,1);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+16.154%{transform:scale(5,1);animation-timing-function:step-end}
+18.462%{transform:scale(5,1);animation-timing-function:ease-in-out}
+23.846%{transform:scale(1,1);animation-timing-function:step-end}
+26.538%{transform:scale(1,1);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+28.846%{transform:scale(1.5,1);animation-timing-function:ease-in-out}
+31.923%{transform:scale(1,1)}
+100%{transform:scale(1,1)}
+}
+
+      @keyframes bi-arml {
+0%{transform:translate(0px,0px) rotate(0deg);animation-timing-function:step-end}
+34.615%{transform:translate(0px,0px) rotate(0deg);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+38.077%{transform:translate(0px,-3px) rotate(20deg);animation-timing-function:ease-in-out}
+41.154%{transform:translate(0px,-3.5px) rotate(-12deg);animation-timing-function:ease-in-out}
+44.231%{transform:translate(0px,-3px) rotate(20deg);animation-timing-function:ease-in-out}
+47.308%{transform:translate(0px,-3.5px) rotate(-12deg);animation-timing-function:ease-in-out}
+50.769%{transform:translate(0px,0px) rotate(0deg)}
+100%{transform:translate(0px,0px) rotate(0deg)}
+}
+
+      @keyframes bi-look {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+7.692%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+10%{transform:translate(1px,0px);animation-timing-function:step-end}
+32.308%{transform:translate(1px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+34.615%{transform:translate(0px,0px)}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes bi-blink {
+0%{transform:scaleY(1);animation-timing-function:step-end}
+45.385%{transform:scaleY(0.1);animation-timing-function:step-end}
+48.077%{transform:scaleY(1);animation-timing-function:step-end}
+100%{transform:scaleY(1)}
+}
+
+    </style>
+  </defs>
+
+  <!-- Ground shadows: his until the box has slid in behind him, then the box's
+       (never both under him at once) -->
+  <g class="bi-cshadow">
+    <rect x="3" y="15" width="9" height="1" fill="#000000" opacity="0.5"/>
+  </g>
+  <g class="bi-bpos">
+    <g class="bi-bshadow">
+      <rect x="0" y="15" width="15" height="1" fill="#000000" opacity="0.5"/>
+    </g>
+  </g>
+
+  <!-- The box, behind him while he is full size (closed, not taped yet) -->
+  <g class="bi-bpos">
+    <g class="bi-bsquash">
+      <rect x="2" y="7" width="11" height="1" fill="#5E4024"/>
+      <rect x="0" y="8" width="15" height="7" fill="#C99A5F"/>
+      <rect x="14" y="8" width="1" height="7" fill="#A97B46"/>
+      <rect x="0" y="14" width="15" height="1" fill="#A97B46"/>
+      <rect x="0" y="8" width="15" height="1" fill="#D9AE74"/>
+      <rect x="1" y="10" width="3" height="2" fill="#F2E5C8"/>
+      <rect x="1" y="11" width="2" height="1" fill="#B89466"/>
+      <rect x="5" y="11" width="5" height="2" fill="#5E4024"/>
+      <g class="bi-bc"><rect x="0" y="7" width="7" height="1" fill="#B8874E"/><rect x="8" y="7" width="7" height="1" fill="#A97B46"/></g>
+      <g class="bi-bi"><rect x="2" y="5" width="3" height="1" fill="#B8874E"/><rect x="1" y="6" width="3" height="1" fill="#B8874E"/><rect x="10" y="5" width="3" height="1" fill="#A97B46"/><rect x="11" y="6" width="3" height="1" fill="#A97B46"/></g>
+      <g class="bi-bu"><rect x="1" y="3" width="1" height="4" fill="#B8874E"/><rect x="13" y="3" width="1" height="4" fill="#A97B46"/></g>
+      <g class="bi-bo"><rect x="-2" y="6" width="3" height="1" fill="#B8874E"/><rect x="-1" y="7" width="3" height="1" fill="#B8874E"/><rect x="14" y="6" width="3" height="1" fill="#A97B46"/><rect x="13" y="7" width="3" height="1" fill="#A97B46"/></g>
+    </g>
+  </g>
+
+  <!-- Clawd (starts on the rest pose of clawd-idle-follow.svg) -->
+
+  <g class="bi-jump">
+    <g class="bi-vis">
+      <g class="bi-squash">
+        <g class="bi-lean">
+          <g id="legs" fill="#DE886D">
+            <rect x="3" y="11" width="1" height="4"/>
+            <rect x="5" y="11" width="1" height="4"/>
+            <rect x="9" y="11" width="1" height="4"/>
+            <rect x="11" y="11" width="1" height="4"/>
+          </g>
+          <rect id="torso" x="2" y="6" width="11" height="7" fill="#DE886D"/>
+          <g class="bi-arml"><rect x="0" y="9" width="2" height="2" fill="#DE886D"/></g>
+          <g class="bi-armr"><rect x="13" y="9" width="2" height="2" fill="#DE886D"/></g>
+          <g class="bi-look">
+            <g class="bi-blink" fill="#000000">
+              <rect x="4" y="8" width="1" height="2"/>
+              <rect x="10" y="8" width="1" height="2"/>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- The same box in front of him, once he is a dot above it -->
+  <g class="bi-front">
+    <g class="bi-bpos">
+      <g class="bi-bsquash">
+        <rect x="0" y="8" width="15" height="7" fill="#C99A5F"/>
+        <rect x="14" y="8" width="1" height="7" fill="#A97B46"/>
+        <rect x="0" y="14" width="15" height="1" fill="#A97B46"/>
+        <rect x="0" y="8" width="15" height="1" fill="#D9AE74"/>
+        <rect x="1" y="10" width="3" height="2" fill="#F2E5C8"/>
+        <rect x="1" y="11" width="2" height="1" fill="#B89466"/>
+        <rect x="5" y="11" width="5" height="2" fill="#5E4024"/>
+        <g class="bi-flo"><rect x="-2" y="6" width="3" height="1" fill="#B8874E"/><rect x="-1" y="7" width="3" height="1" fill="#B8874E"/></g>
+        <g class="bi-flu"><rect x="1" y="3" width="1" height="4" fill="#B8874E"/></g>
+        <g class="bi-fli"><rect x="2" y="5" width="3" height="1" fill="#B8874E"/><rect x="1" y="6" width="3" height="1" fill="#B8874E"/></g>
+        <g class="bi-flc"><rect x="0" y="7" width="7" height="1" fill="#B8874E"/></g>
+        <g class="bi-fro"><rect x="14" y="6" width="3" height="1" fill="#A97B46"/><rect x="13" y="7" width="3" height="1" fill="#A97B46"/></g>
+        <g class="bi-fru"><rect x="13" y="3" width="1" height="4" fill="#A97B46"/></g>
+        <g class="bi-fri"><rect x="10" y="5" width="3" height="1" fill="#A97B46"/><rect x="11" y="6" width="3" height="1" fill="#A97B46"/></g>
+        <g class="bi-frc"><rect x="8" y="7" width="7" height="1" fill="#A97B46"/></g>
+        <g class="bi-tape"><rect x="7" y="7" width="1" height="3" fill="#ECCF9C"/></g>
+        <!-- plop: two specks of dust when he lands inside -->
+        <g class="bi-plop" fill="#B9B0A2">
+          <rect x="5" y="5" width="1" height="1"/>
+          <rect x="9" y="4" width="1" height="1"/>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

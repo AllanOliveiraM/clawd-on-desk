@@ -13,6 +13,7 @@ const COMPANION_OVERRIDE_SECTIONS = Object.freeze([
     keys: Object.freeze([
       "petting", "content", "tired", "shy", "grumpy", "curious", "greet", "greetLeft", "shyRight",
       "landDizzy", "landCheer", "party",
+      "boxIn", "boxAway", "boxOut", "boxDrop", "boxLift",
     ]),
   }),
   Object.freeze({

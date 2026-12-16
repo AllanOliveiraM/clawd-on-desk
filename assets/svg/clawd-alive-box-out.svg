@@ -1,0 +1,532 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500" shape-rendering="crispEdges">
+  <defs>
+    <style>
+      /* 2.4-Second One-Shot — Out of the box: he arrives (or comes home). Starts on
+         the plain closed box of boxAway, with him inside as a 0.002 speck. The box
+         shivers, jolts, hops; the tape tears off and flies away, both flaps burst
+         open. A dot pops out of the opening and grows back to full size on the way
+         up (scale 0.05 to 1, so the worn pieces grow with him); from the top of the
+         jump the box is drawn behind him and he lands in front of it. He shakes the
+         dust off (eyes squeezed), the box vanishes in a puff behind him, he glances
+         at where it was and blinks. The last 200 ms hold the exact rest pose of
+         clawd-idle-follow.svg; it plays once and stays on that frame. */
+      .bo-shake {
+        transform-origin: 7.5px 15px;
+        animation: bo-shake 2400ms linear 1 forwards;
+      }
+      .bo-back {
+        animation: bo-back 2400ms linear 1 forwards;
+      }
+      .bo-bshadow {
+        animation: bo-bshadow 2400ms linear 1 forwards;
+      }
+      .bo-cshadow {
+        animation: bo-cshadow 2400ms linear 1 forwards;
+      }
+      .bo-bo {
+        animation: bo-bo 2400ms linear 1 forwards;
+      }
+      .bo-bu {
+        animation: bo-bu 2400ms linear 1 forwards;
+      }
+      .bo-bi {
+        animation: bo-bi 2400ms linear 1 forwards;
+      }
+      .bo-bc {
+        animation: bo-bc 2400ms linear 1 forwards;
+      }
+      .bo-front {
+        animation: bo-front 2400ms linear 1 forwards;
+      }
+      .bo-fc {
+        animation: bo-fc 2400ms linear 1 forwards;
+      }
+      .bo-fi {
+        animation: bo-fi 2400ms linear 1 forwards;
+      }
+      .bo-fu {
+        animation: bo-fu 2400ms linear 1 forwards;
+      }
+      .bo-fo {
+        animation: bo-fo 2400ms linear 1 forwards;
+      }
+      .bo-tape {
+        transform-origin: 7.5px 7px;
+        animation: bo-tape 2400ms linear 1 forwards;
+      }
+      .bo-jump {
+        transform-origin: 7.5px 10.5px;
+        animation: bo-jump 2400ms linear 1 forwards;
+      }
+      .bo-vis {
+        animation: bo-vis 2400ms linear 1 forwards;
+      }
+      .bo-squash {
+        transform-origin: 7.5px 15px;
+        animation: bo-squash 2400ms linear 1 forwards;
+      }
+      .bo-lean {
+        transform-origin: 7.5px 15px;
+        animation: bo-lean 2400ms linear 1 forwards;
+      }
+      .bo-arml {
+        transform-origin: 2px 10px;
+        animation: bo-arml 2400ms linear 1 forwards;
+      }
+      .bo-armr {
+        transform-origin: 13px 10px;
+        animation: bo-armr 2400ms linear 1 forwards;
+      }
+      .bo-look {
+        animation: bo-look 2400ms linear 1 forwards;
+      }
+      .bo-blink {
+        transform-origin: 7.5px 9px;
+        animation: bo-blink 2400ms linear 1 forwards;
+      }
+      .bo-d1 {
+        animation: bo-d1 2400ms linear 1 forwards;
+      }
+      .bo-d2 {
+        animation: bo-d2 2400ms linear 1 forwards;
+      }
+      .bo-d3 {
+        animation: bo-d3 2400ms linear 1 forwards;
+      }
+      .bo-d4 {
+        animation: bo-d4 2400ms linear 1 forwards;
+      }
+      .bo-p0 {
+        transform-origin: -1px 9px;
+        animation: bo-p0 2400ms linear 1 forwards;
+      }
+      .bo-p1 {
+        transform-origin: 0px 12px;
+        animation: bo-p1 2400ms linear 1 forwards;
+      }
+      .bo-p2 {
+        transform-origin: -1px 14px;
+        animation: bo-p2 2400ms linear 1 forwards;
+      }
+      .bo-p3 {
+        transform-origin: 16px 9px;
+        animation: bo-p3 2400ms linear 1 forwards;
+      }
+      .bo-p4 {
+        transform-origin: 15px 12px;
+        animation: bo-p4 2400ms linear 1 forwards;
+      }
+      .bo-p5 {
+        transform-origin: 16px 14px;
+        animation: bo-p5 2400ms linear 1 forwards;
+      }
+      .bo-p6 {
+        transform-origin: 1px 6px;
+        animation: bo-p6 2400ms linear 1 forwards;
+      }
+      .bo-p7 {
+        transform-origin: 14px 6px;
+        animation: bo-p7 2400ms linear 1 forwards;
+      }
+      .bo-p8 {
+        transform-origin: 5px 5px;
+        animation: bo-p8 2400ms linear 1 forwards;
+      }
+      .bo-p9 {
+        transform-origin: 10px 5px;
+        animation: bo-p9 2400ms linear 1 forwards;
+      }
+      .bo-p10 {
+        transform-origin: 7px 14px;
+        animation: bo-p10 2400ms linear 1 forwards;
+      }
+
+      /* --- Keyframes --- */
+
+      @keyframes bo-shake {
+0%{transform:translate(0px,0px) scale(1,1);animation-timing-function:step-end}
+6.25%{transform:translate(-0.5px,0px) scale(1,1);animation-timing-function:step-end}
+8.333%{transform:translate(0.5px,0px) scale(1,1);animation-timing-function:step-end}
+10.417%{transform:translate(0px,0px) scale(1,1);animation-timing-function:step-end}
+13.75%{transform:translate(-0.5px,-0.5px) scale(1,1);animation-timing-function:step-end}
+15.833%{transform:translate(0.5px,0px) scale(1,1);animation-timing-function:step-end}
+17.917%{transform:translate(-0.5px,0px) scale(1,1);animation-timing-function:step-end}
+20%{transform:translate(0px,0px) scale(0.96,1.06);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+22.083%{transform:translate(0px,-1px) scale(0.97,1.05);animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+24.167%{transform:translate(0px,0px) scale(1.06,0.94);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+26.667%{transform:translate(0px,0px) scale(1,1);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+28.75%{transform:translate(0px,-0.5px) scale(0.95,1.08);animation-timing-function:ease-in-out}
+31.667%{transform:translate(0px,0px) scale(1.05,0.95);animation-timing-function:ease-in-out}
+34.167%{transform:translate(0px,0px) scale(1,1)}
+100%{transform:translate(0px,0px) scale(1,1)}
+}
+
+      @keyframes bo-back {
+0%{opacity:1;animation-timing-function:step-end}
+77.083%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-bshadow {
+0%{opacity:1;animation-timing-function:step-end}
+77.083%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-cshadow {
+0%{opacity:0;animation-timing-function:step-end}
+77.083%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bo-bo {
+0%{opacity:0;animation-timing-function:step-end}
+44.167%{opacity:1;animation-timing-function:step-end}
+49.167%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-bu {
+0%{opacity:0;animation-timing-function:step-end}
+49.167%{opacity:1;animation-timing-function:step-end}
+51.25%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-bi {
+0%{opacity:0;animation-timing-function:step-end}
+51.25%{opacity:1;animation-timing-function:step-end}
+53.333%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-bc {
+0%{opacity:0;animation-timing-function:step-end}
+53.333%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bo-front {
+0%{opacity:1;animation-timing-function:step-end}
+44.167%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-fc {
+0%{opacity:1;animation-timing-function:step-end}
+26.667%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-fi {
+0%{opacity:0;animation-timing-function:step-end}
+26.667%{opacity:1;animation-timing-function:step-end}
+28.75%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-fu {
+0%{opacity:0;animation-timing-function:step-end}
+28.75%{opacity:1;animation-timing-function:step-end}
+30.833%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes bo-fo {
+0%{opacity:0;animation-timing-function:step-end}
+30.833%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bo-tape {
+0%{transform:translate(0px,0px) rotate(0deg);opacity:1;animation-timing-function:step-end}
+25.833%{transform:translate(0px,0px) rotate(0deg);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+35%{transform:translate(3px,-7px) rotate(80deg);opacity:0}
+100%{transform:translate(3px,-7px) rotate(80deg);opacity:0}
+}
+
+      @keyframes bo-jump {
+0%{transform:translate(0px,0.5px) scale(0.002);animation-timing-function:step-end}
+31.667%{transform:translate(0px,-2.75px) scale(0.05)}
+36.667%{transform:translate(0px,-6px) scale(0.5);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+44.167%{transform:translate(0px,-9px) scale(1)}
+45.833%{transform:translate(0px,-9px) scale(1);animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+51.667%{transform:translate(0px,0px) scale(1)}
+100%{transform:translate(0px,0px) scale(1)}
+}
+
+      @keyframes bo-vis {
+0%{opacity:0;animation-timing-function:step-end}
+31.667%{opacity:1;animation-timing-function:step-end}
+100%{opacity:1}
+}
+
+      @keyframes bo-squash {
+0%{transform:scale(1,1);animation-timing-function:step-end}
+45.833%{transform:scale(1,1);animation-timing-function:cubic-bezier(0.6,0,0.85,0.4)}
+51.25%{transform:scale(0.94,1.08);animation-timing-function:step-end}
+51.667%{transform:scale(1.12,0.84);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+55%{transform:scale(0.96,1.05);animation-timing-function:ease-in-out}
+57.917%{transform:scale(1,1)}
+100%{transform:scale(1,1)}
+}
+
+      @keyframes bo-lean {
+0%{transform:rotate(0deg);animation-timing-function:step-end}
+58.75%{transform:rotate(0deg);animation-timing-function:ease-in-out}
+61.25%{transform:rotate(-8deg);animation-timing-function:ease-in-out}
+64.167%{transform:rotate(8deg);animation-timing-function:ease-in-out}
+67.083%{transform:rotate(-8deg);animation-timing-function:ease-in-out}
+70%{transform:rotate(8deg);animation-timing-function:ease-in-out}
+73.333%{transform:rotate(0deg)}
+100%{transform:rotate(0deg)}
+}
+
+      @keyframes bo-arml {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+36.667%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+41.667%{transform:translate(0px,-2px);animation-timing-function:ease-in-out}
+51.667%{transform:translate(0px,-1px);animation-timing-function:ease-in-out}
+57.5%{transform:translate(0px,0px)}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes bo-armr {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+36.667%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+41.667%{transform:translate(0px,-2px);animation-timing-function:ease-in-out}
+51.667%{transform:translate(0px,-1px);animation-timing-function:ease-in-out}
+57.5%{transform:translate(0px,0px)}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes bo-look {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+78.333%{transform:translate(0px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+80.833%{transform:translate(1px,0px);animation-timing-function:step-end}
+85.833%{transform:translate(1px,0px);animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+88.333%{transform:translate(0px,0px)}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes bo-blink {
+0%{transform:scaleY(1);animation-timing-function:step-end}
+59.167%{transform:scaleY(0.5);animation-timing-function:step-end}
+73.333%{transform:scaleY(1);animation-timing-function:step-end}
+89.167%{transform:scaleY(0.1);animation-timing-function:step-end}
+91.667%{transform:scaleY(1);animation-timing-function:step-end}
+100%{transform:scaleY(1)}
+}
+
+      @keyframes bo-d1 {
+0%{transform:translate(0px,0px);opacity:0;animation-timing-function:step-end}
+61.25%{transform:translate(0px,0px);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+72.083%{transform:translate(-4px,-2px);opacity:0}
+100%{transform:translate(-4px,-2px);opacity:0}
+}
+
+      @keyframes bo-d2 {
+0%{transform:translate(0px,0px);opacity:0;animation-timing-function:step-end}
+64.167%{transform:translate(0px,0px);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+75%{transform:translate(4px,-2px);opacity:0}
+100%{transform:translate(4px,-2px);opacity:0}
+}
+
+      @keyframes bo-d3 {
+0%{transform:translate(0px,0px);opacity:0;animation-timing-function:step-end}
+67.083%{transform:translate(0px,0px);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+77.917%{transform:translate(-4px,-1px);opacity:0}
+100%{transform:translate(-4px,-1px);opacity:0}
+}
+
+      @keyframes bo-d4 {
+0%{transform:translate(0px,0px);opacity:0;animation-timing-function:step-end}
+70%{transform:translate(0px,0px);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+80.833%{transform:translate(4px,-1px);opacity:0}
+100%{transform:translate(4px,-1px);opacity:0}
+}
+
+      @keyframes bo-p0 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(-1.2px,-0.6px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(-2px,-1px) scale(0.8);opacity:0}
+100%{transform:translate(-2px,-1px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p1 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(-1.5px,0px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(-2.5px,0px) scale(0.8);opacity:0}
+100%{transform:translate(-2.5px,0px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p2 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(-1.2px,0.3px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(-2px,0.5px) scale(0.8);opacity:0}
+100%{transform:translate(-2px,0.5px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p3 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(1.2px,-0.6px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(2px,-1px) scale(0.8);opacity:0}
+100%{transform:translate(2px,-1px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p4 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(1.5px,0px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(2.5px,0px) scale(0.8);opacity:0}
+100%{transform:translate(2.5px,0px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p5 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(1.2px,0.3px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(2px,0.5px) scale(0.8);opacity:0}
+100%{transform:translate(2px,0.5px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p6 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(-0.8999999999999999px,-0.8999999999999999px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(-1.5px,-1.5px) scale(0.8);opacity:0}
+100%{transform:translate(-1.5px,-1.5px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p7 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(0.8999999999999999px,-0.8999999999999999px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(1.5px,-1.5px) scale(0.8);opacity:0}
+100%{transform:translate(1.5px,-1.5px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p8 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(-0.3px,-1.2px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(-0.5px,-2px) scale(0.8);opacity:0}
+100%{transform:translate(-0.5px,-2px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p9 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(0.3px,-1.2px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(0.5px,-2px) scale(0.8);opacity:0}
+100%{transform:translate(0.5px,-2px) scale(0.8);opacity:0}
+}
+
+      @keyframes bo-p10 {
+0%{transform:translate(0px,0px) scale(0.6);opacity:0;animation-timing-function:step-end}
+76.667%{transform:translate(0px,0px) scale(0.6);opacity:1;animation-timing-function:cubic-bezier(0.2,0.7,0.3,1)}
+81.25%{transform:translate(0px,0.3px) scale(1.5);opacity:1;animation-timing-function:ease-in-out}
+90%{transform:translate(0px,0.5px) scale(0.8);opacity:0}
+100%{transform:translate(0px,0.5px) scale(0.8);opacity:0}
+}
+
+    </style>
+  </defs>
+
+  <!-- Ground shadows: the box's until it vanishes, then his (never both) -->
+  <g class="bo-bshadow">
+    <rect x="0" y="15" width="15" height="1" fill="#000000" opacity="0.5"/>
+  </g>
+  <g class="bo-cshadow">
+    <rect x="3" y="15" width="9" height="1" fill="#000000" opacity="0.5"/>
+  </g>
+
+  <!-- The box behind him: its inside always, the rest once he is out -->
+  <g class="bo-back">
+    <g class="bo-shake">
+      <rect x="2" y="7" width="11" height="1" fill="#5E4024"/>
+      <rect x="0" y="8" width="15" height="7" fill="#C99A5F"/>
+      <rect x="14" y="8" width="1" height="7" fill="#A97B46"/>
+      <rect x="0" y="14" width="15" height="1" fill="#A97B46"/>
+      <rect x="0" y="8" width="15" height="1" fill="#D9AE74"/>
+      <rect x="1" y="10" width="3" height="2" fill="#F2E5C8"/>
+      <rect x="1" y="11" width="2" height="1" fill="#B89466"/>
+      <rect x="5" y="11" width="5" height="2" fill="#5E4024"/>
+      <g class="bo-bo"><rect x="-2" y="6" width="3" height="1" fill="#B8874E"/><rect x="-1" y="7" width="3" height="1" fill="#B8874E"/><rect x="14" y="6" width="3" height="1" fill="#A97B46"/><rect x="13" y="7" width="3" height="1" fill="#A97B46"/></g>
+      <g class="bo-bu"><rect x="1" y="3" width="1" height="4" fill="#B8874E"/><rect x="13" y="3" width="1" height="4" fill="#A97B46"/></g>
+      <g class="bo-bi"><rect x="2" y="5" width="3" height="1" fill="#B8874E"/><rect x="1" y="6" width="3" height="1" fill="#B8874E"/><rect x="10" y="5" width="3" height="1" fill="#A97B46"/><rect x="11" y="6" width="3" height="1" fill="#A97B46"/></g>
+      <g class="bo-bc"><rect x="0" y="7" width="7" height="1" fill="#B8874E"/><rect x="8" y="7" width="7" height="1" fill="#A97B46"/></g>
+    </g>
+  </g>
+
+  <!-- The puff the box vanishes in (behind him) -->
+  <g fill="#B9B0A2">
+    <g class="bo-p0"><rect x="-2" y="8" width="2" height="2"/></g>
+    <g class="bo-p1"><rect x="-1" y="11" width="2" height="2"/></g>
+    <g class="bo-p2"><rect x="-2" y="13" width="2" height="2"/></g>
+    <g class="bo-p3"><rect x="15" y="8" width="2" height="2"/></g>
+    <g class="bo-p4"><rect x="14" y="11" width="2" height="2"/></g>
+    <g class="bo-p5"><rect x="15" y="13" width="2" height="2"/></g>
+    <g class="bo-p6"><rect x="0" y="5" width="2" height="2"/></g>
+    <g class="bo-p7"><rect x="13" y="5" width="2" height="2"/></g>
+    <g class="bo-p8"><rect x="4" y="4" width="2" height="2"/></g>
+    <g class="bo-p9"><rect x="9" y="4" width="2" height="2"/></g>
+    <g class="bo-p10"><rect x="6" y="13" width="2" height="2"/></g>
+  </g>
+
+  <!-- Clawd (inside the box as a 0.002 speck until the flaps open) -->
+
+  <g class="bo-jump">
+    <g class="bo-vis">
+      <g class="bo-squash">
+        <g class="bo-lean">
+          <g id="legs" fill="#DE886D">
+            <rect x="3" y="11" width="1" height="4"/>
+            <rect x="5" y="11" width="1" height="4"/>
+            <rect x="9" y="11" width="1" height="4"/>
+            <rect x="11" y="11" width="1" height="4"/>
+          </g>
+          <rect id="torso" x="2" y="6" width="11" height="7" fill="#DE886D"/>
+          <g class="bo-arml"><rect x="0" y="9" width="2" height="2" fill="#DE886D"/></g>
+          <g class="bo-armr"><rect x="13" y="9" width="2" height="2" fill="#DE886D"/></g>
+          <g class="bo-look">
+            <g class="bo-blink" fill="#000000">
+              <rect x="4" y="8" width="1" height="2"/>
+              <rect x="10" y="8" width="1" height="2"/>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- Dust he shakes off -->
+  <g fill="#B9B0A2">
+    <g class="bo-d1"><rect x="1" y="7" width="1" height="1"/><rect x="0" y="12" width="1" height="1"/></g>
+    <g class="bo-d2"><rect x="13" y="7" width="1" height="1"/><rect x="14" y="12" width="1" height="1"/></g>
+    <g class="bo-d3"><rect x="1" y="9" width="1" height="1"/><rect x="2" y="5" width="1" height="1"/></g>
+    <g class="bo-d4"><rect x="13" y="9" width="1" height="1"/><rect x="12" y="5" width="1" height="1"/></g>
+  </g>
+
+  <!-- The box in front of him while he is inside -->
+  <g class="bo-front">
+    <g class="bo-shake">
+      <rect x="0" y="8" width="15" height="7" fill="#C99A5F"/>
+      <rect x="14" y="8" width="1" height="7" fill="#A97B46"/>
+      <rect x="0" y="14" width="15" height="1" fill="#A97B46"/>
+      <rect x="0" y="8" width="15" height="1" fill="#D9AE74"/>
+      <rect x="1" y="10" width="3" height="2" fill="#F2E5C8"/>
+      <rect x="1" y="11" width="2" height="1" fill="#B89466"/>
+      <rect x="5" y="11" width="5" height="2" fill="#5E4024"/>
+      <g class="bo-fc"><rect x="0" y="7" width="7" height="1" fill="#B8874E"/><rect x="8" y="7" width="7" height="1" fill="#A97B46"/></g>
+      <g class="bo-fi"><rect x="2" y="5" width="3" height="1" fill="#B8874E"/><rect x="1" y="6" width="3" height="1" fill="#B8874E"/><rect x="10" y="5" width="3" height="1" fill="#A97B46"/><rect x="11" y="6" width="3" height="1" fill="#A97B46"/></g>
+      <g class="bo-fu"><rect x="1" y="3" width="1" height="4" fill="#B8874E"/><rect x="13" y="3" width="1" height="4" fill="#A97B46"/></g>
+      <g class="bo-fo"><rect x="-2" y="6" width="3" height="1" fill="#B8874E"/><rect x="-1" y="7" width="3" height="1" fill="#B8874E"/><rect x="14" y="6" width="3" height="1" fill="#A97B46"/><rect x="13" y="7" width="3" height="1" fill="#A97B46"/></g>
+      <g class="bo-tape"><rect x="7" y="7" width="1" height="3" fill="#ECCF9C"/></g>
+    </g>
+  </g>
+</svg>

@@ -49,17 +49,24 @@ test("every animation either carries the pieces on a part that exists or hides t
   const attachments = clawd.customization.wearables;
   assert.deepEqual(Object.keys(attachments), [...WEARABLE_SLOTS]);
   const head = clawd.customization.accessories.files;
+  // The cardboard box travels alone: no body on screen to carry anything.
+  const boxOnly = ["clawd-alive-box-away.svg", "clawd-alive-box-drop.svg", "clawd-alive-box-lift.svg"];
   let carried = 0;
   for (const file of Object.keys(head)) {
     const descriptor = resolveAccessoryDescriptor({ attachments: attachments.neck, itemId: "scarf", file });
     assert.ok(descriptor, file);
+    if (boxOnly.includes(file)) {
+      assert.equal(descriptor.visibility, "hidden", file);
+      continue;
+    }
     if (descriptor.visibility === "hidden") continue;
     carried += 1;
     assert.match(svgOf(file), new RegExp(`id="${descriptor.followTarget.id}"`), file);
     // A hat's own rules stay with the hat.
     assert.deepEqual(Object.keys(descriptor).sort(), ["followTarget", "staticFrame"], file);
   }
-  assert.ok(carried >= Object.keys(head).length * 0.9, `${carried} of ${Object.keys(head).length}`);
+  const bodies = Object.keys(head).length - boxOnly.length;
+  assert.ok(carried >= bodies * 0.9, `${carried} of ${bodies}`);
   for (const file of Object.keys(require("../themes/clawd/theme.json").customization.wearables.follow)) {
     assert.ok(head[file], `${file} is not an animation of his`);
   }

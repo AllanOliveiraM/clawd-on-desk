@@ -45,9 +45,11 @@ describe("theme companionAnimations block", () => {
       ...schema.SEARCH_MOUSE_ANIMATION_KEYS,
       ...schema.LANDING_ANIMATION_KEYS,
       ...schema.MILESTONE_ANIMATION_KEYS,
+      ...schema.VISIT_ANIMATION_KEYS,
     ]);
     assert.deepStrictEqual(schema.LANDING_ANIMATION_KEYS, ["landDizzy", "landCheer"]);
     assert.deepStrictEqual(schema.MILESTONE_ANIMATION_KEYS, ["party"]);
+    assert.deepStrictEqual(schema.VISIT_ANIMATION_KEYS, ["boxIn", "boxAway", "boxOut", "boxDrop", "boxLift"]);
     assert.deepStrictEqual(schema.MISCHIEF_ANIMATION_KEYS, [
       "catch", "catchMiss", "pounceLeft", "pounceRight", "fakeNap", "boo",
       "pokeLeft", "pokeRight", "reachClose", "wallPushLeft", "wallPushRight",
@@ -65,7 +67,7 @@ describe("theme companionAnimations block", () => {
       "walkBouncy", "walkTired", "walkCurious",
       "sleepTwitch", "collapseSleepTwitch",
     ]);
-    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-44, -24), [...schema.POLISH_ANIMATION_KEYS]);
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-49, -29), [...schema.POLISH_ANIMATION_KEYS]);
     const block = {};
     for (const key of schema.POLISH_ANIMATION_KEYS) block[key] = { file: `../x/${key}.svg`, duration: 1400 };
     const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
@@ -79,7 +81,7 @@ describe("theme companionAnimations block", () => {
     assert.deepStrictEqual(schema.TRANSITION_ANIMATION_KEYS, [
       "sitDown", "standUp", "fakeNapIn", "fakeNapOut", "pettingIn", "pettingOut",
     ]);
-    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-24, -18), [...schema.TRANSITION_ANIMATION_KEYS]);
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-29, -23), [...schema.TRANSITION_ANIMATION_KEYS]);
     const block = {};
     for (const key of schema.TRANSITION_ANIMATION_KEYS) block[key] = { file: `../x/${key}.svg`, duration: 250 };
     const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
@@ -96,15 +98,26 @@ describe("theme companionAnimations block", () => {
       "fetchBoxLeft", "fetchBoxRight", "fetchSockLeft", "fetchSockRight",
     ]);
     assert.deepStrictEqual(schema.SEARCH_MOUSE_ANIMATION_KEYS, ["searchMouse"]);
-    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-18, -3), [
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-23, -8), [
       ...schema.FETCH_ANIMATION_KEYS, ...schema.SEARCH_MOUSE_ANIMATION_KEYS,
     ]);
     const block = {};
-    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-18, -3)) block[key] = { file: `../x/${key}.svg`, duration: 7000 };
+    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-23, -8)) block[key] = { file: `../x/${key}.svg`, duration: 7000 };
     const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
-    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-18, -3)) {
+    for (const key of schema.COMPANION_ANIMATION_KEYS.slice(-23, -8)) {
       assert.deepStrictEqual(theme.companionAnimations[key], { files: [`${key}.svg`], duration: 7000 }, key);
     }
+  });
+
+  it("exports the visit keys (the cardboard box) last, optional and basenamed", () => {
+    assert.deepStrictEqual(schema.COMPANION_ANIMATION_KEYS.slice(-5), [...schema.VISIT_ANIMATION_KEYS]);
+    const block = {};
+    for (const key of schema.VISIT_ANIMATION_KEYS) block[key] = { file: `../x/${key}.svg`, duration: 900 };
+    const theme = schema.mergeDefaults(validThemeJson({ companionAnimations: block }), "test", false);
+    for (const key of schema.VISIT_ANIMATION_KEYS) {
+      assert.deepStrictEqual(theme.companionAnimations[key], { files: [`${key}.svg`], duration: 900 }, key);
+    }
+    assert.deepStrictEqual(schema.mergeDefaults(validThemeJson(), "test", false).companionAnimations, {});
   });
 
   it("mischief keys are optional and basenamed", () => {
@@ -281,6 +294,12 @@ describe("theme companionAnimations block", () => {
       landDizzy: { files: ["clawd-dizzy.svg"], duration: 2600 },
       landCheer: { files: ["clawd-alive-land-cheer.svg"], duration: 2400 },
       party: { files: ["clawd-alive-party.svg"], duration: 4000 },
+      // Visits: in, away (a loop), out at home; drop and lift on a friend's screen.
+      boxIn: { files: ["clawd-alive-box-in.svg"], duration: 2600 },
+      boxAway: { files: ["clawd-alive-box-away.svg"], duration: 3000 },
+      boxOut: { files: ["clawd-alive-box-out.svg"], duration: 2400 },
+      boxDrop: { files: ["clawd-alive-box-drop.svg"], duration: 900 },
+      boxLift: { files: ["clawd-alive-box-lift.svg"], duration: 1100 },
     };
     assert.deepStrictEqual(theme.companionAnimations, base);
     const declared = Object.keys(theme.companionAnimations);

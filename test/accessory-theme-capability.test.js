@@ -82,8 +82,8 @@ describe("built-in accessory capability contracts", () => {
     const usages = projectThemeVisualUsages(raw);
     const files = collectRequiredAssetFiles(raw);
 
-    assert.strictEqual(usages.length, 133);
-    assert.strictEqual(files.length, 130);
+    assert.strictEqual(usages.length, 138);
+    assert.strictEqual(files.length, 135);
     assert.deepStrictEqual(
       new Set(files),
       new Set(fs.readdirSync(path.join(ROOT, "assets", "svg")).filter((file) => file.endsWith(".svg"))),

@@ -119,6 +119,11 @@ const BUILTIN_ACCESSORY_MOTION_PADDING = Object.freeze({
     // Searching the mouse: visor claw, far peeks, hop and tilt (fetch parts
     // hide accessories, so they have no envelope).
     "clawd-alive-search-mouse.svg": Object.freeze({ left: 4.8, top: 5.9, right: 3.6, bottom: 1.7 }),
+    // Visits: he shrinks into the box (0.05 at the top of the jump, 0.002
+    // inside) and grows back out of it to full size, nine units up. The bottom
+    // is the speck inside the box; the away, drop and lift files hide every piece.
+    "clawd-alive-box-in.svg": Object.freeze({ left: 2.9, top: 3.6, right: 1.7, bottom: 5.9 }),
+    "clawd-alive-box-out.svg": Object.freeze({ left: 3.3, top: 9, right: 3.3, bottom: 5.9 }),
   }),
   cloudling: Object.freeze({
     // Idle is script-driven, so this one is derived rather than sampled: the

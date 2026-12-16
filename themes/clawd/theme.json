@@ -109,7 +109,12 @@
       "clawd-alive-fetch-sock-right.svg",
       "clawd-alive-search-mouse.svg",
       "clawd-alive-party.svg",
-      "clawd-alive-land-cheer.svg"
+      "clawd-alive-land-cheer.svg",
+      "clawd-alive-box-in.svg",
+      "clawd-alive-box-away.svg",
+      "clawd-alive-box-out.svg",
+      "clawd-alive-box-drop.svg",
+      "clawd-alive-box-lift.svg"
     ],
     "discreteSampling": {
       "clawd-working-thinking.svg": 24,
@@ -214,7 +219,12 @@
       "clawd-alive-fetch-sock-right.svg": 24,
       "clawd-alive-search-mouse.svg": 24,
       "clawd-alive-party.svg": 24,
-      "clawd-alive-land-cheer.svg": 24
+      "clawd-alive-land-cheer.svg": 24,
+      "clawd-alive-box-in.svg": 24,
+      "clawd-alive-box-away.svg": 24,
+      "clawd-alive-box-out.svg": 24,
+      "clawd-alive-box-drop.svg": 24,
+      "clawd-alive-box-lift.svg": 24
     }
   },
   "customization": {
@@ -1626,6 +1636,45 @@
           "visibility": "hidden"
         },
         "clawd-alive-land-cheer.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-in.svg": {
+          "staticFrame": {
+            "cx": 7.5,
+            "baseY": 6.5,
+            "width": 16
+          },
+          "followTarget": {
+            "id": "torso",
+            "frame": {
+              "cx": 7.5,
+              "baseY": 6.5,
+              "width": 16
+            }
+          }
+        },
+        "clawd-alive-box-away.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-out.svg": {
+          "staticFrame": {
+            "cx": 7.5,
+            "baseY": 6.5,
+            "width": 16
+          },
+          "followTarget": {
+            "id": "torso",
+            "frame": {
+              "cx": 7.5,
+              "baseY": 6.5,
+              "width": 16
+            }
+          }
+        },
+        "clawd-alive-box-drop.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-lift.svg": {
           "visibility": "hidden"
         },
         "clawd-outlaw-bender.svg": {
@@ -3121,6 +3170,21 @@
         "clawd-alive-land-cheer.svg": {
           "visibility": "hidden"
         },
+        "clawd-alive-box-in.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-away.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-out.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-drop.svg": {
+          "visibility": "hidden"
+        },
+        "clawd-alive-box-lift.svg": {
+          "visibility": "hidden"
+        },
         "clawd-outlaw-bender.svg": {
           "visibility": "hidden"
         },
@@ -3848,6 +3912,26 @@
     "party": {
       "file": "clawd-alive-party.svg",
       "duration": 4000
+    },
+    "boxIn": {
+      "file": "clawd-alive-box-in.svg",
+      "duration": 2600
+    },
+    "boxAway": {
+      "file": "clawd-alive-box-away.svg",
+      "duration": 3000
+    },
+    "boxOut": {
+      "file": "clawd-alive-box-out.svg",
+      "duration": 2400
+    },
+    "boxDrop": {
+      "file": "clawd-alive-box-drop.svg",
+      "duration": 900
+    },
+    "boxLift": {
+      "file": "clawd-alive-box-lift.svg",
+      "duration": 1100
     }
   },
   "companionWorkTiers": {

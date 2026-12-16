@@ -660,6 +660,10 @@ const SEARCH_MOUSE_ANIMATION_KEYS = Object.freeze(["searchMouse"]);
 // loved it. And the party for a milestone the two of you reached.
 const LANDING_ANIMATION_KEYS = Object.freeze(["landDizzy", "landCheer"]);
 const MILESTONE_ANIMATION_KEYS = Object.freeze(["party"]);
+// Clawd Amigos visits: he mails himself to a friend in a cardboard box. In at
+// home, the closed box in his place while away (a loop), out again; on the
+// friend's screen the box drops in and is carried off by balloons.
+const VISIT_ANIMATION_KEYS = Object.freeze(["boxIn", "boxAway", "boxOut", "boxDrop", "boxLift"]);
 
 // Optional Clawd Alive visuals. Each known key maps to { files, duration };
 // unknown keys and entries without a usable file are dropped. Accepts both the
@@ -673,6 +677,7 @@ const COMPANION_ANIMATION_KEYS = Object.freeze([
   ...SEARCH_MOUSE_ANIMATION_KEYS,
   ...LANDING_ANIMATION_KEYS,
   ...MILESTONE_ANIMATION_KEYS,
+  ...VISIT_ANIMATION_KEYS,
 ]);
 
 function isUsableBasename(file) {
@@ -1992,6 +1997,7 @@ module.exports = {
   LANDING_ANIMATION_KEYS,
   MILESTONE_ANIMATION_KEYS,
   TRANSITION_ANIMATION_KEYS,
+  VISIT_ANIMATION_KEYS,
   normalizeCompanionAnimations,
   normalizeCompanionWorkTiers,
   DEFAULT_SOUNDS,

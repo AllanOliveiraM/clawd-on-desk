@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500" shape-rendering="crispEdges">
+  <defs>
+    <style>
+      /* 3-Second Loop — Away in the box: he mailed himself to a friend. The closed,
+         taped box stands where he was, on his floor line. A small shiver, a pause,
+         then two little eyes appear in the handle slit, look left, look right, blink
+         and duck; the box settles with a tiny hop. Frames 0 and 3000 are the plain
+         closed box, identical to the end of boxIn and boxDrop and to the start of
+         boxOut and boxLift. */
+      .ba-box {
+        transform-origin: 7.5px 15px;
+        animation: ba-box 3000ms infinite linear;
+      }
+      .ba-peek {
+        animation: ba-peek 3000ms infinite linear;
+      }
+      .ba-look {
+        animation: ba-look 3000ms infinite linear;
+      }
+      .ba-blink {
+        transform-origin: 7.5px 12px;
+        animation: ba-blink 3000ms infinite linear;
+      }
+
+      /* --- Keyframes --- */
+
+      @keyframes ba-box {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+15%{transform:translate(0px,0px);animation-timing-function:step-end}
+15.033%{transform:translate(-0.5px,0px);animation-timing-function:step-end}
+16.667%{transform:translate(0.5px,0px);animation-timing-function:step-end}
+18.333%{transform:translate(-0.5px,0px);animation-timing-function:step-end}
+20%{transform:translate(0.5px,0px);animation-timing-function:step-end}
+21.667%{transform:translate(0px,0px);animation-timing-function:step-end}
+82.667%{transform:translate(0px,0px);animation-timing-function:step-end}
+82.7%{transform:translate(0px,-0.5px);animation-timing-function:step-end}
+85.333%{transform:translate(0px,0px);animation-timing-function:step-end}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes ba-peek {
+0%{opacity:0;animation-timing-function:step-end}
+43.333%{opacity:1;animation-timing-function:step-end}
+81.667%{opacity:0;animation-timing-function:step-end}
+100%{opacity:0}
+}
+
+      @keyframes ba-look {
+0%{transform:translate(0px,0px);animation-timing-function:step-end}
+51.667%{transform:translate(-1px,0px);animation-timing-function:step-end}
+60%{transform:translate(1px,0px);animation-timing-function:step-end}
+68.333%{transform:translate(0px,0px);animation-timing-function:step-end}
+100%{transform:translate(0px,0px)}
+}
+
+      @keyframes ba-blink {
+0%{transform:scaleY(1);animation-timing-function:step-end}
+71.667%{transform:scaleY(0.1);animation-timing-function:step-end}
+74.333%{transform:scaleY(1);animation-timing-function:step-end}
+100%{transform:scaleY(1)}
+}
+
+    </style>
+  </defs>
+
+  <!-- Ground shadow of the box -->
+  <rect x="0" y="15" width="15" height="1" fill="#000000" opacity="0.5"/>
+
+  <!-- The closed, taped box (shivers once, settles once) -->
+  <g class="ba-box">
+    <rect x="0" y="8" width="15" height="7" fill="#C99A5F"/>
+    <rect x="14" y="8" width="1" height="7" fill="#A97B46"/>
+    <rect x="0" y="14" width="15" height="1" fill="#A97B46"/>
+    <rect x="0" y="8" width="15" height="1" fill="#D9AE74"/>
+    <rect x="1" y="10" width="3" height="2" fill="#F2E5C8"/>
+    <rect x="1" y="11" width="2" height="1" fill="#B89466"/>
+    <rect x="5" y="11" width="5" height="2" fill="#5E4024"/>
+    <rect x="0" y="7" width="7" height="1" fill="#B8874E"/>
+    <rect x="8" y="7" width="7" height="1" fill="#A97B46"/>
+    <rect x="7" y="7" width="1" height="3" fill="#ECCF9C"/>
+    <!-- Two little eyes in the handle slit, once per loop -->
+    <g class="ba-peek">
+      <rect x="5" y="11" width="5" height="2" fill="#DE886D"/>
+      <g class="ba-look">
+        <g class="ba-blink" fill="#000000">
+          <rect x="6" y="11" width="1" height="2"/>
+          <rect x="8" y="11" width="1" height="2"/>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
