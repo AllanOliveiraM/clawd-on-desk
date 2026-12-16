@@ -11,6 +11,7 @@ const { isolateName } = require("../friends-name");
 const INVITE_WAIT_MS = 90_000; // an invitation lives 90 s on the other side
 const RETRY_MS = 2000;
 const WAVE_SHOW_MS = 6000;
+const WAVE_FAILED_SHOW_MS = 5000;
 const CODE_RE = /^\d{6}$/;
 
 function formatCode(code) {
@@ -50,6 +51,21 @@ function buildWaveBubble(name, { t, lang = "en" } = {}) {
     // Held as a prompt so we know whether it is still ours when it is time
     // to close it: any other prompt settles ours first.
     requireAction: true,
+  };
+}
+
+// Our own wave did not get there (from the pet menu): one short line.
+function buildWaveFailedBubble(name, { t, lang = "en" } = {}) {
+  return {
+    mode: t("friendsBubbleMode"),
+    title: "",
+    message: t("friendsWaveFailed").replace("{name}", () => isolateName(name)),
+    detail: "",
+    version: "",
+    actions: [],
+    defaultAction: "dismiss",
+    lang,
+    requireAction: true, // held as a prompt, like a wave (see buildWaveBubble)
   };
 }
 
@@ -176,18 +192,18 @@ function showInviteBubble(invite, {
   };
 }
 
-// Only on a free bubble: a wave is not worth waiting for. Closes itself.
-function showWaveBubble(name, { updateBubble, t, lang, timers = { setTimeout, clearTimeout } } = {}) {
+// Only on a free bubble: a line not worth waiting for. Closes itself after `ms`.
+function showBriefly(payload, ms, { updateBubble, timers = { setTimeout, clearTimeout } } = {}) {
   if (!updateBubble || isBusy(updateBubble)) return null;
   let timer = null;
-  const shown = present(updateBubble, buildWaveBubble(name, { t, lang }), () => {
+  const shown = present(updateBubble, payload, () => {
     if (timer) timers.clearTimeout(timer);
     timer = null;
   });
   timer = timers.setTimeout(() => {
     timer = null;
     shown.close();
-  }, WAVE_SHOW_MS);
+  }, ms);
   return {
     close() {
       if (timer) timers.clearTimeout(timer);
@@ -197,4 +213,14 @@ function showWaveBubble(name, { updateBubble, t, lang, timers = { setTimeout, cl
   };
 }
 
-module.exports = { buildInviteBubble, buildWaveBubble, showInviteBubble, showWaveBubble };
+function showWaveBubble(name, { updateBubble, t, lang, timers } = {}) {
+  return showBriefly(buildWaveBubble(name, { t, lang }), WAVE_SHOW_MS, { updateBubble, timers });
+}
+
+function showWaveFailedBubble(name, { updateBubble, t, lang, timers } = {}) {
+  return showBriefly(buildWaveFailedBubble(name, { t, lang }), WAVE_FAILED_SHOW_MS, { updateBubble, timers });
+}
+
+module.exports = {
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, showInviteBubble, showWaveBubble, showWaveFailedBubble,
+};

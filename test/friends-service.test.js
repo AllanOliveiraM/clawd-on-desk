@@ -502,6 +502,48 @@ test("waving at a friend sends a wave, or says offline", async (t) => {
   assert.equal(h.link.messages("wave").length, 3);
 });
 
+test("a menu wave that did not get there says so in the bubble, at most once per 3 s", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = befriend(h, "Bia");
+  const line = (name) => `\u2068${name}\u2069 didn't get your wave. Try again in a moment.`;
+  h.service.noteWaveFailed(bia.id, "Bia");
+  assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia")]);
+  h.clock.advance(2999);
+  h.service.noteWaveFailed(bia.id, "Bia");
+  assert.equal(h.bubble.shown.length, 1, "once per 3 s");
+  // Its own line still up: the new one takes its place, with the stored name.
+  h.store().update(bia.id, { name: "Bia Nova" });
+  h.clock.advance(1);
+  h.service.noteWaveFailed(bia.id, "Bia");
+  assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia"), line("Bia Nova")]);
+  assert.equal(h.bubble.visible, true);
+  h.clock.advance(5000);
+  assert.equal(h.bubble.visible, false, "it goes by itself");
+
+  // Someone else's prompt on screen, or Do Not Disturb: nothing.
+  h.clock.advance(3000);
+  h.bubble.visible = true;
+  h.service.noteWaveFailed(bia.id, "Bia");
+  h.bubble.visible = false;
+  h.dnd = true;
+  h.service.noteWaveFailed(bia.id, "Bia");
+  assert.equal(h.bubble.shown.length, 2);
+  h.dnd = false;
+  // No longer a friend: the name the menu showed.
+  h.store().remove(bia.id);
+  h.service.noteWaveFailed(bia.id, "Bia");
+  assert.equal(h.bubble.shown[2].message, line("Bia"));
+  h.clock.advance(5000);
+  h.clock.advance(3000);
+  h.service.noteWaveFailed("nope", undefined);
+  assert.equal(h.bubble.shown[3].message, line("Clawd"));
+  // Turned off meanwhile: it goes with the rest.
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.equal(h.bubble.visible, false);
+});
+
 test("noteParty sends party to everyone online; a party received plays at most once a minute per friend", async (t) => {
   const h = setup(t);
   await h.service.sync();

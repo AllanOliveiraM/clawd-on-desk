@@ -174,6 +174,44 @@ describe("context menu friends submenu", () => {
     assert.deepStrictEqual(opened, [{ tab: "friends" }]);
   });
 
+  it("says in the friends bubble when a wave does not get there, and never rebuilds the menu", async () => {
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const CAIO = "b".repeat(16);
+    const outcomes = [{ status: "ok" }, { status: "error", message: "too-soon" }, { status: "error", message: "offline" }, null];
+    const told = [];
+    const friends = {
+      snapshot: () => snapshotWith([friend(CAIO, "Caio & Cia", true)]),
+      action: async () => {
+        const next = outcomes.shift();
+        if (next === null) throw new Error("boom");
+        return next;
+      },
+      noteWaveFailed: (id, name) => told.push([id, name]),
+    };
+    const electron = fakeElectron();
+    let builds = 0;
+    const buildFromTemplate = electron.Menu.buildFromTemplate;
+    electron.Menu.buildFromTemplate = (template) => {
+      builds += 1;
+      return buildFromTemplate(template);
+    };
+    let rebuilt = 0;
+    const ctx = buildBaseCtx({ friends, rebuildAllMenus: () => { rebuilt += 1; } });
+    loadMenuWithElectron(electron, null, "linux")(ctx).buildContextMenu();
+    const wave = ctx.contextMenu.template.find((item) => item.label === "Friends").submenu[0].submenu[0];
+    const before = builds;
+    for (let i = 0; i < 4; i++) {
+      wave.click();
+      await flush();
+    }
+    // A service that throws at once is told about too.
+    friends.action = () => { throw new Error("sync"); };
+    wave.click();
+    await flush();
+    assert.deepEqual(told, Array(4).fill([CAIO, "Caio & Cia"]), "every way a wave can fail, never an ok one");
+    assert.deepEqual([builds - before, rebuilt], [0, 0], "the menu is not rebuilt");
+  });
+
   it("keeps & as it is on macOS", () => {
     const { template } = build(service(snapshotWith([friend("b".repeat(16), "Caio & Cia", true)])), "darwin");
     const item = template.find((entry) => entry.label === "Friends");

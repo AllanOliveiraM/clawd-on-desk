@@ -8,7 +8,7 @@
 
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
-const { showInviteBubble, showWaveBubble } = require("./friends-bubble");
+const { showInviteBubble, showWaveBubble, showWaveFailedBubble } = require("./friends-bubble");
 const { LAN_IF_RE, reachableIPv4 } = require("./friends-interfaces");
 
 const PROFILE_QUIET_MS = 2000;
@@ -18,6 +18,7 @@ const SEEN_DIAL_MS = 30_000; // seen this long and still not online: the higher 
 const GREET_GAP_MS = 10_000; // a received wave greets at most this often per friend
 const WAVE_SEND_GAP_MS = 3000; // we wave at a friend at most this often
 const WAVE_BUBBLE_GAP_MS = 30_000;
+const WAVE_FAILED_GAP_MS = 3000; // "{name} didn't get your wave" at most this often
 const PARTY_GAP_MS = 60_000;
 const RESULT_MS = 10_000;
 const NOTIFY_MS = 250; // at most one change told per 250 ms
@@ -147,6 +148,8 @@ function createFriendsService({
   let portTry = null; // an address without a port: { host, index } into PORTS
   let incoming = null; // an invitation to us, until answered or closed: { inviteId, name, code, handle }
   let waveBubble = null;
+  let waveFailedBubble = null;
+  let lastWaveFailedAt = -Infinity;
   const profiles = new Map(); // friend id -> { personality, mood, look, visits }
   const asked = new Map(); // friend id -> the "host port" last handed to dial()
   const unseenSince = new Map(); // friend id -> since when the search misses it
@@ -580,6 +583,8 @@ function createFriendsService({
     closeIncoming();
     if (waveBubble) waveBubble.close();
     waveBubble = null;
+    if (waveFailedBubble) waveFailedBubble.close();
+    waveFailedBubble = null;
     inviting = null;
     invite = null;
     invitedName = null;
@@ -802,6 +807,22 @@ function createFriendsService({
     }, PROFILE_QUIET_MS);
   }
 
+  // The pet menu's Wave did not get there ("too-soon", "offline", an error):
+  // one short line in the friends bubble, at most once per 3 s, by the name
+  // the friend has now (else the one the menu showed). Never during Do Not
+  // Disturb or over someone else's prompt; our own previous line makes way.
+  function noteWaveFailed(id, shownName) {
+    if (disposed || !bubble || !bubble.updateBubble || quiet()) return;
+    const t = now();
+    if (t - lastWaveFailedAt < WAVE_FAILED_GAP_MS) return;
+    const friend = store && isId(id) ? store.get(id) : null;
+    if (waveFailedBubble) waveFailedBubble.close();
+    waveFailedBubble = showWaveFailedBubble(friend ? friend.name : shownName, {
+      updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
+    });
+    if (waveFailedBubble) lastWaveFailedAt = t;
+  }
+
   function noteParty() {
     if (!up()) return;
     for (const id of link.online()) link.send(id, { t: "party" });
@@ -841,7 +862,7 @@ function createFriendsService({
     }
   }
 
-  return { sync, snapshot, action, noteProfileChanged, noteParty, noteResume, on, send, dispose };
+  return { sync, snapshot, action, noteWaveFailed, noteProfileChanged, noteParty, noteResume, on, send, dispose };
 }
 
 module.exports = { createFriendsService, parseAddress, listAddresses };

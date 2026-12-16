@@ -3,7 +3,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  buildInviteBubble, buildWaveBubble, showInviteBubble, showWaveBubble,
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, showInviteBubble, showWaveBubble, showWaveFailedBubble,
 } = require("../src/friends/friends-bubble");
 const { createTranslator, i18n } = require("../src/i18n");
 
@@ -275,6 +275,44 @@ test("a wave bubble shows only on a free bubble and closes itself", async () => 
   early.close();
   assert.equal(clock.pending(), 0);
   assert.equal(other.visible, false);
+  await flush();
+});
+
+test("a wave that did not get there says so in one short line, in every language", () => {
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    const payload = buildWaveFailedBubble("Bolinha", { t, lang });
+    assert.ok(payload.message.includes("\u2068Bolinha\u2069"), `${lang}: ${payload.message}`);
+    assert.ok(!/friends[A-Z]|\{\w+\}/.test(payload.message + payload.mode), `${lang}: ${payload.message}`);
+    assert.equal(payload.title, "");
+    assert.deepEqual(payload.actions, [], "no buttons");
+    assert.equal(payload.lang, lang);
+  }
+  const say = (lang) => buildWaveFailedBubble("Bia", { t: createTranslator(() => lang), lang }).message;
+  assert.equal(say("en"), "\u2068Bia\u2069 didn't get your wave. Try again in a moment.");
+  assert.equal(say("pt-BR"), "\u2068Bia\u2069 não recebeu seu aceno. Tente de novo daqui a pouco.");
+  assert.ok(say("en").startsWith("\u2068Bia\u2069"));
+});
+
+test("the line about a failed wave takes only a free bubble and goes by itself after 5 s", async () => {
+  const clock = makeClock();
+  const opts = { t: (k) => k, lang: "en", timers: clock.timers };
+  const busy = fakeUpdateBubble();
+  busy.visible = true;
+  assert.equal(showWaveFailedBubble("Bia", { ...opts, updateBubble: busy }), null);
+  assert.equal(busy.shown.length, 0);
+
+  const bubble = fakeUpdateBubble();
+  const handle = showWaveFailedBubble("Bia", { ...opts, updateBubble: bubble });
+  assert.ok(handle);
+  assert.deepEqual(bubble.shown.map((p) => p.message), ["friendsWaveFailed"]);
+  clock.advance(4999);
+  assert.equal(bubble.visible, true);
+  clock.advance(1);
+  assert.equal(bubble.visible, false);
+  assert.equal(clock.pending(), 0);
+  handle.close(); // already gone: nothing more
+  assert.equal(bubble.hides, 1);
   await flush();
 });
 

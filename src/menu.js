@@ -687,6 +687,30 @@ module.exports = function initMenu(ctx) {
     }];
   }
 
+  // A friend action from this menu that fails says so in the friends bubble
+  // (the service keeps that to one line per 3 s); the menu is never rebuilt
+  // for it. `tell(service)` is how that action's failure is told.
+  function runFriendAction(service, payload, tell) {
+    const failed = (err) => {
+      if (err) console.warn("Clawd: friends action failed:", payload.op, err && err.message);
+      try {
+        tell(service);
+      } catch (tellErr) {
+        console.warn("Clawd: friends bubble failed:", tellErr && tellErr.message);
+      }
+    };
+    let pending;
+    try {
+      pending = Promise.resolve(service.action(payload));
+    } catch (err) {
+      failed(err);
+      return;
+    }
+    pending.then((result) => {
+      if (!result || result.status !== "ok") failed(null);
+    }, failed);
+  }
+
   // Clawd Amigos: only with a friend online to wave at. ctx.friends is null
   // until the feature was first turned on; reading it never starts anything.
   function buildFriendsMenuItems() {
@@ -710,14 +734,9 @@ module.exports = function initMenu(ctx) {
           label: isMac ? friend.name : friend.name.replace(/&/g, "&&"),
           submenu: [{
             label: t("friendsMenuWave"),
-            click: () => {
-              const warn = (err) => console.warn("Clawd: friends wave failed:", err && err.message);
-              try {
-                Promise.resolve(service.action({ op: "wave", id: friend.id })).catch(warn);
-              } catch (err) {
-                warn(err);
-              }
-            },
+            click: () => runFriendAction(service, { op: "wave", id: friend.id }, (s) => {
+              if (typeof s.noteWaveFailed === "function") s.noteWaveFailed(friend.id, friend.name);
+            }),
           }],
         })),
         { type: "separator" },
