@@ -129,6 +129,29 @@ test("re-adding replaces the friend", (t) => {
   assert.equal(store.get(f.id).pairKey, "bmV3");
 });
 
+test("rekey gives a friend a new pair key and keeps the rest", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file, now: () => 1000 });
+  const f = makeFriend();
+  store.add(f);
+  store.update(f.id, { points: 42, counts: { wave: 3 }, lastVisitAt: 7 });
+  const before = store.get(f.id);
+  assert.equal(store.rekey(f.id, { publicKey: f.publicKey, pairKey: "bmV3", name: " New\nname ", address: "10.0.0.2:23390" }), true);
+  const got = createFriendsStore({ filePath: file }).get(f.id); // written at once
+  assert.deepEqual(got, { ...before, pairKey: "bmV3", name: "New name", address: "10.0.0.2:23390" });
+  assert.equal(store.rekey(f.id, { publicKey: f.publicKey, pairKey: "b3RoZXI=" }), true);
+  assert.equal(store.get(f.id).address, "10.0.0.2:23390", "no address given: kept");
+  assert.equal(store.get(f.id).name, "New name", "no name given: kept");
+
+  const other = makeFriend();
+  assert.equal(store.rekey(other.id, { publicKey: other.publicKey, pairKey: "bmV3" }), false, "not a friend");
+  assert.equal(store.rekey(f.id, { publicKey: other.publicKey, pairKey: "bmV3" }), false, "key of another id");
+  assert.equal(store.rekey(f.id, { publicKey: f.publicKey, pairKey: "not base64!" }), false);
+  assert.equal(store.rekey(f.id, { publicKey: f.publicKey, pairKey: "bmV3", address: 5 }), false);
+  assert.equal(store.rekey(f.id), false);
+  assert.equal(store.get(f.id).pairKey, "b3RoZXI=");
+});
+
 test("update changes only the allowed fields", (t) => {
   const store = createFriendsStore({ filePath: tmpFile(t) });
   const f = makeFriend();

@@ -257,6 +257,21 @@ function createFriendsStore(options = {}) {
     return true;
   }
 
+  // A new pairing with a friend we already have: points, counts and dates stay.
+  function rekey(id, args) {
+    const friend = friends.find((f) => f.id === id);
+    if (!friend || !isObject(args)) return false;
+    const { publicKey, pairKey, name, address } = args;
+    if (!isBase64(pairKey) || !validId(id, publicKey)) return false;
+    if (address !== undefined && address !== null && (typeof address !== "string" || address.length > 255)) return false;
+    friend.publicKey = publicKey;
+    friend.pairKey = pairKey;
+    if (name !== undefined) friend.name = cleanName(name);
+    if (address !== undefined) friend.address = address;
+    saveNow();
+    return true;
+  }
+
   function remove(id) {
     const index = friends.findIndex((f) => f.id === id);
     if (index === -1) return false;
@@ -278,7 +293,7 @@ function createFriendsStore(options = {}) {
 
   load();
 
-  return { identity: getIdentity, list, get, add, update, remove, block, isBlocked, flush };
+  return { identity: getIdentity, list, get, add, update, rekey, remove, block, isBlocked, flush };
 }
 
 module.exports = { createFriendsStore };
