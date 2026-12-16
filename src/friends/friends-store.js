@@ -1,0 +1,277 @@
+"use strict";
+
+// Remembers this install's identity keys, its friends and the ids it blocked.
+// One small JSON file, written atomically. No electron dependency.
+
+const nodeFs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const { cleanName } = require("./friends-protocol");
+const { createIdentity, identityId } = require("./friends-channel");
+
+const FILE_VERSION = 1;
+const MAX_BYTES = 32 * 1024;
+const MAX_FRIENDS = 24;
+const MAX_BLOCKED = 200;
+const MAX_COUNTS = 64;
+const DEBOUNCE_MS = 5000;
+const ID_RE = /^[0-9a-f]{16}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const UPDATABLE = ["name", "address", "points", "counts", "lastVisitAt"];
+
+function isObject(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isBase64(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 4096 && BASE64_RE.test(value);
+}
+
+function isCount(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function sanitizeCounts(value) {
+  if (!isObject(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length > MAX_COUNTS) return null;
+  const out = {};
+  for (const key of keys) {
+    if (!isCount(value[key]) || key.length > 64) return null;
+    out[key] = value[key];
+  }
+  return out;
+}
+
+function validId(id, publicKey) {
+  if (typeof id !== "string" || !ID_RE.test(id)) return false;
+  try { return identityId(publicKey) === id; } catch { return false; }
+}
+
+function validIdentity(raw) {
+  if (!isObject(raw) || !isBase64(raw.publicKey) || !isBase64(raw.privateKey)) return false;
+  try { identityId(raw.publicKey); return true; } catch { return false; }
+}
+
+// Returns a clean Friend, or null. Missing optional fields get their defaults.
+function normalizeFriend(raw, nowMs) {
+  if (!isObject(raw) || !isBase64(raw.publicKey) || !isBase64(raw.pairKey)) return null;
+  if (!validId(raw.id, raw.publicKey)) return null;
+  const address = raw.address === undefined ? null : raw.address;
+  if (address !== null && (typeof address !== "string" || address.length > 255)) return null;
+  const addedAt = raw.addedAt === undefined ? nowMs : raw.addedAt;
+  const points = raw.points === undefined ? 0 : raw.points;
+  const lastVisitAt = raw.lastVisitAt === undefined ? null : raw.lastVisitAt;
+  const counts = raw.counts === undefined ? {} : sanitizeCounts(raw.counts);
+  if (!isCount(addedAt) || !isCount(points) || !counts) return null;
+  if (lastVisitAt !== null && !isCount(lastVisitAt)) return null;
+  return {
+    id: raw.id,
+    name: cleanName(raw.name),
+    publicKey: raw.publicKey,
+    pairKey: raw.pairKey,
+    address,
+    addedAt,
+    points,
+    counts,
+    lastVisitAt,
+  };
+}
+
+function publicView(friend) {
+  const { pairKey, ...rest } = friend; // eslint-disable-line no-unused-vars
+  return { ...rest, counts: { ...friend.counts } };
+}
+
+function createFriendsStore(options = {}) {
+  const {
+    filePath,
+    fs = nodeFs,
+    now = Date.now,
+    setTimeout: setTimer = setTimeout,
+    clearTimeout: clearTimer = clearTimeout,
+  } = options;
+
+  let identity = null; // { publicKey, privateKey }
+  let friends = []; // Friend[]
+  let blocked = []; // oldest first
+  let readOnly = false;
+  let dirty = false;
+  let timer = null;
+
+  function warn(message, error) {
+    // Only the error code: messages may carry paths or data.
+    console.warn(message, error && error.code ? error.code : "");
+  }
+
+  function quarantine() {
+    try {
+      fs.renameSync(filePath, `${filePath}.corrupt-${now()}`);
+    } catch (error) {
+      warn("Clawd: friends file could not be quarantined", error);
+    }
+  }
+
+  function load() {
+    if (!filePath) return;
+    let text;
+    try {
+      if (fs.statSync(filePath).size > MAX_BYTES) {
+        quarantine();
+        return;
+      }
+      text = fs.readFileSync(filePath, "utf8");
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") warn("Clawd: friends file could not be read", error);
+      return;
+    }
+    let raw;
+    try {
+      raw = JSON.parse(text.replace(/^﻿/, ""));
+    } catch {
+      raw = null;
+    }
+    if (!isObject(raw) || !Number.isInteger(raw.version) || raw.version < 1) {
+      quarantine();
+      return;
+    }
+    if (raw.version > FILE_VERSION) {
+      // Written by a newer build: never touch it.
+      readOnly = true;
+      return;
+    }
+    if (!validIdentity(raw.identity) || !Array.isArray(raw.friends) || !Array.isArray(raw.blocked)) {
+      quarantine();
+      return;
+    }
+    identity = { publicKey: raw.identity.publicKey, privateKey: raw.identity.privateKey };
+    const seen = new Set();
+    for (const item of raw.friends) {
+      const friend = normalizeFriend(item, now());
+      if (!friend || seen.has(friend.id) || friends.length >= MAX_FRIENDS) continue;
+      seen.add(friend.id);
+      friends.push(friend);
+    }
+    for (const id of raw.blocked) {
+      if (typeof id === "string" && ID_RE.test(id) && !blocked.includes(id)) blocked.push(id);
+    }
+    blocked = blocked.slice(-MAX_BLOCKED);
+    friends = friends.filter((f) => !blocked.includes(f.id));
+  }
+
+  function clearTimer_() {
+    if (timer) {
+      clearTimer(timer);
+      timer = null;
+    }
+  }
+
+  function flush() {
+    clearTimer_();
+    if (!dirty || !filePath) return;
+    dirty = false;
+    if (readOnly || !identity) return;
+    const body = JSON.stringify({ version: FILE_VERSION, identity, friends, blocked });
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      fs.renameSync(tmpPath, filePath);
+    } catch (error) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      warn("Clawd: friends could not be saved", error);
+    }
+  }
+
+  function saveNow() {
+    dirty = true;
+    flush();
+  }
+
+  function saveLater() {
+    dirty = true;
+    if (readOnly || timer) return;
+    timer = setTimer(() => {
+      timer = null;
+      flush();
+    }, DEBOUNCE_MS);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }
+
+  function getIdentity() {
+    if (!identity) {
+      identity = createIdentity();
+      saveNow();
+    }
+    return { id: identityId(identity.publicKey), publicKey: identity.publicKey, privateKey: identity.privateKey };
+  }
+
+  function list() {
+    return friends.map(publicView);
+  }
+
+  function get(id) {
+    const friend = friends.find((f) => f.id === id);
+    return friend ? { ...friend, counts: { ...friend.counts } } : null;
+  }
+
+  function isBlocked(id) {
+    return blocked.includes(id);
+  }
+
+  function add(raw) {
+    const friend = normalizeFriend(raw, now());
+    if (!friend || isBlocked(friend.id)) return false;
+    const index = friends.findIndex((f) => f.id === friend.id);
+    if (index === -1 && friends.length >= MAX_FRIENDS) return false;
+    getIdentity();
+    if (index === -1) friends.push(friend);
+    else friends[index] = friend;
+    saveNow();
+    return true;
+  }
+
+  function update(id, patch) {
+    const friend = friends.find((f) => f.id === id);
+    if (!friend) return false;
+    if (!isObject(patch)) return true;
+    for (const key of UPDATABLE) {
+      if (!(key in patch)) continue;
+      const value = patch[key];
+      if (key === "name") friend.name = cleanName(value);
+      else if (key === "address" && (value === null || (typeof value === "string" && value.length <= 255))) friend.address = value;
+      else if (key === "points" && isCount(value)) friend.points = value;
+      else if (key === "counts") {
+        const counts = sanitizeCounts(value);
+        if (counts) friend.counts = counts;
+      } else if (key === "lastVisitAt" && (value === null || isCount(value))) friend.lastVisitAt = value;
+    }
+    saveLater();
+    return true;
+  }
+
+  function remove(id) {
+    const index = friends.findIndex((f) => f.id === id);
+    if (index === -1) return false;
+    friends.splice(index, 1);
+    saveNow();
+    return true;
+  }
+
+  function block(id) {
+    if (typeof id !== "string" || !ID_RE.test(id)) return false;
+    getIdentity();
+    friends = friends.filter((f) => f.id !== id);
+    blocked = blocked.filter((b) => b !== id);
+    blocked.push(id);
+    if (blocked.length > MAX_BLOCKED) blocked = blocked.slice(-MAX_BLOCKED);
+    saveNow();
+    return true;
+  }
+
+  load();
+
+  return { identity: getIdentity, list, get, add, update, remove, block, isBlocked, flush };
+}
+
+module.exports = { createFriendsStore };

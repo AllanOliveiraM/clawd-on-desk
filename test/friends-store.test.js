@@ -1,0 +1,242 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { createFriendsStore } = require("../src/friends/friends-store");
+const { createIdentity, identityId } = require("../src/friends/friends-channel");
+
+function tmpFile(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, "sub", "friends.json");
+}
+
+function makeFriend(extra = {}) {
+  const { publicKey } = createIdentity();
+  return { id: identityId(publicKey), name: "Pip", publicKey, pairKey: "c2VjcmV0", address: "192.168.0.7:5000", ...extra };
+}
+
+function fakeTimers() {
+  const timers = [];
+  return {
+    timers,
+    setTimeout: (fn, ms) => { const h = { fn, ms, cleared: false }; timers.push(h); return h; },
+    clearTimeout: (h) => { h.cleared = true; },
+  };
+}
+
+test("identity is created once and survives a reload", (t) => {
+  const file = tmpFile(t);
+  const a = createFriendsStore({ filePath: file }).identity();
+  assert.equal(a.id, identityId(a.publicKey));
+  assert.match(a.id, /^[0-9a-f]{16}$/);
+  const store = createFriendsStore({ filePath: file });
+  assert.deepEqual(store.identity(), a);
+  assert.deepEqual(store.identity(), a);
+});
+
+test("the file is 0600 and written through a rename", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  store.identity();
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.ok(store.add(makeFriend()));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["friends.json"]);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).version, 1);
+});
+
+test("junk is quarantined, not fatal", (t) => {
+  const file = tmpFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{{{");
+  const store = createFriendsStore({ filePath: file, now: () => 1234 });
+  assert.deepEqual(store.list(), []);
+  assert.match(store.identity().id, /^[0-9a-f]{16}$/);
+  assert.equal(fs.readFileSync(`${file}.corrupt-1234`, "utf8"), "{{{");
+});
+
+test("a file over 32 KB is quarantined", (t) => {
+  const file = tmpFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, " ".repeat(32 * 1024 + 1));
+  const store = createFriendsStore({ filePath: file, now: () => 9 });
+  assert.deepEqual(store.list(), []);
+  assert.ok(fs.existsSync(`${file}.corrupt-9`));
+});
+
+test("24 friends at most", (t) => {
+  const store = createFriendsStore({ filePath: tmpFile(t) });
+  for (let i = 0; i < 24; i++) assert.equal(store.add(makeFriend()), true);
+  assert.equal(store.add(makeFriend()), false);
+  assert.equal(store.list().length, 24);
+});
+
+test("a removed friend is forgotten, a blocked one is remembered", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const a = makeFriend();
+  const b = makeFriend();
+  store.add(a);
+  store.add(b);
+  assert.equal(store.remove(a.id), true);
+  assert.equal(store.get(a.id), null);
+  assert.equal(store.isBlocked(a.id), false);
+  store.block(b.id);
+  const again = createFriendsStore({ filePath: file });
+  assert.equal(again.isBlocked(b.id), true);
+  assert.equal(again.get(b.id), null);
+  assert.equal(again.add(b), false);
+});
+
+test("list never leaks keys, get returns the pair key", (t) => {
+  const store = createFriendsStore({ filePath: tmpFile(t) });
+  const f = makeFriend();
+  store.add(f);
+  store.identity();
+  const text = JSON.stringify(store.list());
+  assert.ok(!text.includes("pairKey"));
+  assert.ok(!text.includes("privateKey"));
+  assert.equal(store.get(f.id).pairKey, f.pairKey);
+});
+
+test("add fills defaults and validates", (t) => {
+  const store = createFriendsStore({ filePath: tmpFile(t), now: () => 77 });
+  const f = makeFriend({ name: "  Pip\n" });
+  assert.equal(store.add(f), true);
+  const got = store.get(f.id);
+  assert.equal(got.name, "Pip");
+  assert.equal(got.addedAt, 77);
+  assert.equal(got.points, 0);
+  assert.deepEqual(got.counts, {});
+  assert.equal(got.lastVisitAt, null);
+  assert.equal(store.add({ ...makeFriend(), id: "0123456789abcdef" }), false);
+  assert.equal(store.add({ ...makeFriend(), pairKey: "not base64!" }), false);
+  assert.equal(store.add({ ...makeFriend(), address: 5 }), false);
+  assert.equal(store.add(null), false);
+  assert.equal(store.add({ ...makeFriend(), address: null }), true);
+});
+
+test("re-adding replaces the friend", (t) => {
+  const store = createFriendsStore({ filePath: tmpFile(t) });
+  const f = makeFriend();
+  store.add(f);
+  assert.equal(store.add({ ...f, pairKey: "bmV3" }), true);
+  assert.equal(store.list().length, 1);
+  assert.equal(store.get(f.id).pairKey, "bmV3");
+});
+
+test("update changes only the allowed fields", (t) => {
+  const store = createFriendsStore({ filePath: tmpFile(t) });
+  const f = makeFriend();
+  store.add(f);
+  assert.equal(store.update(f.id, { name: "Bo", points: 3, counts: { hi: 2 }, lastVisitAt: 5, pairKey: "x", id: "y" }), true);
+  const got = store.get(f.id);
+  assert.equal(got.name, "Bo");
+  assert.equal(got.points, 3);
+  assert.deepEqual(got.counts, { hi: 2 });
+  assert.equal(got.lastVisitAt, 5);
+  assert.equal(got.pairKey, f.pairKey);
+  assert.equal(got.id, f.id);
+  assert.equal(store.update("ffffffffffffffff", { name: "x" }), false);
+});
+
+test("update debounces: one write after 5 s", (t) => {
+  const file = tmpFile(t);
+  const timers = fakeTimers();
+  const store = createFriendsStore({ filePath: file, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
+  const f = makeFriend();
+  store.add(f);
+  const writes = [];
+  const origRename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (...args) => { writes.push(args); return origRename(...args); });
+  store.update(f.id, { points: 1 });
+  store.update(f.id, { points: 2 });
+  assert.equal(writes.length, 0);
+  const live = timers.timers.filter((h) => !h.cleared);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].ms, 5000);
+  live[0].fn();
+  assert.equal(writes.length, 1);
+  assert.equal(createFriendsStore({ filePath: file }).get(f.id).points, 2);
+});
+
+test("flush writes pending changes now", (t) => {
+  const file = tmpFile(t);
+  const timers = fakeTimers();
+  const store = createFriendsStore({ filePath: file, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
+  const f = makeFriend();
+  store.add(f);
+  store.update(f.id, { points: 9 });
+  store.flush();
+  assert.equal(createFriendsStore({ filePath: file }).get(f.id).points, 9);
+  assert.ok(timers.timers.every((h) => h.cleared));
+});
+
+test("a file from a newer version is left untouched", (t) => {
+  const file = tmpFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const body = JSON.stringify({ version: 2, whatever: true });
+  fs.writeFileSync(file, body);
+  const store = createFriendsStore({ filePath: file });
+  assert.deepEqual(store.list(), []);
+  assert.match(store.identity().id, /^[0-9a-f]{16}$/);
+  store.add(makeFriend());
+  store.block("0123456789abcdef");
+  store.flush();
+  assert.equal(fs.readFileSync(file, "utf8"), body);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["friends.json"]);
+});
+
+test("an invalid friend in a good file is dropped, the rest kept", (t) => {
+  const file = tmpFile(t);
+  const id = createIdentity();
+  const good = makeFriend();
+  const full = (f) => ({ ...f, addedAt: 1, points: 0, counts: {}, lastVisitAt: null });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({
+    version: 1,
+    identity: id,
+    friends: [full(good), full({ ...makeFriend(), id: "0123456789abcdef" }), "nope", full({ ...makeFriend(), pairKey: 5 })],
+    blocked: ["0123456789abcdef", 7],
+  }));
+  const store = createFriendsStore({ filePath: file });
+  assert.deepEqual(store.list().map((f) => f.id), [good.id]);
+  assert.equal(store.isBlocked("0123456789abcdef"), true);
+  assert.equal(store.identity().publicKey, id.publicKey);
+});
+
+test("an invalid identity makes the file junk", (t) => {
+  const file = tmpFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, identity: { publicKey: "x", privateKey: "y" }, friends: [], blocked: [] }));
+  const store = createFriendsStore({ filePath: file, now: () => 5 });
+  assert.ok(fs.existsSync(`${file}.corrupt-5`));
+  assert.match(store.identity().id, /^[0-9a-f]{16}$/);
+});
+
+test("at most 200 blocked ids, oldest dropped", (t) => {
+  const store = createFriendsStore({ filePath: tmpFile(t) });
+  const ids = Array.from({ length: 201 }, (_, i) => i.toString(16).padStart(16, "0"));
+  for (const id of ids) store.block(id);
+  assert.equal(store.isBlocked(ids[0]), false);
+  assert.equal(store.isBlocked(ids[200]), true);
+  assert.equal(store.isBlocked(ids[1]), true);
+});
+
+test("a write failure warns without leaking anything", (t) => {
+  const file = tmpFile(t);
+  const warnings = [];
+  t.mock.method(console, "warn", (...a) => warnings.push(a.join(" ")));
+  const store = createFriendsStore({ filePath: file });
+  const f = makeFriend({ name: "SecretName" });
+  t.mock.method(fs, "renameSync", () => { throw new Error("disk full"); });
+  assert.doesNotThrow(() => store.add(f));
+  assert.ok(warnings.length >= 1);
+  for (const w of warnings) {
+    assert.ok(!w.includes("SecretName") && !w.includes(f.publicKey) && !w.includes(f.pairKey) && !w.includes("192.168"));
+  }
+});
