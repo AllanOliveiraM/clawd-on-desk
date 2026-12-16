@@ -569,7 +569,7 @@ test("the wardrobe page gets its pieces as plain data", async () => {
 const FRIENDS_OFF = {
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-  visit: { away: null, guest: null },
+  visit: { away: null, guest: null, underWay: false },
 };
 
 test("the friends page gets an off snapshot without the service, and the service only when it exists", async () => {

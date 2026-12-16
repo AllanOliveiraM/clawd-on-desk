@@ -45,12 +45,12 @@ const FULL = {
   inviteResult: null,
   incoming: { inviteId: "dddddddddddddddd", name: "Nina", code: "482913" },
   error: null,
-  visit: { away: null, guest: null },
+  visit: { away: null, guest: null, underWay: false },
 };
 const OFF = {
   enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
   inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-  visit: { away: null, guest: null },
+  visit: { away: null, guest: null, underWay: false },
 };
 
 // Runs inside the page.
@@ -618,10 +618,16 @@ async function main() {
     fs.writeFileSync(path.join(shots, "friends-page-visit.png"), (await win.webContents.capturePage()).toPNG());
   }
   const over = await run(async () => {
-    await page.push({ visit: { away: null, guest: null } });
+    const visit = () => page.button(page.row("friend", "aaaaaaaaaaaaaaaa"), "friendsVisit").disabled;
+    // He climbs back out of his box at home: nobody to call back, but no
+    // new visit before he is out (it would only say "already under way").
+    await page.push({ visit: { away: null, guest: null, underWay: true } });
+    const returning = { line: page.shown(page.$(".friends-visit")), visit: visit() };
+    await page.push({ visit: { away: null, guest: null, underWay: false } });
     const seen = {
+      returning,
       line: page.shown(page.$(".friends-visit")),
-      visit: page.button(page.row("friend", "aaaaaaaaaaaaaaaa"), "friendsVisit").disabled,
+      visit: visit(),
     };
     // The switch writes the preference, like the others.
     const control = page.switchOf("lanFriendsVisits");
@@ -633,7 +639,7 @@ async function main() {
     seen.on = page.prefs().lanFriendsVisits;
     return seen;
   });
-  assert.deepEqual(over, { line: false, visit: false, off: false, on: true });
+  assert.deepEqual(over, { returning: { line: false, visit: true }, line: false, visit: false, off: false, on: true });
 
   // Unblocking: asked of main, no box; the section goes when the list is empty.
   const unblock = await run(async () => {

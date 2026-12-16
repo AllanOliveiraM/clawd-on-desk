@@ -22,7 +22,7 @@
   const OFF = Object.freeze({
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-    visit: { away: null, guest: null },
+    visit: { away: null, guest: null, underWay: false },
   });
   const NETWORK_ERRORS = { "read-only": "friendsErrorReadOnly", "no-port": "friendsErrorNoPort" };
   const RESULTS = {
@@ -64,8 +64,9 @@
   // end (the link holds one at a time), `waiting` until its code is here.
   let outgoing = { out: false, waiting: null };
   let focusLost = false; // an "Inviting…" Cancel with the keyboard on it went away
-  // The visit under way as the last snapshot told it: who is where, by name.
-  let visiting = { away: null, guest: null };
+  // The visit under way as the last snapshot told it: who is where, by name,
+  // and whether a trip is not over yet (he may still be climbing out at home).
+  let visiting = { away: null, guest: null, underWay: false };
 
   const t = (key) => helpers.t(key);
   // Fills {name}-style slots; a function replacement keeps "$&" in a name as typed.
@@ -94,7 +95,9 @@
   function readVisit(snapshot) {
     const visit = isObject(snapshot.visit) ? snapshot.visit : {};
     const name = (value) => (typeof value === "string" && value ? value : null);
-    return { away: name(visit.away), guest: name(visit.guest) };
+    const away = name(visit.away);
+    const guest = name(visit.guest);
+    return { away, guest, underWay: visit.underWay === true || !!away || !!guest };
   }
 
   function readOutgoing(snapshot) {
@@ -358,8 +361,8 @@
         presence.setStatus({ tone: online ? "ok" : "off", text: t(online ? "friendsOnline" : "friendsOffline") });
         helpers.setButtonState(wave, { disabled: !online });
         wave.setAttribute("aria-label", named("friendsWaveName", next));
-        // Online, takes visits, and nobody is away or here already.
-        helpers.setButtonState(visit, { disabled: !online || next.visits !== true || !!visiting.away || !!visiting.guest });
+        // Online, takes visits, and no visit under way, either way.
+        helpers.setButtonState(visit, { disabled: !online || next.visits !== true || visiting.underWay });
         visit.setAttribute("aria-label", named("friendsVisitName", next));
         remove.setAttribute("aria-label", named("friendsRemoveName", next));
         block.setAttribute("aria-label", named("friendsBlockName", next));

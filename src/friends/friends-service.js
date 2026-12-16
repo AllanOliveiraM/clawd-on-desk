@@ -576,9 +576,11 @@ function createFriendsService({
       return friend ? friend.name : "Clawd";
     };
     return {
-      // Climbing back out at home, he is no longer away.
+      // Climbing back out at home, he is no longer away...
       away: state.away && state.away.phase !== "returning" ? nameOf(state.away) : null,
       guest: state.guest ? nameOf(state.guest) : null,
+      // ...but the trip is not over: no new visit before he is out of the box.
+      underWay: !!(state.away || state.guest),
     };
   }
 
@@ -864,7 +866,7 @@ function createFriendsService({
       inviteResult: inviteResult ? { ...inviteResult } : null,
       incoming: incoming ? { inviteId: incoming.inviteId, name: incoming.name, code: incoming.code } : null,
       error,
-      visit: store ? visitSnapshot() : { away: null, guest: null },
+      visit: store ? visitSnapshot() : { away: null, guest: null, underWay: false },
     };
   }
 

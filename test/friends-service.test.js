@@ -400,7 +400,7 @@ test("off by default: nothing loads, the snapshot is empty", (t) => {
   assert.deepEqual(h.service.snapshot(), {
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
-    visit: { away: null, guest: null },
+    visit: { away: null, guest: null, underWay: false },
   });
   assert.equal(h.link, null);
 });
@@ -1457,7 +1457,7 @@ function receive(h, friend, visitId = "v1") {
 test("visit, call back and send home from the snapshot's visit, by name", async (t) => {
   const h = setup(t, { visits: true });
   await h.service.sync();
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: false });
   const bia = onlineFriend(h, "Bia");
   const cid = onlineFriend(h, "Cid", { visits: false });
   assert.equal(h.service.canVisit(), true, "free, nobody away, nobody here");
@@ -1471,28 +1471,31 @@ test("visit, call back and send home from the snapshot's visit, by name", async 
   assert.equal(h.link.messages("visit-ask").length, 0);
 
   await travelTo(h, bia);
-  assert.deepEqual(h.service.snapshot().visit, { away: "Bia", guest: null });
+  assert.deepEqual(h.service.snapshot().visit, { away: "Bia", guest: null, underWay: true });
   assert.equal(h.service.canVisit(), false, "one visit at a time");
   assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), { status: "error", message: "busy" });
   assert.deepEqual(await h.service.action({ op: "send-home" }), OK, "nobody here: nothing to do");
   assert.deepEqual(await h.service.action({ op: "recall" }), OK);
   assert.deepEqual(h.link.messages("visit-recall").map((s) => s.id), [bia.id]);
   assert.deepEqual(h.log.slice(-2), [["send", "visit-recall"], ["endAway"]], "the friend hears first, then he climbs out");
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null }, "climbing out at home");
+  // Climbing out at home: nobody to call back, but the trip is not over yet.
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: true }, "climbing out at home");
+  assert.equal(h.service.canVisit(), false, "not before he is out of the box");
   h.clock.advance(2400);
   assert.equal(h.pet.away, null);
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: false }, "out of the box");
 
   // Bia comes over; Send home makes her climb into her box at once.
   const guest = receive(h, bia, "v2");
   assert.deepEqual(h.log.filter((e) => e[0] === "guest-open"), [["guest-open", "Bia"]]);
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: "Bia" });
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: "Bia", underWay: true });
   assert.equal(h.service.canVisit(), false);
   assert.deepEqual(await h.service.action({ op: "send-home" }), OK);
   assert.deepEqual(h.log.slice(-1), [["guest-leave"]]);
   h.clock.advance(4000);
   assert.equal(guest.closed, true);
   assert.deepEqual(h.link.messages("visit-home").map((s) => s.message.visitId), ["v2"]);
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: false });
   assert.deepEqual(await h.service.action({ op: "recall" }), OK, "nobody away: nothing to do");
 
   // Without the visit hooks (or with the network off) there are no visits.
@@ -1538,13 +1541,13 @@ test("visit messages reach the visit, and a friend going offline ends it", async
   assert.deepEqual(h.log.slice(-1), [["guest-leave"]], "her line is gone: she leaves at once");
   h.clock.advance(4000);
   assert.equal(guest.closed, true);
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: false });
 
   h.link.up(bia.id);
   await travelTo(h, bia);
   h.link.down(bia.id);
   assert.deepEqual(h.log.slice(-1), [["endAway"]], "nobody to stay with: he comes home");
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: true }, "still climbing out");
 });
 
 test("switching the network off brings everyone home before the line closes", async (t) => {
@@ -1556,7 +1559,7 @@ test("switching the network off brings everyone home before the line closes", as
   away.config.enabled = false;
   await away.service.sync();
   assert.deepEqual(away.log, [["send", "visit-recall"], ["endAway"], ["link-stop"]]);
-  assert.deepEqual(away.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(away.service.snapshot().visit, { away: null, guest: null, underWay: false }, "off: no visit to show");
 
   const host = setup(t, { visits: true });
   await host.service.sync();
@@ -1612,7 +1615,7 @@ test("a visit refused later, or an ask nobody answers, says so once in the bubbl
   let visitId = await ask();
   no(visitId, "busy");
   assert.deepEqual(h.bubble.shown.map((p) => p.message), [line("Bia")]);
-  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null });
+  assert.deepEqual(h.service.snapshot().visit, { away: null, guest: null, underWay: false });
   no(visitId, "busy");
   assert.equal(h.bubble.shown.length, 1, "once");
   h.clock.advance(5000);
@@ -1742,8 +1745,8 @@ test("two Clawds asking each other at once: the lower id goes, the other hears b
     [low.name, "visit-no", "busy"],
     [low.name, "visit-start", undefined],
   ]);
-  assert.deepEqual(low.service.snapshot().visit, { away: high.name, guest: null }, "the lower id travels");
-  assert.deepEqual(high.service.snapshot().visit, { away: null, guest: low.name }, "the other hosts him");
+  assert.deepEqual(low.service.snapshot().visit, { away: high.name, guest: null, underWay: true }, "the lower id travels");
+  assert.deepEqual(high.service.snapshot().visit, { away: null, guest: low.name, underWay: true }, "the other hosts him");
   assert.deepEqual([low.bubble.shown.length, high.bubble.shown.length], [0, 0], "a crossed ask that gave way is no refusal");
   assert.equal(high.guests.length, 1);
   assert.deepEqual(high.log.filter((e) => e[0] === "startAway"), [], "the other never climbed into a box");
