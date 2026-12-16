@@ -30,6 +30,9 @@
 //   side() -> "left" | "right": the side of the host he is on.
 //   wear(look): the whole outfit and his body color, as normalizeLook
 //     (src/pet-wardrobe.js) gives them.
+//   wearHat(id | null): a hat that is not his (the host's, in hatHeist) over
+//     his own look's head until wearHat(null); wear() keeps it on. Only a
+//     head piece of the catalogue.
 //   fly({ from, vx, vy, y }) -> Promise<boolean>: thrown from the friend's
 //     screen (phase C): he comes in beyond the `from` edge ("left" | "right")
 //     at height y (0 at the top, 1 on the host's floor line), flies and spins
@@ -58,7 +61,9 @@ const { pathToFileURL } = require("node:url");
 const themeLoader = require("../theme-loader");
 const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox } = require("../hit-geometry");
 const { createHitboxRuntime, resolveHitBoxForSvg } = require("../state-hitbox-resolver");
-const { buildPetAccessorySlotsCandidate, resolvePetTintPayload } = require("../pet-customization-catalog");
+const {
+  buildPetAccessorySlotsCandidate, resolvePetTintPayload, isPetAccessoryId,
+} = require("../pet-customization-catalog");
 const { ENTER_MARGIN, LEAVE_MARGIN } = require("../companion-pet-hit");
 const { IME_EDIT_PET_FADE_OPACITY } = require("../topmost-runtime");
 const { keepOutOfTaskbar: keepOutOfTaskbarDefault } = require("../taskbar");
@@ -269,6 +274,7 @@ function createGuestWindow({
   let size = null; // the size the window was asked to be (the host's)
   let bounds = null; // where it was asked to be
   let look = {};
+  let hat = null; // a hat that is not his own, over his look's head
   let name = "Clawd";
   let home = { place: "near", side: "right" }; // where his last walk took him
   let lastSide = "right";
@@ -450,7 +456,8 @@ function createGuestWindow({
     if (!alive() || !ready) return;
     try {
       const theme = getTheme();
-      win.webContents.send("guest:wear", { ...slotsFor(theme, look), tint: tintFor(theme, look) });
+      const worn = hat ? { ...look, head: hat } : look;
+      win.webContents.send("guest:wear", { ...slotsFor(theme, worn), tint: tintFor(theme, look) });
     } catch (err) {
       warn("could not dress him", err);
     }
@@ -458,6 +465,11 @@ function createGuestWindow({
 
   function wear(next) {
     look = next && typeof next === "object" ? { ...next } : {};
+    sendWear();
+  }
+
+  function wearHat(id) {
+    hat = typeof id === "string" && id !== "none" && isPetAccessoryId(id) ? id : null;
     sendWear();
   }
 
@@ -1290,7 +1302,7 @@ function createGuestWindow({
     });
   }
 
-  return { open, play, walk, side, wear, fly, leave, close, windows };
+  return { open, play, walk, side, wear, wearHat, fly, leave, close, windows };
 }
 
 module.exports = { createGuestWindow, facing, PLACES };

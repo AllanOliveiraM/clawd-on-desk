@@ -42,10 +42,11 @@ test("a visit opens with hello and has two or three more, never twice the same",
   }
 });
 
-test("phase B has exactly the ten level-0 skits; phase C adds hug at level 2", () => {
+test("phase B has exactly the ten level-0 skits; phase C adds hatHeist at level 1 and hug at level 2", () => {
   assert.deepEqual(Object.keys(SKITS).filter((id) => SKITS[id].level === 0).sort(), [
     "boo", "catchBall", "coffee", "copycat", "hello", "hideSeek", "napTwo", "partyTwo", "pokeWar", "toys",
   ]);
+  assert.equal(SKITS.hatHeist.level, 1);
   assert.equal(SKITS.hug.level, 2);
 });
 
@@ -63,7 +64,7 @@ test("every key of every beat has art in the clawd theme", () => {
     if (part.walk) return ["walk" + part.walk[0].toUpperCase() + part.walk.slice(1)];
     if (part.key.endsWith("@")) {
       const base = part.key.slice(0, -1);
-      return base === "poke" ? ["pokeLeft", "pokeRight"]
+      return base === "poke" || base === "pounce" ? [base + "Left", base + "Right"]
         : base === "shy" ? ["shy", "shyRight"] : [base, base + "Left"];
     }
     return [part.key];

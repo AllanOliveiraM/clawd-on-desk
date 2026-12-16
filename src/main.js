@@ -120,6 +120,8 @@ const { WEARABLE_SLOTS, buildWearablePayloads, getRewardFor, getWearablesForThem
 const { getLook, newlyEarned } = require("./pet-wardrobe");
 const {
   getEffectivePetAccessoryIdForTheme,
+  getOwnPetAccessoryIdForTheme,
+  setHeadOverride,
   createHolidayAccessoryRuntime,
 } = require("./holiday-accessory");
 const { registerSessionIpc } = require("./session-ipc");
@@ -7228,6 +7230,15 @@ function openFriendsGuest({ friendId, onSendHome, onLost }) {
   });
   return _friendsGuest;
 }
+// The hat our Clawd wears of his own (only the clawd theme visits friends).
+function readOwnFriendsHat() {
+  const snapshot = _settingsController.getSnapshot();
+  return getOwnPetAccessoryIdForTheme({
+    petAccessory: snapshot.petAccessory,
+    holidayAccessoryEnabled: snapshot.holidayAccessoryEnabled,
+    themeId: "clawd",
+  });
+}
 // What a visit needs from here (src/friends/friends-service.js runs it).
 function readFriendsVisitHooks() {
   const skit = app.isPackaged ? null : process.env.CLAWD_FRIENDS_SKIT;
@@ -7247,6 +7258,13 @@ function readFriendsVisitHooks() {
     // A visit nobody asked for needs an idle mode that lets him wander: roam
     // or idle activities, never "Stay put".
     canWander: () => _settingsController.get("freeRoam") === true || _settingsController.get("idleActivities") === true,
+    // A hat between friends (phase C): on our pet in memory only, over the
+    // wardrobe and the holiday hat; never in prefs, gone with a restart.
+    setHead: (value) => {
+      setHeadOverride(value);
+      holidayAccessoryRuntime.refresh({ force: true });
+    },
+    ownHat: readOwnFriendsHat,
     // Every visit here plays hello and this one skit, to look at it (never
     // in the packaged app; an unknown id is ignored).
     skit: typeof skit === "string" && skit ? skit : null,
@@ -7272,6 +7290,10 @@ function syncFriends() {
 function noteFriendsProfileChanged() {
   if (_friends) _friends.noteProfileChanged();
 }
+// A new hat in the wardrobe calls off a hat between friends.
+function noteFriendsHatChanged() {
+  if (_friends) _friends.noteHatChanged();
+}
 function noteFriendsParty() {
   if (_friends) _friends.noteParty();
 }
@@ -7288,7 +7310,10 @@ try {
     });
   }
   for (const key of FRIENDS_PROFILE_KEYS) {
-    _settingsController.subscribeKey(key, () => noteFriendsProfileChanged());
+    _settingsController.subscribeKey(key, () => {
+      noteFriendsProfileChanged();
+      if (key === "petAccessory") noteFriendsHatChanged();
+    });
   }
 } catch (err) {
   console.warn("Clawd: friends subscribeKey failed:", err && err.message);

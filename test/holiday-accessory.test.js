@@ -14,6 +14,8 @@ const {
   getEffectivePetAccessoryIdForTheme,
   getNextHolidayRefreshDelay,
   createHolidayAccessoryRuntime,
+  setHeadOverride,
+  getOwnPetAccessoryIdForTheme,
 } = require("../src/holiday-accessory");
 
 function localDate(month, day, hour = 12, year = 2026) {
@@ -122,6 +124,35 @@ describe("holiday accessory date rules", () => {
     }), "pumpkin-hat");
   });
 
+  it("a hat between friends sits over the wardrobe and the holiday hat, in memory only", (t) => {
+    t.after(() => setHeadOverride(null));
+    const manual = { clawd: "wizard-hat", calico: "top-hat" };
+    const holidayOn = { petAccessory: manual, holidayAccessoryEnabled: { clawd: true }, themeId: "clawd", date: localDate(12, 24) };
+    const plain = { petAccessory: manual, holidayAccessoryEnabled: {}, themeId: "clawd", date: localDate(12, 24) };
+
+    setHeadOverride("crown");
+    assert.strictEqual(getEffectivePetAccessoryIdForTheme(holidayOn), "crown", "over the holiday hat");
+    assert.strictEqual(getEffectivePetAccessoryIdForTheme(plain), "crown", "over the wardrobe");
+    assert.strictEqual(getOwnPetAccessoryIdForTheme(holidayOn), "santa-hat", "his own is still there underneath");
+    assert.strictEqual(getOwnPetAccessoryIdForTheme(plain), "wizard-hat");
+    assert.strictEqual(getEffectivePetAccessoryIdForTheme({ ...plain, themeId: "calico" }), "top-hat",
+      "only the clawd theme visits friends: other themes keep their hats");
+
+    setHeadOverride("none");
+    assert.strictEqual(getEffectivePetAccessoryIdForTheme(holidayOn), "none", "a bare head");
+    setHeadOverride(null);
+    assert.strictEqual(getEffectivePetAccessoryIdForTheme(holidayOn), "santa-hat", "null: his own again");
+    assert.strictEqual(getEffectivePetAccessoryIdForTheme(plain), "wizard-hat");
+
+    // Anything the catalogue does not know means his own hat.
+    for (const value of ["space-helmet", "../x", "constructor", "__proto__", 42, {}, undefined, ""]) {
+      setHeadOverride("crown");
+      setHeadOverride(value);
+      assert.strictEqual(getEffectivePetAccessoryIdForTheme(plain), "wizard-hat", String(value));
+    }
+    assert.deepStrictEqual(manual, { clawd: "wizard-hat", calico: "top-hat" }, "the saved choice is never touched");
+  });
+
   it("refreshes no later than the next local midnight or one hour", () => {
     const nearMidnight = new Date(2026, 9, 27, 23, 59, 30, 0);
     assert.strictEqual(getNextHolidayRefreshDelay(nearMidnight), 31_000);
@@ -212,6 +243,25 @@ describe("holiday accessory runtime", () => {
     assert.strictEqual(secondTimer.cleared, true);
     assert.strictEqual(harness.powerMonitor.listenerCount("resume"), 0);
     assert.strictEqual(harness.powerMonitor.listenerCount("unlock-screen"), 0);
+  });
+
+  it("a refresh after a hat goes to a friend shows it, and his own comes back the same way", (t) => {
+    t.after(() => setHeadOverride(null));
+    const harness = createHarness();
+    harness.setDate(localDate(12, 28));
+    harness.runtime.start();
+    assert.strictEqual(harness.calls.at(-1)[1].payloads.head.id, "wizard-hat");
+    setHeadOverride("none");
+    harness.runtime.refresh();
+    assert.strictEqual(harness.calls.at(-1)[1].payloads.head.id, "none");
+    assert.strictEqual(harness.hitboxPayloads.at(-1), harness.calls.at(-1)[1], "the hit box follows");
+    setHeadOverride("crown");
+    harness.runtime.refresh();
+    assert.strictEqual(harness.calls.at(-1)[1].payloads.head.id, "crown");
+    setHeadOverride(null);
+    harness.runtime.refresh();
+    assert.strictEqual(harness.calls.at(-1)[1].payloads.head.id, "wizard-hat");
+    assert.strictEqual(harness.calls.length, 4);
   });
 
   it("honors settings changes without mutating the saved manual choice", () => {

@@ -17,6 +17,12 @@
 //   traveler -> host   visit-start { visitId } (the box closed over him)
 //   host -> traveler   visit-home { visitId, skits, hat }  (the guest window is gone)
 //
+// A hat (phase C, spec 7): in hatHeist the guest takes the host's hat in our
+// window and most of the time gives it back; else visit-home carries it and
+// the traveler wears it at home for BORROW_MS, then sends hat-back. Either
+// side sends hat-back when it calls the loan off; a lost line, a restart
+// (nothing is kept) or LEND_MS put each hat back on its own head anyway.
+//
 // Ending early: visit-cancel (either side, before visit-start) and
 // visit-recall (the traveler, after it). Either one makes the host's guest
 // climb into his box and float away at once; visit-home follows as usual.
@@ -36,12 +42,12 @@
 //
 // createVisits({ send, isOnline, getFriend, pet, openGuest, canHost,
 //   canTravel, timers, now, random, onChange, onRefused, onVisited, selfId,
-//   personality, hasArt, skit })
+//   personality, hasArt, skit, setHead, ownHat, friendLevel, onHatTaken,
+//   onHatLoan })
 //
 //   send(friendId, message) -> boolean (false: not delivered).
 //   isOnline(friendId) -> boolean.
-//   getFriend(friendId) -> { name, look, personality, visits, level } | null;
-//     level: our friendship level with him (0-3), for the skits he may play.
+//   getFriend(friendId) -> { name, look, personality, visits } | null.
 //   pet: { playSocial, stopSocial, setSocial, startAway, endAway }, the
 //     companion runtime (its contract is above playSocial there).
 //   openGuest({ friendId, onSendHome, onLost }) -> a guest window
@@ -71,11 +77,21 @@
 //   skit: the id of a skit every visit here plays right after hello, in
 //     place of the drawn ones (CLAWD_FRIENDS_SKIT, outside the packaged app,
 //     to look at one skit). An unknown id is ignored.
+//   setHead(value): what our own pet wears on his head over his own hat, in
+//     memory only: a hat id, "none" (bare) or null (his own again). Without
+//     it no hat ever changes heads here. ownHat() -> the hat our pet wears of
+//     his own (the wardrobe's or the holiday's), or "none".
+//   friendLevel(friendId) -> 0 to 3, how good friends we are (spec 7): the
+//     host's level with his guest decides the skits they may play.
+//   onHatTaken(friendId): a hat changed heads in hatHeist with this friend,
+//     once per snatch on each side. onHatLoan(friendId, kind): "lent" (he
+//     went home in our hat) or "borrowed" (we came home in his).
 //
 // -> { go(friendId): { ok, reason? },
 //      throwTo(friendId, { flight, side, speed, etaMs }),
 //      wallHit({ flight, side, vx, vy, y }), withdrawThrow(flight?), recall(),
 //      sendGuestHome(), receive(friendId, message), friendOffline(friendId),
+//      hatChanged(),
 //      state(), dispose() }
 //
 //   go() reasons: "busy" (a visit already under way, either side), "unknown",
@@ -96,17 +112,22 @@
 //     then out of the box at home. Before the box closed it takes the ask
 //     back (visit-cancel). True when it did something.
 //   sendGuestHome(): the host's guest leaves now (his menu, "Send home").
-//   receive(friendId, message): the visit-* messages, as parseMessage
-//     (src/friends/friends-protocol.js) gives them; anything else is ignored.
+//   receive(friendId, message): the visit-* messages and hat-back, as
+//     parseMessage (src/friends/friends-protocol.js) gives them; anything
+//     else is ignored.
+//   hatChanged(): our own hat changed in the wardrobe: a hat away from its
+//     head goes back now (the friend hears hat-back).
 //   state() -> { away: { friendId, phase } | null,
 //     guest: { friendId, phase, onScreen } | null }: onScreen once his
 //     window has opened (expected, or with his window still opening, he is
 //     under way but nobody is on screen yet).
 //   dispose(): ends whatever is under way at once, telling the friend
-//     (visit-cancel, visit-recall or visit-home), and leaves no timer.
+//     (visit-cancel, visit-recall or visit-home), puts every hat back on its
+//     own head (hat-back), and leaves no timer.
 
 const { SKITS, planVisit, resolveSkit } = require("./friends-skits");
 const { facing } = require("./guest-window");
+const { isPetAccessoryId } = require("../pet-customization-catalog");
 
 // No answer to an ask, or no visit-start after a yes: give up.
 const ASK_MS = 10_000;
@@ -150,6 +171,149 @@ const THROW_MAX_SPEED = 10_000;
 const VISIT_ID_RE = /^[a-z0-9-]{1,32}$/;
 const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ID_LENGTH = 12;
+// A hat at a friend's (spec 7): the one who took it wears it this long at
+// home, then gives it back; its owner waits this long at most.
+const BORROW_MS = 10 * 60_000;
+const LEND_MS = 15 * 60_000;
+// While a hat is away the wall clock is looked at this often too: a PC that
+// slept, or a clock set by hand, ends it on the next look.
+const HAT_CHECK_MS = 30_000;
+
+// A head piece of our own catalogue ("none" is no hat).
+const isHat = (id) => typeof id === "string" && id !== "none" && isPetAccessoryId(id);
+
+// The hats away from their heads after a visit, on one PC.
+//
+// createHatLoans({ setHead, send, timers, now })
+//   setHead(value): our pet's head: a hat id, "none" or null (his own).
+//   send(friendId, message) -> boolean.
+// -> { lend(friendId), bringHome(friendId, hatId), giveBack(friendId?, { quiet }),
+//      receive(friendId, message), friendOffline(friendId), state(), dispose() }
+//
+//   lend(friendId): he went home in our hat: ours stays off, LEND_MS at most.
+//   bringHome(friendId, hatId) -> boolean: we came home in his hat, worn
+//     BORROW_MS, then hat-back. Anything but a head piece of our catalogue is
+//     ignored (false). A second friend's hat sends the first one's back.
+//   giveBack(friendId?, { quiet }): the loans (with that friend only, if
+//     given) end: each hat back on its own head, and the friend hears
+//     hat-back unless quiet. True when one ended.
+//   receive(friendId, message): his hat-back ends our loans with him.
+//   friendOffline(friendId): the line is gone: each one wears his own.
+//   state() -> { lent: friendId | null, borrowed: { friendId, hat } | null }
+//   dispose(): giveBack(), and no timer left.
+function createHatLoans({ setHead, send, timers, now = Date.now } = {}) {
+  let lent = null; // { friendId, since }: our hat is on his head
+  let borrowed = null; // { friendId, hat, since }: his hat is on ours
+  let timer = null;
+
+  function tell(friendId, message) {
+    try {
+      return send(friendId, message) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function head() {
+    try {
+      setHead(borrowed ? borrowed.hat : lent ? "none" : null);
+    } catch (err) {
+      console.warn("Clawd friends: a hat could not change heads:", err && err.message ? err.message : err);
+    }
+  }
+
+  // A clock set back, or one that cannot be read, ends it too.
+  const over = (loan, max, at) => !(at - loan.since < max) || at < loan.since - CLOCK_BACK_MS;
+
+  function schedule() {
+    if (timer !== null) timers.clearTimeout(timer);
+    timer = null;
+    if (!lent && !borrowed) return;
+    const at = now();
+    const waits = [HAT_CHECK_MS];
+    if (borrowed) waits.push(borrowed.since + BORROW_MS - at);
+    if (lent) waits.push(lent.since + LEND_MS - at);
+    const wait = Math.min(...waits);
+    timer = timers.setTimeout(check, Number.isFinite(wait) ? Math.max(0, wait) : HAT_CHECK_MS);
+  }
+
+  function check() {
+    timer = null;
+    const at = now();
+    const ended = [];
+    if (borrowed && over(borrowed, BORROW_MS, at)) {
+      ended.push(borrowed.friendId);
+      borrowed = null;
+    }
+    if (lent && over(lent, LEND_MS, at)) {
+      ended.push(lent.friendId);
+      lent = null;
+    }
+    if (ended.length) {
+      head();
+      for (const id of new Set(ended)) tell(id, { t: "hat-back" });
+    }
+    schedule();
+  }
+
+  function lend(friendId) {
+    if (typeof friendId !== "string" || !friendId) return;
+    lent = { friendId, since: now() };
+    head();
+    schedule();
+  }
+
+  function bringHome(friendId, hatId) {
+    if (typeof friendId !== "string" || !friendId || !isHat(hatId)) return false;
+    const before = borrowed;
+    borrowed = { friendId, hat: hatId, since: now() };
+    if (before && before.friendId !== friendId) tell(before.friendId, { t: "hat-back" });
+    head();
+    schedule();
+    return true;
+  }
+
+  function giveBack(friendId = null, { quiet = false } = {}) {
+    const mine = (loan) => !!loan && (friendId === null || loan.friendId === friendId);
+    const ended = [];
+    if (mine(borrowed)) {
+      ended.push(borrowed.friendId);
+      borrowed = null;
+    }
+    if (mine(lent)) {
+      ended.push(lent.friendId);
+      lent = null;
+    }
+    if (!ended.length) return false;
+    head();
+    if (!quiet) for (const id of new Set(ended)) tell(id, { t: "hat-back" });
+    schedule();
+    return true;
+  }
+
+  function receive(friendId, message) {
+    if (message && message.t === "hat-back") giveBack(friendId, { quiet: true });
+  }
+
+  function friendOffline(friendId) {
+    giveBack(friendId, { quiet: true });
+  }
+
+  function state() {
+    return {
+      lent: lent ? lent.friendId : null,
+      borrowed: borrowed ? { friendId: borrowed.friendId, hat: borrowed.hat } : null,
+    };
+  }
+
+  function dispose() {
+    giveBack();
+    if (timer !== null) timers.clearTimeout(timer);
+    timer = null;
+  }
+
+  return { lend, bringHome, giveBack, receive, friendOffline, state, dispose };
+}
 
 // Whom a throw goes to when several friends could catch him: the most
 // friendship points, then the latest visit, then the first online.
@@ -197,15 +361,24 @@ function createVisits({
   personality = () => "balanced",
   hasArt = () => true,
   skit = null,
+  setHead = null,
+  ownHat = () => "none",
+  friendLevel = () => 0,
+  onHatTaken = () => {},
+  onHatLoan = () => {},
 } = {}) {
   const onlySkit = typeof skit === "string" && skit !== "hello" && Object.hasOwn(SKITS, skit) ? SKITS[skit] : null;
   // The traveler's side: { friendId, visitId, mode, phase, started, timer,
-  // leftAt, returnedAt }; thrown also { flight, side, yes, fly, boxing }.
+  // leftAt, returnedAt, homeHeard }; thrown also { flight, side, yes, fly,
+  // boxing }.
   let trip = null;
   let host = null; // the host's side: see onAsk
   let disposed = false;
   let watchTimer = null;
   const askLog = new Map(); // friend id -> { heard: [when], restSince: when | null }
+  const hats = typeof setHead === "function";
+  let worn = null; // what our pet's head was last given: null is his own hat
+  let ownAtLoan = null; // our own hat when the hat now away left, or came
 
   // ── small helpers ──
 
@@ -278,6 +451,47 @@ function createVisits({
   function friendOf(friendId) {
     const friend = valueOf(() => getFriend(friendId));
     return friend && typeof friend === "object" ? friend : null;
+  }
+
+  // ── hats ──
+
+  function headTo(value) {
+    if (!hats || value === worn) return;
+    worn = value;
+    try {
+      setHead(value);
+    } catch (err) {
+      warn("could not change hats", err);
+    }
+  }
+
+  const loans = createHatLoans({ setHead: headTo, send: (id, message) => tell(id, message), timers, now });
+
+  function say(fn, ...args) {
+    try {
+      fn(...args);
+    } catch (err) {
+      warn("could not tell about a hat", err);
+    }
+  }
+
+  function ownHatId() {
+    const id = valueOf(ownHat);
+    return isHat(id) ? id : "none";
+  }
+
+  // Our own hat, ours to lose: on our own head, with no hat away or borrowed.
+  function hatToTake() {
+    if (!hats || worn !== null) return null;
+    const away = loans.state();
+    if (away.lent || away.borrowed) return null;
+    const id = ownHatId();
+    return id === "none" ? null : id;
+  }
+
+  function levelOf(friendId) {
+    const level = Number(valueOf(() => friendLevel(friendId)));
+    return Number.isFinite(level) ? level : 0;
   }
 
   function ownId() {
@@ -617,7 +831,7 @@ function createVisits({
     const v = {
       friendId, visitId, mode, fly: null, phase: "expecting", started: false, timer: null, guard: null, quick: false,
       startedAt: null, guest: null, onScreen: false, people: null, plan: [], skitIndex: 0, scenesAt: null, skits: [],
-      beats: [], beatIndex: 0, beat: 0, hostPart: null,
+      beats: [], beatIndex: 0, beat: 0, hostPart: null, skit: null, hat: null,
     };
     host = v;
     petDoes("setSocial", true);
@@ -708,7 +922,6 @@ function createVisits({
       host: { personality: valueOf(personality) || "balanced" },
       guest: { personality: friend.personality || "balanced" },
     };
-    v.level = Number.isInteger(friend.level) ? friend.level : 0;
     v.plan = plan(v);
     nextSkit(v);
   }
@@ -720,8 +933,8 @@ function createVisits({
         ...v.people,
         has: (key) => yes(() => hasArt(key)),
         hour: new Date(now()).getHours(),
-        level: v.level || 0,
-        hostHat: null,
+        level: levelOf(v.friendId),
+        hostHat: hatToTake(),
         random,
       });
     } catch (err) {
@@ -747,7 +960,9 @@ function createVisits({
     } catch (err) {
       warn("could not cast a skit", err);
     }
-    v.skits.push(skit.id);
+    // A hat skit is told only once the hat changed heads: the friend counts it.
+    if (!skit.hat) v.skits.push(skit.id);
+    v.skit = skit;
     v.beats = Array.isArray(beats) ? beats : [];
     v.beatIndex = 0;
     nextBeat(v);
@@ -758,11 +973,15 @@ function createVisits({
   function nextBeat(v) {
     if (!live(v)) return;
     if (v.beatIndex >= v.beats.length) {
+      // The skit is over and he still has the hat: he goes home in it.
+      if (v.hat) v.hat.kept = true;
       nextSkit(v);
       return;
     }
     const beat = v.beats[v.beatIndex++] || {};
     const token = ++v.beat;
+    if (beat.effect === "take-hat") takeHat(v);
+    else if (beat.effect === "give-back") returnHat(v);
     let open = 2;
     const partEnded = () => {
       if (!live(v) || v.beat !== token) return;
@@ -818,6 +1037,36 @@ function createVisits({
     return settled(() => guest.play(part.key, Number.isFinite(part.loopMs) ? { loopMs: part.loopMs } : {}));
   }
 
+  // hatHeist, as its beat starts: the host's hat off his head and onto the
+  // guest's, in our window. Nothing without a hat of our own to lose.
+  function takeHat(v) {
+    const guest = v.guest;
+    if (v.hat || !guest || typeof guest.wearHat !== "function") return;
+    const hat = hatToTake();
+    if (!hat) return;
+    v.hat = { id: hat, kept: false };
+    headTo("none");
+    try {
+      guest.wearHat(hat);
+    } catch (err) {
+      warn("could not put the hat on the guest", err);
+    }
+    if (v.skit) v.skits.push(v.skit.id);
+    say(onHatTaken, v.friendId);
+  }
+
+  // The host's hat back on his own head (give-back, or a visit cut short).
+  function returnHat(v) {
+    if (!v.hat) return;
+    v.hat = null;
+    headTo(null);
+    try {
+      if (v.guest && typeof v.guest.wearHat === "function") v.guest.wearHat(null);
+    } catch (err) {
+      warn("could not take the hat off the guest", err);
+    }
+  }
+
   // Our own part only: never another friend's scene.
   function stopHostPart(v) {
     const part = v.hostPart;
@@ -832,6 +1081,7 @@ function createVisits({
     v.phase = "leaving";
     v.beat += 1; // whatever still plays no longer moves the visit on
     v.quick = quick;
+    if (quick) returnHat(v); // a visit cut short leaves no hat behind
     stopHostPart(v);
     changed();
     const guest = v.guest;
@@ -855,6 +1105,7 @@ function createVisits({
     }
     if (v.phase !== "leaving" || v.quick) return;
     v.quick = true;
+    returnHat(v);
     v.guard = cancel(v.guard);
     v.guard = later(() => {
       v.guard = null;
@@ -866,6 +1117,9 @@ function createVisits({
   // Every way out of hosting: the window closed, the pet free again, and the
   // traveler told (visit-home once he started, else `untilStart`).
   function closeHost(v, untilStart = null) {
+    // He goes home in our hat only from a whole visit: anything cut short
+    // (or the app quitting) leaves it here.
+    const hat = v.hat && v.hat.kept && !v.quick && !disposed ? v.hat.id : null;
     v.phase = "done";
     v.beat += 1;
     v.timer = cancel(v.timer);
@@ -880,9 +1134,19 @@ function createVisits({
     }
     petDoes("setSocial", false);
     if (v.started) {
-      tell(v.friendId, { t: "visit-home", visitId: v.visitId, skits: v.skits.slice(0, MAX_SKITS), hat: null });
+      const told = tell(v.friendId, { t: "visit-home", visitId: v.visitId, skits: v.skits.slice(0, MAX_SKITS), hat });
+      if (hat && told) {
+        v.hat = null;
+        loans.lend(v.friendId);
+        ownAtLoan = hat;
+        say(onHatLoan, v.friendId, "lent");
+      }
     } else if (untilStart) {
       tell(v.friendId, { t: untilStart, visitId: v.visitId });
+    }
+    if (v.hat) {
+      v.hat = null;
+      headTo(null); // the window is gone, and the hat with it: back on his head
     }
   }
 
@@ -925,9 +1189,43 @@ function createVisits({
     else comeHome(t, false);
   }
 
-  function onHome(friendId, visitId) {
+  function onHome(friendId, visitId, message) {
     const t = trip;
-    if (t && t.friendId === friendId && t.visitId === visitId) comeHome(t, false);
+    const ours = !!t && t.friendId === friendId && t.visitId === visitId;
+    const hat = isHat(message.hat) ? message.hat : null;
+    if (ours && !t.homeHeard) {
+      t.homeHeard = true;
+      if (Array.isArray(message.skits) && message.skits.includes("hatHeist")) say(onHatTaken, friendId);
+      if (hat) wearFriendsHat(friendId, hat);
+    } else if (hat) {
+      tell(friendId, { t: "hat-back" }); // for a trip that is over: straight back
+    }
+    if (ours) comeHome(t, false);
+  }
+
+  // He climbs out of his box in the friend's hat. One we cannot wear goes
+  // straight back, so its owner is not left bare-headed.
+  function wearFriendsHat(friendId, hat) {
+    const away = loans.state();
+    const before = away.lent || away.borrowed;
+    if (!hats || !loans.bringHome(friendId, hat)) {
+      tell(friendId, { t: "hat-back" });
+      return;
+    }
+    if (!before) ownAtLoan = ownHatId();
+    say(onHatLoan, friendId, "borrowed");
+  }
+
+  // Our own hat changed in the wardrobe: whatever hat is away from its head
+  // goes back now. The same hat as when it left changes nothing (another
+  // theme's hat, say).
+  function hatChanged() {
+    if (disposed || !hats) return;
+    const own = ownHatId();
+    const v = host;
+    if (v && v.hat && v.hat.id !== own) returnHat(v);
+    const away = loans.state();
+    if ((away.lent || away.borrowed) && own !== ownAtLoan) loans.giveBack();
   }
 
   function onNo(friendId, visitId, reason) {
@@ -941,6 +1239,10 @@ function createVisits({
   function receive(friendId, message) {
     if (disposed || typeof friendId !== "string" || !friendId) return;
     if (!message || typeof message !== "object") return;
+    if (message.t === "hat-back") {
+      loans.receive(friendId, message);
+      return;
+    }
     const { visitId } = message;
     if (typeof visitId !== "string" || !VISIT_ID_RE.test(visitId)) return;
     switch (message.t) {
@@ -961,7 +1263,7 @@ function createVisits({
         onEnding(friendId, visitId);
         return;
       case "visit-home":
-        onHome(friendId, visitId);
+        onHome(friendId, visitId, message);
         return;
       default:
     }
@@ -970,6 +1272,7 @@ function createVisits({
   // The line to a friend is gone: no more news from him, either way.
   function friendOffline(friendId) {
     if (disposed) return;
+    loans.friendOffline(friendId);
     const t = trip;
     if (t && t.friendId === friendId) {
       if (t.phase === "asking") endTrip(t);
@@ -1009,12 +1312,14 @@ function createVisits({
       }
     }
     if (v) closeHost(v, "visit-cancel");
+    loans.dispose(); // every hat back on its own head, and the friend told
     if (t || v) changed();
   }
 
-  return { go, throwTo, wallHit, withdrawThrow, recall, sendGuestHome, receive, friendOffline, state, dispose };
+  return { go, throwTo, wallHit, withdrawThrow, recall, sendGuestHome, receive, friendOffline, hatChanged, state, dispose };
 }
 
 module.exports = {
-  createVisits, pickThrowTarget, ASK_MS, EXPECT_MS, SCENES_MAX_MS, HOST_MAX_MS, TRAVELER_MAX_MS, WATCH_MS, THROW_MIN_SPEED,
+  createVisits, createHatLoans, pickThrowTarget, ASK_MS, EXPECT_MS, SCENES_MAX_MS, HOST_MAX_MS, TRAVELER_MAX_MS, WATCH_MS,
+  THROW_MIN_SPEED, BORROW_MS, LEND_MS,
 };

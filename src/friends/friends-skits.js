@@ -6,12 +6,16 @@
 //
 // A beat has a part for the host and one for the guest (null = stands still).
 // A part is { key, loopMs? } or { walk: "curious"|"bouncy"|"tired", to: place }.
-// Keys ending in "@" (greet@, shy@, poke@) stay unresolved here: which side
-// the other Clawd is on is only known on screen.
+// Keys ending in "@" (greet@, shy@, poke@, pounce@) stay unresolved here:
+// which side the other Clawd is on is only known on screen.
+// A beat may also have an effect, done as it starts (phase C, hatHeist):
+// "take-hat" (the host's hat onto the guest) or "give-back".
+// A skit with `hat` is only for a host wearing a hat of his own; `level` is
+// the friendship it needs (spec 7: 0 to 3).
 
 const k = (key, loopMs) => (loopMs ? { key, loopMs } : { key });
 const go = (walk, to) => ({ walk, to });
-const beat = (host, guest) => ({ host, guest });
+const beat = (host, guest, effect) => (effect ? { host, guest, effect } : { host, guest });
 
 const SKITS = {
   hello: {
@@ -107,11 +111,25 @@ const SKITS = {
       beat(k("petting", 2600), k("petting", 2600)),
     ],
   },
+  // The guest pounces and the hat changes heads; 60% of the time he gives it
+  // back ("hit"), else he keeps it and goes home in it.
+  hatHeist: {
+    id: "hatHeist", level: 1, swap: false, hat: true,
+    beats: [
+      beat(null, k("curious")),
+      beat(null, k("pounce@")),
+      beat(k("searchMouse"), k("landCheer"), "take-hat"),
+      beat(k("grumpy"), go("bouncy", "near")),
+    ],
+    hitChance: 0.6,
+    hit: [beat(k("content"), k("greet@"), "give-back")],
+    miss: [beat(k("grumpy"), k("landCheer"))],
+  },
 };
 
 // Personality -> skits it doubles / halves (spec 6.4).
 const LEANS = {
-  playful: { double: ["pokeWar", "boo", "partyTwo"], half: ["napTwo"] },
+  playful: { double: ["pokeWar", "boo", "partyTwo", "hatHeist"], half: ["napTwo"] },
   curious: { double: ["toys", "hideSeek", "copycat"], half: ["napTwo"] },
   calm: { double: ["coffee", "napTwo", "hug"], half: ["pokeWar"] },
   shy: { double: ["coffee", "napTwo"], half: ["boo", "pokeWar", "partyTwo"] },
@@ -126,7 +144,9 @@ function factor(personality, id) {
   return 1;
 }
 
-const SIDED = { greet: ["greet", "greetLeft"], shy: ["shy", "shyRight"], poke: ["pokeLeft", "pokeRight"] };
+const SIDED = {
+  greet: ["greet", "greetLeft"], shy: ["shy", "shyRight"], poke: ["pokeLeft", "pokeRight"], pounce: ["pounceLeft", "pounceRight"],
+};
 
 function partKeys(part) {
   if (!part) return [];
@@ -143,17 +163,19 @@ function skitHasArt(skit, has) {
   return allBeats(skit).every((b) => partKeys(b.host).concat(partKeys(b.guest)).every(has));
 }
 
-// `level`: the host's friendship level with the guest (0 when not given).
-function planVisit({ host, guest, has, hour, level = 0, random }) {
+// `level`: the host's friendship level with the guest (0 when not given);
+// `hostHat`: the hat the host wears of his own, or null.
+function planVisit({ host, guest, has, hour, level = 0, hostHat = null, random }) {
   const need = (keys) => keys.every(has);
   if (!need(SIDED.greet)) return [];
   let hello = SKITS.hello;
   const shyAround = host.personality === "shy" || guest.personality === "shy";
   if (shyAround && !need(SIDED.shy)) hello = { ...hello, plain: true };
 
-  const friends = Number.isFinite(level) ? level : 0;
-  const pool = Object.values(SKITS)
-    .filter((skit) => skit.id !== "hello" && (skit.level || 0) <= friends && skitHasArt(skit, has));
+  const friendship = Number.isFinite(level) ? level : 0;
+  const hatOn = typeof hostHat === "string" && hostHat !== "" && hostHat !== "none";
+  const fits = (skit) => (skit.level || 0) <= friendship && (!skit.hat || hatOn);
+  const pool = Object.values(SKITS).filter((skit) => skit.id !== "hello" && fits(skit) && skitHasArt(skit, has));
   const night = hour >= 21 || hour < 6;
   const weight = (skit) => factor(host.personality, skit.id) * factor(guest.personality, skit.id)
     * (skit.id === "napTwo" && night ? 3 : 1);
@@ -185,7 +207,9 @@ function resolveSkit(skit, { host, guest, random }) {
       if (h && host.personality === "shy" && h.key === "greet@") h = { key: "shy@" };
       if (g && guest.personality === "shy" && g.key === "greet@") g = { key: "shy@" };
     }
-    return { host: h ? { ...h } : null, guest: g ? { ...g } : null };
+    const out = { host: h ? { ...h } : null, guest: g ? { ...g } : null };
+    if (b.effect) out.effect = b.effect;
+    return out;
   });
 }
 

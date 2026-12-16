@@ -542,6 +542,30 @@ test("his body color is the filter our own catalogue has for his tint id, and no
   assert.deepEqual(p.wears()[0].tint, { id: "none", filter: "" });
 });
 
+test("a hat that is not his sits over his own head until he takes it off; a new look keeps it", async (t) => {
+  const h = harness(t);
+  const w = await h.opened({ head: "top-hat", eyes: "sunglasses" });
+  const head = () => w.wears().at(-1).head;
+  assert.equal(head().payload.id, "top-hat");
+  h.guest.wearHat("wizard-hat");
+  assert.equal(head().payload.id, "wizard-hat", "the host's hat over his own");
+  assert.equal(w.wears().at(-1).eyes.payload.id, "sunglasses", "the rest of his look stays");
+  // The friend changes clothes in the middle of it: the hat he took stays on.
+  h.guest.wear({ head: "beanie", neck: "scarf" });
+  assert.equal(head().payload.id, "wizard-hat");
+  assert.equal(w.wears().at(-1).neck.payload.id, "scarf");
+  assert.equal(w.wears().at(-1).eyes, null);
+  h.guest.wearHat(null);
+  assert.equal(head().payload.id, "beanie", "taken off: his own again");
+  // Only a piece this version knows, and never "none" over his own.
+  for (const id of ["space-helmet", "../../etc/passwd", "none", 42]) {
+    h.guest.wearHat(id);
+    assert.equal(head().payload.id, "beanie", String(id));
+  }
+  h.guest.close();
+  h.guest.wearHat("crown"); // gone: nothing is sent to a closed window
+});
+
 test("a click makes him react on that side, then he goes back to what he was doing", async (t) => {
   const h = harness(t);
   const w = await h.opened();

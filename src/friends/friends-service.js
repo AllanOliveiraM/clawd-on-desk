@@ -14,7 +14,7 @@
 const net = require("net");
 const { PORTS, sanitizeProfile } = require("./friends-protocol");
 const {
-  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble,
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble, showHatBubble,
 } = require("./friends-bubble");
 const { POINTS, levelOf, addMoment, shouldVisit } = require("./friends-friendship");
 const { LAN_IF_RE, reachableIPv4 } = require("./friends-interfaces");
@@ -124,7 +124,10 @@ function warn(message, error) {
 //     in the air); personality() -> ours; hasArt(key) -> boolean;
 //   canWander() -> boolean: he may leave on his own (the idle mode is not
 //     "Stay put"); without it he never does;
-//   skit: a skit id every visit here plays after hello (tests only), or null.
+//   skit: a skit id every visit here plays after hello (tests only), or null;
+//   setHead(value), ownHat(): a hat between friends on our pet, in memory
+//     only, and the hat he wears of his own (friends-visit.js has the rest);
+//   onHatTaken(friendId), optional: a hat changed heads with this friend.
 // getConfig() -> { enabled, name, visits, spontaneous }: visits is "Accept
 //   visits", spontaneous "Visit friends on his own"; both on for the draw.
 function createFriendsService({
@@ -184,6 +187,7 @@ function createFriendsService({
   // The friend a visit nobody asked for went to, until the next ask: if it
   // comes to nothing, he simply stays home and no bubble says so.
   let spontaneousAsk = null;
+  let hatBubble = null;
   let visits = null; // this session's visits, while the line is up and main gave us visitHooks
   let guest = null; // { friendId, window }: the window the last visit here opened
   let closing = false; // dispose() ends the visits: nobody is told of that change
@@ -517,7 +521,7 @@ function createFriendsService({
     if (message.t === "profile") onProfile(id, message);
     else if (message.t === "wave") onWave(id);
     else if (message.t === "party") onParty(id);
-    else if (message.t.startsWith("visit-") && visits) visitsDo((v) => v.receive(id, { ...message }));
+    else if ((message.t.startsWith("visit-") || message.t === "hat-back") && visits) visitsDo((v) => v.receive(id, { ...message }));
     dispatch(id, message);
   }
 
@@ -593,6 +597,12 @@ function createFriendsService({
         personality: () => hooks.personality(),
         hasArt: (key) => hooks.hasArt(key) === true,
         skit: hooks.skit || null,
+        setHead: typeof hooks.setHead === "function" ? (value) => hooks.setHead(value) : null,
+        ownHat: () => (typeof hooks.ownHat === "function" ? hooks.ownHat() : "none"),
+        onHatTaken: (id) => {
+          if (typeof hooks.onHatTaken === "function") hooks.onHatTaken(id);
+        },
+        onHatLoan: (id, kind) => noteHatLoan(id, kind),
       });
     } catch {
       visits = null;
@@ -613,6 +623,17 @@ function createFriendsService({
       updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
     });
     if (handle) visitRefusedBubble = handle;
+  }
+
+  // A hat went home with a friend, or came home from one: one short line,
+  // like a refused visit (never during Do Not Disturb).
+  function noteHatLoan(id, kind) {
+    if (!up() || closing || !bubble || !bubble.updateBubble || quiet()) return;
+    const friend = store.get(id);
+    const handle = showHatBubble(kind, friend ? friend.name : "Clawd", {
+      updateBubble: bubble.updateBubble, t: bubble.t, lang: lang(), timers,
+    });
+    if (handle) hatBubble = handle;
   }
 
   // Before the line closes: whoever is away comes home, a guest leaves, and
@@ -897,6 +918,8 @@ function createFriendsService({
     levelBubbles.clear();
     drawTimer = cancel(drawTimer);
     spontaneousAsk = null;
+    if (hatBubble) hatBubble.close();
+    hatBubble = null;
     inviting = null;
     invite = null;
     invitedName = null;
@@ -1173,6 +1196,11 @@ function createFriendsService({
     for (const id of link.online()) link.send(id, { t: "party" });
   }
 
+  // Our own hat changed in the wardrobe: a hat between friends goes back.
+  function noteHatChanged() {
+    if (up() && visits) visitsDo((v) => v.hatChanged());
+  }
+
   // The PC woke from sleep: a friend that left meanwhile must not look
   // online until the next keepalive. The link checks every line now, then
   // whoever went offline is dialed again.
@@ -1228,7 +1256,7 @@ function createFriendsService({
 
   return {
     sync, snapshot, action, canVisit, noteWaveFailed, noteProfileChanged, noteParty, noteResume,
-    noteMoment, noteBallRecord, noteThrow, wallHit, throwEnd, on, send, dispose,
+    noteMoment, noteBallRecord, noteThrow, wallHit, throwEnd, noteHatChanged, on, send, dispose,
   };
 }
 

@@ -374,7 +374,7 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
       getFriend: (friendId) => (ids.includes(friendId) && friendId !== id
         ? {
           id: friendId, name: `Clawd ${friendId.slice(0, 2)}`, look: { head: "beanie" }, personality: "balanced",
-          visits: !node.noVisits.has(friendId), level: node.levels[friendId] || 0,
+          visits: !node.noVisits.has(friendId),
         }
         : null),
       pet: node.pet,
@@ -394,6 +394,7 @@ function world({ ids = [A, B], manual = [], durations = {}, side = "right", seed
         if (node.refusedThrows) throw new Error("bubble broke");
       },
       onVisited: (friendId) => node.visited.push(friendId),
+      friendLevel: (friendId) => node.levels[friendId] || 0,
       personality: () => node.personality,
       hasArt: has,
       skit,

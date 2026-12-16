@@ -2,9 +2,9 @@
 
 // The small bubbles of Clawd Amigos, in the update bubble next to the pet
 // (same style as src/companion-milestone-bubble.js): someone wants to be
-// friends, a friend waved, a friendship grew, or a wave or a visit did not
-// happen. Names come from the network: they are cleaned
-// here again, set apart from the sentence around them (isolateName), and the
+// friends, a friend waved, a friendship grew, a wave or a visit did not
+// happen, or a hat went home with a friend. Names come from the network:
+// they are cleaned here again, set apart from the sentence around them (isolateName), and the
 // bubble page only ever sets them as text.
 
 const { isolateName } = require("../friends-name");
@@ -19,6 +19,8 @@ const LEVEL_SHOW_MS = 7000;
 // made it grow may still be showing), then lets it go.
 const LEVEL_WAIT_MS = 30_000;
 const LEVEL_KEYS = ["friendsLevel0", "friendsLevel1", "friendsLevel2", "friendsLevel3"];
+const HAT_SHOW_MS = 5000;
+const HAT_KEYS = Object.freeze({ lent: "friendsHatLent", borrowed: "friendsHatBorrowed" });
 const CODE_RE = /^\d{6}$/;
 
 function formatCode(code) {
@@ -99,6 +101,23 @@ function buildLevelUpBubble(name, level, { t, lang = "en" } = {}) {
     mode: t("friendsBubbleMode"),
     title: t("friendsLevelUpTitle").replace("{name}", () => clean),
     message: t("friendsLevelUpMsg").replace("{level}", () => t(LEVEL_KEYS[level])),
+    detail: "",
+    version: "",
+    actions: [],
+    defaultAction: "dismiss",
+    lang,
+    requireAction: true, // held as a prompt, like a wave (see buildWaveBubble)
+  };
+}
+
+// A hat between friends: "lent" (he went home in our Clawd's hat) or
+// "borrowed" (ours came home in his). One short line, like a refused visit.
+function buildHatBubble(kind, name, { t, lang = "en" } = {}) {
+  if (!Object.hasOwn(HAT_KEYS, kind)) return null;
+  return {
+    mode: t("friendsBubbleMode"),
+    title: "",
+    message: t(HAT_KEYS[kind]).replace("{name}", () => isolateName(name)),
     detail: "",
     version: "",
     actions: [],
@@ -312,7 +331,12 @@ function showLevelUpBubble(name, level, {
   };
 }
 
+function showHatBubble(kind, name, { updateBubble, t, lang, timers } = {}) {
+  const payload = buildHatBubble(kind, name, { t, lang });
+  return payload ? showBriefly(payload, HAT_SHOW_MS, { updateBubble, timers }) : null;
+}
+
 module.exports = {
-  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble, buildLevelUpBubble,
-  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble,
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble, buildLevelUpBubble, buildHatBubble,
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showLevelUpBubble, showHatBubble,
 };

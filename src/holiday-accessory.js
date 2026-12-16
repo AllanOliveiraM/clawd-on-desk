@@ -59,11 +59,34 @@ function isHolidayAccessoryEnabledForTheme(selections, themeId) {
   return selections[themeId] === true;
 }
 
-function getEffectivePetAccessoryIdForTheme({ petAccessory, holidayAccessoryEnabled, themeId, date = new Date() } = {}) {
+// The hat the pet wears by the person's own choice: the wardrobe's, or the
+// holiday hat over it while that is on.
+function getOwnPetAccessoryIdForTheme({ petAccessory, holidayAccessoryEnabled, themeId, date = new Date() } = {}) {
   const manualAccessoryId = getPetAccessoryIdForTheme(petAccessory, themeId);
   if (!isHolidayAccessoryEnabledForTheme(holidayAccessoryEnabled, themeId)) return manualAccessoryId;
   const holiday = getHolidayAccessoryForDate(date);
   return holiday ? holiday.accessoryId : manualAccessoryId;
+}
+
+// A hat that changed heads between friends (Clawd Amigos, spec 7): a friend's
+// hat on ours, or "none" while ours is at a friend's. Only the clawd theme
+// visits friends, so only it wears this. In memory only: prefs, saved looks
+// and earned pieces never see it, and a restart forgets it.
+const HEAD_OVERRIDE_THEME = "clawd";
+let headOverride = null;
+
+// A catalogue id, "none" or null (his own hat again). Anything the catalogue
+// does not know means his own hat. The caller repaints the pet afterwards
+// (createHolidayAccessoryRuntime's refresh).
+function setHeadOverride(value) {
+  headOverride = isPetAccessoryId(value) ? value : null;
+}
+
+// What every outfit builder (main.js, settings-effect-router.js and the
+// runtime below) puts on the pet's head.
+function getEffectivePetAccessoryIdForTheme(options = {}) {
+  if (headOverride !== null && options && options.themeId === HEAD_OVERRIDE_THEME) return headOverride;
+  return getOwnPetAccessoryIdForTheme(options);
 }
 
 function getNextHolidayRefreshDelay(date = new Date()) {
@@ -213,7 +236,9 @@ module.exports = {
   MAX_REFRESH_INTERVAL_MS,
   getHolidayAccessoryForDate,
   isHolidayAccessoryEnabledForTheme,
+  getOwnPetAccessoryIdForTheme,
   getEffectivePetAccessoryIdForTheme,
+  setHeadOverride,
   getNextHolidayRefreshDelay,
   createHolidayAccessoryRuntime,
 };

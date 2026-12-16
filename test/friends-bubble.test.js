@@ -3,8 +3,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble,
-  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble,
+  buildInviteBubble, buildWaveBubble, buildWaveFailedBubble, buildVisitRefusedBubble, buildHatBubble,
+  showInviteBubble, showWaveBubble, showWaveFailedBubble, showVisitRefusedBubble, showHatBubble,
 } = require("../src/friends/friends-bubble");
 const { createTranslator, i18n } = require("../src/i18n");
 
@@ -334,6 +334,38 @@ test("a visit the friend cannot take says so in one short line, in every languag
   assert.equal(say("pt-BR"), "\u2068Bia\u2069 não pode receber visita agora.");
   // A name written right to left stays inside its own run.
   assert.ok(buildVisitRefusedBubble("\u202eBia", { t: createTranslator(() => "en"), lang: "en" }).message.startsWith("\u2068"));
+});
+
+test("a hat that went home with a friend, or came home from one, says so in one short line, in every language", () => {
+  for (const lang of Object.keys(i18n)) {
+    const t = createTranslator(() => lang);
+    for (const kind of ["lent", "borrowed"]) {
+      const payload = buildHatBubble(kind, "Bolinha", { t, lang });
+      assert.ok(payload.message.includes("\u2068Bolinha\u2069"), `${lang} ${kind}: ${payload.message}`);
+      assert.ok(!/friends[A-Z]|\{\w+\}/.test(payload.message + payload.mode), `${lang} ${kind}: ${payload.message}`);
+      assert.equal(payload.title, "");
+      assert.deepEqual(payload.actions, [], "no buttons");
+    }
+  }
+  const say = (kind, lang) => buildHatBubble(kind, "Bia", { t: createTranslator(() => lang), lang }).message;
+  assert.equal(say("lent", "en"), "\u2068Bia\u2069 went home in your Clawd's hat. It'll be back soon.");
+  assert.equal(say("borrowed", "pt-BR"), "Seu Clawd voltou com o chapéu de \u2068Bia\u2069. Daqui a pouco ele devolve.");
+  assert.equal(buildHatBubble("other", "Bia", { t: (k) => k, lang: "en" }), null);
+});
+
+test("the hat line takes only a free bubble and goes by itself after 5 s", async () => {
+  const clock = makeClock();
+  const opts = { t: (k) => k, lang: "en", timers: clock.timers };
+  const busy = fakeUpdateBubble();
+  busy.visible = true;
+  assert.equal(showHatBubble("lent", "Bia", { ...opts, updateBubble: busy }), null);
+  const bubble = fakeUpdateBubble();
+  const handle = showHatBubble("borrowed", "Bia", { ...opts, updateBubble: bubble });
+  assert.deepEqual(bubble.shown.map((p) => p.message), ["friendsHatBorrowed"]);
+  clock.advance(5000);
+  assert.equal(handle.isOpen(), false);
+  assert.equal(clock.pending(), 0);
+  await flush();
 });
 
 test("the line about a refused visit takes only a free bubble and goes by itself after 5 s", async () => {

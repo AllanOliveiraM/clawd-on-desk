@@ -10,6 +10,7 @@ const vm = require("node:vm");
 const { it } = require("node:test");
 const { getLook } = require("../src/pet-wardrobe");
 const { isolateName } = require("../src/friends-name");
+const holidayAccessory = require("../src/holiday-accessory");
 const themeLoader = require("../src/theme-loader");
 
 themeLoader.init(path.join(__dirname, "..", "src"));
@@ -51,6 +52,7 @@ function harness(prefs = {}) {
     noteProfileChanged: () => calls.push("profile"),
     noteParty: () => calls.push("party"),
     noteResume: () => calls.push("resume"),
+    noteHatChanged: () => calls.push("hat"),
     action: async (payload) => { calls.push(["action", payload]); return { status: "ok" }; },
   };
   const electron = { Menu: { kind: "Menu" } };
@@ -108,6 +110,10 @@ function harness(prefs = {}) {
     keepOutOfTaskbar: () => {},
     getPetWindowBounds: () => ({ x: 100, y: 200, width: 200, height: 200 }),
     getNearestWorkArea: (x, y) => ({ near: [x, y] }),
+    // A hat between friends: in memory, over the wardrobe (src/holiday-accessory.js).
+    setHeadOverride: (value) => calls.push(["setHeadOverride", value]),
+    holidayAccessoryRuntime: { refresh: (options) => calls.push(["refresh", options]) },
+    getOwnPetAccessoryIdForTheme: (options) => holidayAccessory.getOwnPetAccessoryIdForTheme(options),
     getPetAlwaysOnTopEffective: () => ctx.onTop,
     onTop: true,
     topmostRuntime: {
@@ -318,6 +324,27 @@ it("a visit gets the pet, our personality and the clawd art; one skit by name on
   assert.equal(packaged.options.visits.skit, null, "never in the packaged app");
 });
 
+it("a hat between friends goes on our pet in memory only, and our own hat is the wardrobe's (or the holiday's)", () => {
+  const h = harness({ lanFriendsEnabled: true, petAccessory: { clawd: "wizard-hat", calico: "top-hat" } });
+  h.sync();
+  const { visits } = h.options;
+  h.calls.length = 0;
+  visits.setHead("crown");
+  visits.setHead("none");
+  visits.setHead(null);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
+    ["setHeadOverride", "crown"], ["refresh", { force: true }],
+    ["setHeadOverride", "none"], ["refresh", { force: true }],
+    ["setHeadOverride", null], ["refresh", { force: true }],
+  ], "the override, then the pet repainted from it");
+  assert.equal(visits.ownHat(), "wizard-hat", "the clawd theme's hat, whatever theme is on");
+  h.values.petAccessory = {};
+  assert.equal(visits.ownHat(), "none");
+  h.values.holidayAccessoryEnabled = { clawd: true };
+  const holiday = holidayAccessory.getHolidayAccessoryForDate(new Date());
+  assert.equal(visits.ownHat(), holiday ? holiday.accessoryId : "none", "a holiday hat is his too");
+});
+
 it("the guest window stands beside our pet, as a companion does; a window lost while quitting is no lost visit", () => {
   const h = harness({ lanFriendsEnabled: true });
   h.sync();
@@ -442,7 +469,8 @@ it("prefs and the look reach the service; a quitting app starts nothing", async 
   for (const key of PROFILE_KEYS) {
     h.calls.length = 0;
     h.fire(key);
-    assert.deepEqual(h.calls, ["profile"], key);
+    // A hat changed in the wardrobe calls off a hat between friends.
+    assert.deepEqual(h.calls, key === "petAccessory" ? ["profile", "hat"] : ["profile"], key);
   }
   h.calls.length = 0;
   h.ctx._noteFriendsParty();

@@ -269,7 +269,7 @@ function fakeVisitGuest(h, options) {
   return g;
 }
 
-function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false } = {}) {
+function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, hats = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-friends-service-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = makeClock();
@@ -297,6 +297,8 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false } 
     canHost: true,
     canTravel: true,
     hostAsks: [], // what canHost was asked: a guest here (true) or not yet
+    heads: [], // what setHead was given: a hat between friends on our pet
+    ownHat: "beanie",
   };
   h.pet = fakeVisitPet(h);
   h.service = createFriendsService({
@@ -332,6 +334,7 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false } 
       canTravel: () => h.canTravel,
       personality: () => "calm",
       hasArt: () => true,
+      ...(hats ? { setHead: (value) => h.heads.push(value), ownHat: () => h.ownHat } : {}),
     } : undefined,
     deps: {
       timers: clock.timers,
@@ -1716,6 +1719,57 @@ test("the guest's change of clothes reaches the window he is in", async (t) => {
   h.clock.advance(4000);
   h.link.emit("message", { id: bia.id, message: profileOf("Bia", { look: {} }) });
   assert.equal(guest.worn.length, 1, "gone home: nothing more to wear here");
+});
+
+test("a hat between friends: home in hers, hat-back, a new hat of our own, and one line in the bubble", async (t) => {
+  const h = setup(t, { visits: true, hats: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const home = async (hat) => {
+    assert.deepEqual(await h.service.action({ op: "visit", id: bia.id }), OK);
+    const { visitId } = h.link.messages("visit-ask").pop().message;
+    h.link.emit("message", { id: bia.id, message: { t: "visit-yes", visitId } });
+    h.clock.advance(2600);
+    assert.equal(h.link.messages("visit-start").pop().message.visitId, visitId, "the box closed: visit-start");
+    h.link.emit("message", { id: bia.id, message: { t: "visit-home", visitId, skits: ["hello", "hatHeist"], hat } });
+    h.clock.advance(2400);
+    assert.equal(h.pet.away, null);
+  };
+
+  await home("crown");
+  assert.deepEqual(h.heads, ["crown"], "he comes out of his box in her hat");
+  assert.deepEqual(h.bubble.shown.map((p) => p.message), ["Your Clawd came home in \u2068Bia\u2069's hat. He'll give it back soon."]);
+  h.clock.advance(5000);
+  assert.equal(h.bubble.visible, false, "it goes by itself");
+  // hat-back from her: no visitId, and it still reaches the visits.
+  h.link.emit("message", { id: bia.id, message: { t: "hat-back" } });
+  assert.deepEqual(h.heads, ["crown", null]);
+  assert.equal(h.link.messages("hat-back").length, 0, "not answered");
+
+  // A new hat of our own in the wardrobe calls it off, and she hears hat-back.
+  await home("halo");
+  assert.equal(h.heads.at(-1), "halo");
+  h.service.noteHatChanged();
+  assert.equal(h.heads.at(-1), "halo", "the same hat of our own: nothing to call off");
+  h.ownHat = "top-hat";
+  h.service.noteHatChanged();
+  assert.equal(h.heads.at(-1), null);
+  assert.deepEqual(h.link.messages("hat-back").map((s) => s.id), [bia.id]);
+
+  // Do Not Disturb: the hat, but no line.
+  h.dnd = true;
+  const shown = h.bubble.shown.length;
+  await home("crown");
+  assert.equal(h.heads.at(-1), "crown");
+  assert.equal(h.bubble.shown.length, shown);
+  h.dnd = false;
+
+  // Turning the network off: every hat goes home, and she is told first.
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.equal(h.heads.at(-1), null);
+  assert.equal(h.link.messages("hat-back").length, 2);
+  assert.equal(h.service.noteHatChanged(), undefined, "off: nothing to do");
 });
 
 test("no party goes out while he is away", async (t) => {
