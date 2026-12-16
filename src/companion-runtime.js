@@ -17,7 +17,9 @@
 // mischief off every path below behaves exactly like plain Clawd Alive.
 //
 // Friends (playSocial): a scene asked for from outside, under the test-mode
-// gate, that never touches mood, memories or the mischief cooldowns.
+// gate, that never touches mood, memories or the mischief cooldowns. A visit
+// takes him away from home (startAway: the box in his place) or brings a
+// guest (setSocial); either way he starts nothing of his own meanwhile.
 
 const {
   getTraits,
@@ -300,6 +302,8 @@ function createCompanionRuntime(options = {}) {
   // Test mode: a walk variant file for the next walk.
   let debugWalkFile = null;
   let debugVisualWalk = false; // the walk in progress carries a test-mode variant
+  // Friends: a guest is here (setSocial), so he keeps himself free for them.
+  let socialOn = false;
 
   const memoryOn = () => config.enabled && config.memory;
   const autonomous = () => config.enabled && config.autonomy;
@@ -503,6 +507,18 @@ function createCompanionRuntime(options = {}) {
     },
     restoreIdleVisual: () => restoreIdleVisual(),
     now,
+    // The first boxAway of a trip: the box closed, he is away.
+    onPartStarted: (scene) => {
+      const part = scene.parts[scene.index];
+      if (typeof scene.onAway !== "function" || !part || part.key !== "boxAway") return;
+      const onAway = scene.onAway;
+      scene.onAway = null;
+      try {
+        onAway();
+      } catch {
+        // The friends feature must never break the pet.
+      }
+    },
     onEnd: (scene, finished) => {
       noteSceneEnded(scene);
       if (scene.id === "fetch" && !scene.debug) {
@@ -740,6 +756,9 @@ function createCompanionRuntime(options = {}) {
     if (debugWalkFile && getIdleMode() !== "roam") debugWalkFile = null;
     noteCursorTrust(cursor, info);
     if (reactToLanding() || celebrateMilestone()) return;
+    // Away or with a guest: no mischief, welcome or beat starts; whatever is
+    // due waits until the visit is over.
+    if (socialHeld()) return;
     if (!mischiefOn()) tidyDebugWalks();
     if (mischiefOn() && mischiefTick(cursor)) return;
     if (!autonomous() || getIdleMode() !== "roam") return;
@@ -815,7 +834,7 @@ function createCompanionRuntime(options = {}) {
     }
     // Every tick from here: a pet on Free Roam is hardly ever free at the very
     // moment of the check (holdsRoam keeps the next walk back meanwhile).
-    if (!partyDue || landing || !startOwnScene("party")) return false;
+    if (!partyDue || landing || socialHeld() || !startOwnScene("party")) return false;
     party = { scene: scenes.current(), due: partyDue, shownAt: null };
     partyDue = null;
     return true;
@@ -824,8 +843,9 @@ function createCompanionRuntime(options = {}) {
   function chooseIdleActivity(args) {
     if (disposed) return null;
     // Never fight our own petting/hover visual or an ongoing petting session,
-    // whatever the autonomy setting (disabled: nothing can be playing).
-    if (playing || petSession) return { skip: true };
+    // whatever the autonomy setting (disabled: nothing can be playing), nor a
+    // visit (a guest's scenes between them, the box while he is away).
+    if (playing || petSession || socialHeld()) return { skip: true };
     if (!autonomous() || getIdleMode() !== "activities") return null;
     const theme = (args && args.theme) || getTheme();
     advanceMood();
@@ -1399,7 +1419,10 @@ function createCompanionRuntime(options = {}) {
   // sleepClockMs >= sleepTimeoutMs. Both answer the original values with the
   // feature off, so the mouse clock and the theme timeout stay untouched.
   function sleepClockMs(mouseStillMs, baseTimeoutMs) {
-    if (disposed || !config.enabled || mouseStillMs < baseTimeoutMs - SLEEP_PROBE_LEAD_MS) return mouseStillMs;
+    if (disposed || !config.enabled) return mouseStillMs;
+    // He does not doze off in the middle of a visit, away or as a host.
+    if (socialHeld()) return 0;
+    if (mouseStillMs < baseTimeoutMs - SLEEP_PROBE_LEAD_MS) return mouseStillMs;
     const idleMs = getSystemIdleMs();
     return Number.isFinite(idleMs) ? Math.min(mouseStillMs, idleMs) : mouseStillMs;
   }
@@ -1423,11 +1446,12 @@ function createCompanionRuntime(options = {}) {
   // Roam's isCompanionPlaying gate: true from the send of any companion
   // visual (committed or not), across scene parts and event switches, during
   // a petting session even without a visual, while a welcome / stretch waits
-  // for the gate, and for ROAM_BREATHER_MS after any of these ended. Pure
-  // check of in-memory state (no timer); always false with the feature off.
+  // for the gate, during a visit (away, or a guest here), and for
+  // ROAM_BREATHER_MS after any of these ended. Pure check of in-memory state
+  // (no timer); always false with the feature off.
   function holdsRoam() {
     if (disposed || !config.enabled) return false;
-    if (isAnimating() || petSession) return true;
+    if (isAnimating() || petSession || socialHeld()) return true;
     const t = now();
     if (landing && t - landing.at <= LANDING_MAX_WAIT_MS) return true;
     if (partyDue) return true;
@@ -1638,6 +1662,24 @@ function createCompanionRuntime(options = {}) {
   //   the next checkSocial(): main asks right after every visual request it
   //   registers (state changes, click and drag reactions, refreshes), the tick
   //   in every state as the fallback.
+  //
+  // Away from home (startAway) is a scene of the same kind, with the same
+  // rules: boxIn (left out when thrown), boxAway in a loop, boxOut. On top:
+  // - onAway() once, when the first boxAway is sent: the box closed, time to
+  //   tell the friend. Thrown, that is before startAway returns true.
+  // - onEnded(reason) exactly once, after isAway() turned false: "home" once
+  //   endAway() asked him out, "timeout" once AWAY_MAX_MS of boxAway did, and
+  //   "called" when anything else took the screen before either (work, a
+  //   permission, a click or drag reaction, DND, mini, Alive off, stopSocial,
+  //   a refused send): then he is home at once, with no boxOut and no idle
+  //   restored over the visual that called him. A cut while he climbs out
+  //   keeps the reason he came out for.
+  // - endAway() while he climbs in lets boxIn finish (no onAway), then boxOut.
+  // - The open context menu closes canPlay, not the test gate: the box stays.
+  // - While he is away, or with a guest (setSocial(true)), he neither dozes
+  //   off (sleepClockMs is 0) nor walks (holdsRoam), and starts none of his
+  //   own scenes (party, mischief, beats, welcome, idle activities); whatever
+  //   came due waits until the visit is over.
 
   // The milestone party is the only scene with id "party" (the test menu's
   // party is a single-key scene), the whole of it, also after it counted.
@@ -1646,18 +1688,68 @@ function createCompanionRuntime(options = {}) {
     return !!running && (running.social === true || running.id === "party");
   }
 
-  function playSocial(parts, options = {}) {
+  // The start of every friends scene; prepare(scene) sets its callbacks
+  // before the first send, which may already end it.
+  function startSocialScene(id, opts, prepare) {
     if (disposed || !config.enabled || socialEnding || keepsSocialOut()) return false;
-    const scene = buildScene("social", { parts }, (key) => animationFor(key, getTheme()), random);
+    const scene = buildScene(id, opts, (key) => animationFor(key, getTheme()), random);
     if (!scene || debugBlockReason() || !canStartSocial()) return false;
     if (isRoamAnimating()) interruptRoam();
     if (getCurrentState() !== "idle") return false;
     // Only the companion's own visuals are cut here: none of them has an onEnd.
     debugTakeOver(false);
     scene.social = true;
-    scene.onEnd = options && typeof options.onEnd === "function" ? options.onEnd : null;
+    prepare(scene);
     scenes.start(scene);
     return true;
+  }
+
+  function playSocial(parts, options = {}) {
+    return startSocialScene("social", { parts }, (scene) => {
+      scene.onEnd = options && typeof options.onEnd === "function" ? options.onEnd : null;
+    });
+  }
+
+  function awayReason(scene, finished) {
+    if (scene.switched) return "home";
+    const part = scene.parts[scene.index];
+    return finished || (part && part.key === "boxOut") ? "timeout" : "called";
+  }
+
+  // { thrown, onAway(), onEnded(reason) }; true when he is on his way.
+  function startAway(options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    const onAway = typeof opts.onAway === "function" ? opts.onAway : null;
+    const onEnded = typeof opts.onEnded === "function" ? opts.onEnded : null;
+    return startSocialScene("away", { thrown: opts.thrown === true }, (scene) => {
+      scene.onAway = onAway;
+      scene.onEnd = (finished) => {
+        if (onEnded) onEnded(awayReason(scene, finished));
+      };
+    });
+  }
+
+  function isAway() {
+    const scene = disposed ? null : scenes.current();
+    return !!scene && scene.social === true && scene.id === "away";
+  }
+
+  // He climbs out of the box; nothing to do once he is on his way out.
+  function endAway() {
+    if (!isAway()) return;
+    const scene = scenes.current();
+    const part = scene.parts[scene.index];
+    if (scene.switched || !part || part.key === "boxOut") return;
+    scenes.event("home", { afterOnce: true });
+  }
+
+  // A guest is here (or gone): see the rules above.
+  function setSocial(on) {
+    socialOn = on === true;
+  }
+
+  function socialHeld() {
+    return !disposed && config.enabled && (socialOn || isAway());
   }
 
   function stopSocial() {
@@ -1828,6 +1920,10 @@ function createCompanionRuntime(options = {}) {
     playSocial,
     stopSocial,
     checkSocial,
+    startAway,
+    endAway,
+    isAway,
+    setSocial,
     getRestSpot: () => (restSpot ? { ...restSpot } : null),
   };
 }

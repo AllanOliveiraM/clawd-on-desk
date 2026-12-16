@@ -35,6 +35,8 @@ const SIT_EDGE_MAX_MS = 15000;
 const SOCIAL_MAX_PARTS = 12;
 const SOCIAL_LOOP_MIN_MS = 500;
 const SOCIAL_LOOP_MAX_MS = 60000;
+// Away from home (a visit): without news he comes back out of the box on his own.
+const AWAY_MAX_MS = 240000;
 
 // Reactive scenes answer the user (interactions switch); the rest are the
 // pet's own initiative (autonomy switch).
@@ -166,6 +168,18 @@ function sceneSpec(id, opts, hasKey, random) {
       }
       return { parts };
     }
+    case "away":
+      // Friends: he climbs into the box (thrown, he is already gone), the
+      // closed box stays in his place, and he climbs back out when asked
+      // home (`home`) or once AWAY_MAX_MS ran out.
+      return {
+        parts: [
+          ...(opts.thrown === true ? [] : [{ key: "boxIn", once: true }]),
+          { key: "boxAway", loop: true, maxMs: AWAY_MAX_MS },
+          { key: "boxOut", once: true },
+        ],
+        on: { home: [{ key: "boxOut", once: true }] },
+      };
     case "dayRhythm":
     case "toy":
       return typeof opts.variant === "string" ? { parts: [{ key: opts.variant }] } : null;
@@ -439,6 +453,7 @@ function createScenePlayer(deps) {
     restoreIdleVisual,
     now,
     onEnd, // (scene, finished) -> called once when a scene ends on its own; finished = every part played
+    onPartStarted = () => {}, // (scene) -> a part (or loop iteration) was sent and still plays
   } = deps;
 
   function current() {
@@ -455,6 +470,7 @@ function createScenePlayer(deps) {
       duration = Math.max(1, Math.min(duration, part.maxMs - (now() - scene.partStartedAt)));
     }
     play("scene", part.file, duration, scene);
+    if (current() === scene) onPartStarted(scene);
   }
 
   function start(scene) {
@@ -486,7 +502,9 @@ function createScenePlayer(deps) {
 
   // External event (cursor approach, hover move): switch the rest of the
   // scene to the event's parts. Returns true when the switch was played.
-  function event(name) {
+  // afterOnce: a one-shot part on screen is not cut mid-move; the event's
+  // parts follow it in place of the rest (true too).
+  function event(name, { afterOnce = false } = {}) {
     const scene = current();
     if (!scene || scene.switched || !scene.on[name]) return false;
     if (!isOwned() || !canContinue(scene)) {
@@ -494,6 +512,11 @@ function createScenePlayer(deps) {
       return false;
     }
     scene.switched = true;
+    const part = scene.parts[scene.index];
+    if (afterOnce && part && part.once) {
+      scene.parts = [...scene.parts.slice(0, scene.index + 1), ...scene.on[name]];
+      return true;
+    }
     scene.parts = scene.on[name];
     scene.index = 0;
     scene.partStartedAt = null;
@@ -506,6 +529,7 @@ function createScenePlayer(deps) {
 }
 
 module.exports = {
+  AWAY_MAX_MS,
   FAKE_NAP_MAX_MS,
   REACH_CLOSE_INSET_X,
   REACH_CLOSE_INSET_Y,
