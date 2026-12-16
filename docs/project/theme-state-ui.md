@@ -351,7 +351,7 @@ Mini 状态映射：
 
 ### Clawd Amigos（局域网好友，默认关闭）
 
-- 偏好：`lanFriendsEnabled`（默认 false）、`lanFriendsName`（只接受清洗过的名字，设置页经 `setLanFriendsName` 写入；空串即默认名 "Clawd"，清洗规则在 `src/friends-name.js`，最多 24 个码点）、`lanFriendsVisits`（默认 true，留给下一版的访问；这一版 main 的 `HOSTS_VISITS = false` 让 profile 始终发 `visits: false`，设置页也不显示这一行）。只有 `lanFriendsEnabled` 和 `companionEnabled` 同时为 true 时网络才开
+- 偏好：`lanFriendsEnabled`（默认 false）、`lanFriendsName`（只接受清洗过的名字，设置页经 `setLanFriendsName` 写入；空串即默认名 "Clawd"，清洗规则在 `src/friends-name.js`，最多 24 个码点）、`lanFriendsVisits`（默认 true，设置页的「接受拜访」；profile 发 `visits: 开关 && 当前主题是 clawd`）。只有 `lanFriendsEnabled` 和 `companionEnabled` 同时为 true 时网络才开
 - 懒启动：`src/main.js` 的 `syncFriends()` 在网络第一次要开时才 `require("./friends/friends-service")`；从未开过时 `src/friends/` 下一个模块都不加载。服务自己串行化开 / 关请求（`sync()`），退出时 `dispose()` 向每个好友说 bye，500 ms 内结束
 - 端口：TCP 23390–23394 中第一个空闲端口（`0.0.0.0`，WebSocket 路径 `/clawd-friends`），UDP 组播 `239.255.71.77:23395`（TTL 1，`reuseAddr`）。都在 23333–23338 之外；五个 TCP 端口全被占用时网络保持关闭，设置页提示 `no-port`
 - `src/friends/` 各模块：
@@ -360,10 +360,28 @@ Mini 状态映射：
   - `friends-channel.js`：纯加密，无 I/O。X25519 身份、6 位验证码、HKDF 派生的配对密钥与会话密钥、AES-256-GCM 封帧（计数器 IV，打不开、乱序或重放即断开）
   - `friends-link.js`：WebSocket 服务与客户端。拒绝带 `Origin` 头的连接（网页碰不到 Clawd）；邀请握手 commit → keys → reveal → 验证码 → accept，邀请 90 s 过期；每个好友一条加密会话，id 小的一方拨号，ping 20 s、静默 60 s 断开，重拨退避 5 / 15 / 60 / 300 s；连接数（总共 40 个 TCP，每个 IP 最多 8 个）、每 IP 配对次数、每秒消息数都有上限。防骚扰：邀请被拒（「以后再说」）、过期、被屏蔽，或出现在屏幕上之后被邀请方撤回（关闭或违规断开）后，该 IP 的配对请求 10 分钟内一律静默关闭；每 10 分钟最多 3 个邀请出现在屏幕上（气泡或设置页），超出的静默关闭；`blockInvite(inviteId)` 拒绝当前邀请（该 IP 同样等 10 分钟），邀请者不是好友时再屏蔽它的 id。reveal 里只有公钥，而任何 Clawd 都会把公钥发给来请求配对的人，接受之前没有证明私钥，所以邀请卡片上的屏蔽从不屏蔽或移除好友；好友只能在自己那一行屏蔽，那里的会话证明了身份
   - `friends-store.js`：userData 下的 `lan-friends.json`（0600，tmp + rename 原子写入），存本机身份、好友和屏蔽列表。文件读不了或由更新的版本写入时只读，网络保持关闭，绝不覆盖
-  - `friends-bubble.js`：更新气泡里的邀请（接受 / 以后再说）和挥手气泡；等气泡空闲再显示，从不挤掉更新提示。DND 期间邀请不出气泡（只在设置页），DND 开启时收起，结束后 2 s 内回来；DND 期间也没有挥手气泡
-  - `friends-service.js`：把上面几个组合成 main 开关的一个服务。决定谁拨号（看不见的好友按添加时的地址）、发送 profile、挥手、派对，并向设置页和右键菜单提供 `snapshot()` / `action()`（含 `block-invite`）。按地址邀请只接受 IPv4（服务只监听 IPv4），IPv6 地址返回 `ipv6`
-- 界面：`src/settings-tab-friends.js`（Settings → Friends，经 `settings:friends-snapshot` / `settings:friends-changed` / `settings:friends-action`，移除、屏蔽和邀请卡片上的屏蔽由 main 弹原生确认框）；右键菜单的「好友」子菜单只在有好友在线时出现；`src/settings-doll.js` 按每个好友自己的装扮画小人（衣橱页也用它）
-- 收到挥手时由 `companion-runtime` 的 `playSocial` 播放 `greet`（与测试模式同一个 gate，不花心情、不占冷却）；本机里程碑派对时向在线好友发 `party`，收到的 `party` 每个好友每分钟最多播一次。agent 工作、DND、mini 等照常优先
+  - `friends-bubble.js`：更新气泡里的邀请（接受 / 以后再说）和挥手气泡，以及两行短提示：菜单挥手没送到（「{name} didn't get your wave」）、拜访被拒或无人回应（「{name} can't take a visit right now」），各 5 s 自己消失、只在气泡空闲时出现。等气泡空闲再显示，从不挤掉更新提示。DND 期间邀请不出气泡（只在设置页），DND 开启时收起，结束后 2 s 内回来；DND 期间也没有挥手气泡和这两行提示
+  - `friends-service.js`：把上面几个组合成 main 开关的一个服务。决定谁拨号（看不见的好友按添加时的地址）、发送 profile、挥手、派对，并向设置页和右键菜单提供 `snapshot()` / `action()`（含 `block-invite`、`visit`、`recall`、`send-home`）。按地址邀请只接受 IPv4（服务只监听 IPv4），IPv6 地址返回 `ipv6`。拜访也在这里运行：线路起来时建一份 `friends-visit`，关网络或退出时先结束拜访（告诉对方 `visit-recall` / `visit-home` / `visit-cancel`）再说 bye；`visit-*` 消息、好友下线、移除和屏蔽都转给它；`snapshot().visit = { away, guest, underWay }`（`away` 是正在拜访的好友名，他在家里爬出箱子时已为 null；`underWay` 从发出请求到他出了箱子、以及有客人时都为 true，设置页的「拜访」按钮据此禁用）
+  - `friends-skits.js`：十个双人场景的纯数据和三个函数。每个节拍有主人（H）和客人（V）各一段：动画 key、`loopMs`，或走路（`curious` / `bouncy` / `tired` 走到 `close` / `beside` / `near` / `far` / `behind`）。`@` 结尾的 key（`greet@`、`shy@`、`poke@`）到屏幕上才按对方所在的一侧定方向。`planVisit` 先放 `hello`，再按两边性格加权抽 2–3 个不重复的场景（21 点到 6 点 `napTwo` ×3），主题缺动画的场景不抽；`resolveSkit` 决定互换角色（50%）和 `catchBall` 接没接住
+  - `friends-visit.js`：一次拜访两端的状态机，不依赖 Electron（计时、时钟、随机数注入）。旅行者 home → asking → leaving → away → returning → home，主人 free → expecting → playing → leaving → free。见下面的「拜访」
+  - `guest-window.js`：主人屏幕上的客人窗口，见下面的「拜访」
+- 界面：`src/settings-tab-friends.js`（Settings → Friends，经 `settings:friends-snapshot` / `settings:friends-changed` / `settings:friends-action`，移除、屏蔽和邀请卡片上的屏蔽由 main 弹原生确认框）。好友行是「挥手 / 拜访 / 移除 / 屏蔽」；拜访进行中时网络列表上方有一张卡片：「你的 Clawd 正在拜访 Bia」带「叫回来」，或「Bia 正在拜访你的 Clawd」带「送回家」。右键菜单的「好友」子菜单在有好友在线或拜访进行中时出现：每个在线好友有「挥手 / 拜访」，出门时最上面是「叫回来」，有客人时是「送 {name} 回家」；拜访类菜单项等菜单关掉后才执行（菜单开着时 `isPetFreeForIdle()` 为 false）。`src/settings-doll.js` 按每个好友自己的装扮画小人（衣橱页也用它）
+- 收到挥手时由 `companion-runtime` 的 `playSocial` 播放 `greet`（与测试模式同一个 gate，不花心情、不占冷却）；本机里程碑派对时向在线好友发 `party`（出门在外时不发），收到的 `party` 每个好友每分钟最多播一次。agent 工作、DND、mini 等照常优先
+- 社交场景的规则（`playSocial`，`companion-runtime` 里的契约注释为准）：
+  - 返回 true 即接受，之后 `onEnd(finished)` 恰好一次；返回 false 的从不回调。启动时发送失败会在 `playSocial` 返回 true 之前就 `onEnd(false)`
+  - 好友的场景从不被另一个好友场景打断，本机的里程碑派对也不会：两者播放时 `playSocial` 返回 false；要替换先 `stopSocial()`。伴侣自己的其他场景（淘气、节拍、抚摸）会被切掉。被切场景的 `onEnd(false)` 运行期间 `playSocial` 也返回 false，想重试要放到计时器里
+  - 工作、关闭的测试 gate 或任何别的视觉立刻结束社交场景：main 每登记一次视觉请求（状态变化、点击和拖拽反应、刷新）就在微任务里调用 `checkSocial()`，tick 在所有状态下兜底
+- 出门（`startAway({ thrown, onAway, onEnded })` / `endAway()` / `isAway()`）：同一类社交场景，`boxIn`（被扔出去时省略）→ `boxAway` 循环（最多 240 s）→ `boxOut`。箱子合上、发出第一帧 `boxAway` 时 `onAway()` 一次；`onEnded(reason)` 一次：`home`（`endAway()` 叫他出来）、`timeout`（240 s 到）、`called`（工作、权限、点击或拖拽、DND、mini、Alive 关闭、`stopSocial` 或发送失败抢走了屏幕：他立刻在家，不播 `boxOut`）。爬进去时 `endAway()` 会让 `boxIn` 播完再 `boxOut`。菜单打开不收起箱子。单击箱子 = 叫他回来（`visit-recall` 后 `boxOut`）；抚摸箱子、拖拽、点击反应 = `called`；悬停什么也不做
+- 出门在外或有客人时（`setSocial(true)`）他不打瞌睡（`sleepClockMs` 为 0）、不走动，也不开始自己的任何场景（派对、淘气、节拍、欢迎、闲置活动），到期的等拜访结束再说
+- 拜访（规格 6.3，六种消息，主人那边上演全部）：
+  - 顺序：旅行者 `visit-ask { visitId, mode: "box" }` → 主人 `visit-yes`（或 `visit-no { reason: busy | off }`）→ 旅行者播 `boxIn`，箱子合上后 `visit-start` → 主人开客人窗口：`boxDrop`、`boxOut`、`hello`、2–3 个场景、`boxIn`、`boxLift`、关窗口 → `visit-home { visitId, skits, hat: null }` → 旅行者在家播 `boxOut`。提前结束：`visit-cancel`（任一方，`visit-start` 之前）、`visit-recall`（旅行者，之后）；主人收到后客人快速离开，照常发 `visit-home`
+  - 谁能接待（main 的 `canHostFriendsVisit`）：`lanFriendsVisits` 关为 `off`；主题不是 clawd 或有调试阻挡原因（DND、mini、权限气泡、agent 工作、拖拽、隐藏）为 busy；还没有客人时还要 `isPetFreeForIdle()`（菜单开着、快打瞌睡也算 busy），客人来了以后每 500 ms 只检查工作，所以主人打开自己的菜单不会赶走客人。谁能出门（`canTravelToFriend`）：clawd 主题、无阻挡原因、`isPetFreeForIdle()`，不看「接受拜访」。一次一个：出门的不接待，接待的不出门；两边同时请求时 id 小的去，另一个收到 `busy`
+  - 时限：请求 10 s 没回答就放弃（显示被拒提示），主人答应后 10 s 没有 `visit-start` 就放弃；场景从 `hello` 开始最多 120 s（只在场景之间检查，正在演的场景演完）；主人从 `visit-start` 起最多 200 s，旅行者从答应起 270 s 看门狗（时钟回拨超过 2 s 也算），他在家爬出箱子 10 s 后无论如何结束。被拒（`visit-no`）或无人回应时，旅行者那边显示一次「{name} can't take a visit right now」
+  - 工作总是赢：旅行者在家被叫回（`called`）就发 `visit-recall`，人立刻在家；主人这边自己的部分被切（`onEnd(false)`），或 500 ms 检查发现不能接待，客人就快速离开（4 s 内：`boxIn` + `boxLift`），再发 `visit-home`。主人的每个出口都关窗口并 `setSocial(false)`
+  - 节拍：两段同时开始，都结束才算完，下一拍在同一轮开始（不留空隙，theme 的 idle 不会闪出来）。主人那段经 `playSocial`（`@` key 朝客人所在的一侧，`once` 保留作者的时长）；场景给主人的走路让他原地站着。`playSocial` 拒绝时：不能接待就快速离开，否则（例如另一个好友的挥手正在播）这一拍他站着，拜访继续
+  - 客人窗口（`src/friends/guest-window.js`，页面 `src/guest.html` + `src/guest-renderer.js` + `src/dressed-sprite.js`，preload `src/preload-guest.js`）：和主人窗口一样大的透明窗口，`focusable: false`、`showInactive`、`keepOutOfTaskbar`，Linux 上 `type: "toolbar"`；位置以中心距、窗口宽度 L 计：`close` 0.62、`beside` 0.8、`near` 1.6、`far` 3，`behind` 是另一侧的 `beside`；选工作区里空间更大的一侧，和主人同高；主人被拖走时下一拍跟过去，主人改大小或显示器拔掉时重新摆到旁边，没地方就算丢失。主人总在前面：他的身体框和主人的身体框（主题 idle 的身体框）重叠时（走到 `behind`，或主人被拖到他身上），页面把他淡出（120 ms）、他不接鼠标、Linux 命中窗口收起，身体离开后再出现，所以他从主人身后绕过去，从不穿过主人。只有他的身体接鼠标：Windows / macOS 上窗口其余部分穿透、页面报告指针是否在他身上；Linux 上窗口全部穿透，身体上方另有一个小命中窗口（`src/guest-hit.html` + `src/preload-guest-hit.js`，大小是主题的身体框，跟着他走和转身）。单击：按点击的一侧播 `clawd-react-left/right`，然后接着做原来的事；右键：「送回家」；不能拖拽
+  - 衣服：只有装扮的 id 过网络（`normalizeLook`，本机目录里没有的忽略），用主人本机的美术和衣物画；身体颜色不传。旅行者拜访途中换装，主人那边的客人跟着换
+  - `CLAWD_FRIENDS_SKIT=<id>`（只在未打包的 app 里读取）：主人这边每次拜访只演 `hello` 和这个场景，用来逐个查看场景；未知 id、`hello` 忽略
 - 信任规则：网络来的东西只会变成解析过的 id 和文本。名字经 `cleanName` 清洗（去掉控制字符、所有格式字符 `\p{Cf}`、组合用连接符和韩文填充符；只剩空白、无底字的组合符号或盲文空格时用默认名），只以文本放进页面；装扮只接受本地目录里存在的 id（`normalizeLook`），未知的忽略；从不变成文件、路径、HTML 或代码。好友只有在对方用新的配对密钥证明持有私钥（第一个封帧打开）之后才写入文件。日志只记消息类型、数量和错误码，不记名字、地址、密钥、验证码或消息内容
 
 ### Click Reactions

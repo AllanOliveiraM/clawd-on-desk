@@ -54,15 +54,21 @@ This document holds the per-file responsibility table that was previously embedd
 | `src/settings-tab-wardrobe.js` | Settings → Wardrobe：换装、预览、保存搭配、尚未解锁的衣物；所有选择经 `setPetLook`，一次换装一次 commit |
 | `src/settings-doll.js` | 设置页里穿着某套 look 的静止小人，衣橱页和好友页共用 |
 | `src/friends-name.js` | Clawd 在网络上的名字清洗（控制字符、不可见标记、最多 24 码点）；纯函数，prefs 用它而不必加载 `src/friends/` |
-| `src/friends/friends-service.js` | Clawd Amigos 服务：main 懒加载并开关它（串行化 `sync()`、退出时 `dispose()`），决定谁拨号，发送 profile / 挥手 / 派对，向设置页和菜单提供 `snapshot()` / `action()` |
+| `src/friends/friends-service.js` | Clawd Amigos 服务：main 懒加载并开关它（串行化 `sync()`、退出时 `dispose()`），决定谁拨号，发送 profile / 挥手 / 派对，每次线路会话运行一份拜访（`friends-visit`），向设置页和菜单提供 `snapshot()` / `action()` |
 | `src/friends/friends-discovery.js` | UDP 组播 `239.255.71.77:23395` 寻找附近的 Clawd：公告、回应、95 s 过期，逐个外部接口发送；只接受来自本机非虚拟接口子网、端口在 23390–23394 的公告 |
 | `src/friends/friends-interfaces.js` | 哪些 IPv4 接口算本机的网络（排除内部、Docker / 虚拟网桥）：服务列出可输入的地址，搜索据此判断公告来源子网；纯函数 |
 | `src/friends/friends-link.js` | 23390–23394 上的 WebSocket 服务与客户端：邀请握手与验证码、每个好友一条加密会话、心跳、重拨与各种上限 |
 | `src/friends/friends-channel.js` | 纯加密，无 I/O：X25519 身份、配对码、HKDF 密钥、AES-256-GCM 封帧 |
 | `src/friends/friends-protocol.js` | 端口与组播地址常量、线上公告和消息的解析器（只返回已知字段）、`sanitizeProfile` |
 | `src/friends/friends-store.js` | userData 下的 `lan-friends.json`：本机身份、好友与屏蔽列表；0600 原子写入，读不了或由更新版本写入时只读 |
-| `src/friends/friends-bubble.js` | 更新气泡里的好友邀请（接受 / 以后再说）与挥手气泡，从不挤掉更新提示 |
-| `src/settings-tab-friends.js` | Settings → Friends：开关、名字、附近、邀请与验证码、好友列表、挥手 / 移除 / 屏蔽、按地址连接 |
+| `src/friends/friends-bubble.js` | 更新气泡里的好友邀请（接受 / 以后再说）、挥手气泡，以及挥手没送到、拜访被拒的一行提示，从不挤掉更新提示 |
+| `src/friends/friends-visit.js` | 一次拜访的两端状态机（旅行者 / 主人）：六种 `visit-*` 消息、时限与看门狗、提前结束、工作打断、两边同时请求；主人逐拍上演场景，每个出口关客人窗口并 `setSocial(false)`。无 Electron，计时 / 时钟 / 随机注入 |
+| `src/friends/friends-skits.js` | 十个双人场景的数据（每拍主人一段、客人一段）、按两边性格加权抽签的 `planVisit`、决定互换角色和接球结果的 `resolveSkit`；纯函数 |
+| `src/friends/guest-window.js` | 主人屏幕上的客人窗口：站位（close / beside / near / far / behind）、走路（身体和主人重叠时藏到主人身后）、播放、换装、点击反应和「送回家」菜单、离开（`boxIn` + `boxLift`，快速离开 4 s 内）、跟随主人和显示器变化；Linux 上身体上方的小命中窗口 |
+| `src/guest.html` + `src/guest.css` + `src/guest-renderer.js` + `src/preload-guest.js` | 客人页面：`<object>` 播放 SVG，衣物按宠物的顺序分五层，在主人身后时淡出；preload 只收四种消息、发五种，每种都先校验 |
+| `src/guest-hit.html` + `src/preload-guest-hit.js` | Linux 上客人身体上方命中窗口的空白页面：只报告点了身体哪一半和右键，不向页面暴露任何东西 |
+| `src/dressed-sprite.js` | 穿衣的 Clawd 精灵（客人页面用）：与宠物窗口同样的布局、描述和视线模块，一个 rAF 摆放所有衣物，新动画加载好才替换旧的，镜像与旋转 |
+| `src/settings-tab-friends.js` | Settings → Friends：开关、名字、接受拜访、附近、邀请与验证码、好友列表、挥手 / 拜访 / 移除 / 屏蔽 / 解除屏蔽、拜访卡片（叫回来 / 送回家）、按地址连接 |
 | `agents/registry.js` | agent 注册表 |
 | `agents/codex-log-monitor.js` | Codex JSONL fallback 轮询 |
 | `agents/gemini-log-monitor.js` | legacy Gemini session JSON 轮询器；当前 Gemini hook-only 路径不启动 |
