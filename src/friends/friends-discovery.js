@@ -1,0 +1,236 @@
+"use strict";
+
+// Finding the other Clawds on the local network: UDP multicast announcements.
+// All I/O is injected so the module can be tested with fakes.
+
+const { MULTICAST, buildAnnouncement, parseAnnouncement } = require("./friends-protocol");
+
+const START_DELAYS = [0, 1000, 2000]; // announcements at 0, 1 s and 3 s
+const PERIOD_MS = 30000;
+const JITTER_MS = 5000;
+const PEER_TTL_MS = 95000;
+const SWEEP_MS = 5000;
+const REPLY_GAP_MS = 2000;
+
+function createDiscovery({
+  getSelf,
+  onChange,
+  dgram = require("dgram"),
+  networkInterfaces = require("os").networkInterfaces,
+  timers = { setTimeout, clearTimeout },
+  now = Date.now,
+  random = Math.random,
+} = {}) {
+  let socket = null;
+  let state = "idle"; // idle | starting | running
+  let startPromise = null;
+  let announceTimer = null;
+  let sweepTimer = null;
+  let lastReply = -Infinity;
+  let queue = [];
+  let pumping = false;
+  const joined = new Set();
+  const peers = new Map(); // id -> { id, name, address, port, lastSeen, addrSeen }
+
+  function notify() {
+    try { if (onChange) onChange(); } catch {}
+  }
+
+  function externalAddresses() {
+    const out = [];
+    let all = {};
+    try { all = networkInterfaces() || {}; } catch {}
+    for (const list of Object.values(all)) {
+      for (const i of list || []) {
+        if (i && !i.internal && (i.family === "IPv4" || i.family === 4) && i.address) out.push(i.address);
+      }
+    }
+    return out;
+  }
+
+  function joinNew(addresses) {
+    for (const addr of addresses) {
+      if (joined.has(addr)) continue;
+      try {
+        socket.addMembership(MULTICAST.group, addr);
+        joined.add(addr);
+      } catch {} // ENODEV, EADDRINUSE...: skip this interface
+    }
+  }
+
+  // Sends are queued and done one interface at a time: setMulticastInterface
+  // is socket-wide and send() may finish after the call returns.
+  function pump() {
+    if (pumping) return;
+    pumping = true;
+    const step = () => {
+      const job = queue.shift();
+      if (!job) { pumping = false; return; }
+      if (job.close) {
+        const s = socket;
+        socket = null;
+        try { s.close(() => { job.done(); step(); }); } catch { job.done(); step(); }
+        return;
+      }
+      const addrs = externalAddresses();
+      if (!job.bye) joinNew(addrs);
+      let i = 0;
+      const next = () => {
+        if (i >= addrs.length) { step(); return; }
+        const addr = addrs[i++];
+        let called = false;
+        const after = () => { if (!called) { called = true; next(); } };
+        try {
+          socket.setMulticastInterface(addr);
+          socket.send(job.buf, MULTICAST.port, MULTICAST.group, after);
+        } catch { after(); }
+      };
+      next();
+    };
+    step();
+  }
+
+  function enqueue(job) {
+    queue.push(job);
+    pump();
+  }
+
+  function announce() {
+    if (state !== "running") return;
+    let buf;
+    try { buf = buildAnnouncement(getSelf()); } catch { return; }
+    enqueue({ buf });
+  }
+
+  function scheduleAnnounce(index) {
+    const delay = index < START_DELAYS.length
+      ? START_DELAYS[index]
+      : PERIOD_MS + Math.round((random() * 2 - 1) * JITTER_MS);
+    announceTimer = timers.setTimeout(() => {
+      announce();
+      scheduleAnnounce(index + 1);
+    }, delay);
+  }
+
+  function sweep() {
+    const t = now();
+    let removed = false;
+    for (const [id, p] of peers) {
+      if (t - p.lastSeen >= PEER_TTL_MS) { peers.delete(id); removed = true; }
+    }
+    if (removed) notify();
+    sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
+  }
+
+  function onMessage(msg, rinfo) {
+    if (state !== "running") return;
+    const info = parseAnnouncement(msg);
+    if (!info) return;
+    let self;
+    try { self = getSelf(); } catch { return; }
+    if (info.id === self.id) return;
+    const address = rinfo && rinfo.address;
+    const t = now();
+    const peer = peers.get(info.id);
+
+    if (info.bye) {
+      if (peers.delete(info.id)) notify();
+      return;
+    }
+    if (!peer) {
+      peers.set(info.id, { id: info.id, name: info.name, address, port: info.port, lastSeen: t, addrSeen: t });
+      notify();
+      if (t - lastReply >= REPLY_GAP_MS) {
+        lastReply = t;
+        announce();
+      }
+      return;
+    }
+    peer.lastSeen = t;
+    let changed = false;
+    if (address === peer.address) {
+      peer.addrSeen = t;
+    } else if (t - peer.addrSeen >= PEER_TTL_MS) {
+      peer.address = address;
+      peer.addrSeen = t;
+      changed = true;
+    } else {
+      return; // still hearing the first address: keep it
+    }
+    if (peer.name !== info.name) { peer.name = info.name; changed = true; }
+    if (peer.port !== info.port) { peer.port = info.port; changed = true; }
+    if (changed) notify();
+  }
+
+  function teardownTimers() {
+    if (announceTimer !== null) timers.clearTimeout(announceTimer);
+    if (sweepTimer !== null) timers.clearTimeout(sweepTimer);
+    announceTimer = sweepTimer = null;
+  }
+
+  function start() {
+    if (process.env.CLAWD_FRIENDS_NO_MULTICAST === "1") return Promise.resolve();
+    if (state !== "idle") return startPromise;
+    state = "starting";
+    const s = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    socket = s;
+    startPromise = new Promise((resolve, reject) => {
+      let bound = false;
+      s.on("error", (err) => {
+        if (!bound) {
+          bound = true;
+          state = "idle";
+          socket = null;
+          startPromise = null;
+          try { s.close(); } catch {}
+          reject(err);
+          return;
+        }
+        console.warn(`[friends] discovery socket error: ${(err && err.code) || "unknown"}`);
+      });
+      s.on("message", onMessage);
+      s.bind(MULTICAST.port, () => {
+        if (bound) return;
+        bound = true;
+        if (socket !== s) { resolve(); return; } // stopped while binding
+        try {
+          s.setMulticastTTL(1);
+          s.setMulticastLoopback(true);
+        } catch {}
+        state = "running";
+        joinNew(externalAddresses());
+        scheduleAnnounce(0);
+        sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
+        resolve();
+      });
+    });
+    return startPromise;
+  }
+
+  function stop() {
+    if (state === "idle") return Promise.resolve();
+    const wasRunning = state === "running";
+    state = "idle";
+    startPromise = null;
+    teardownTimers();
+    peers.clear();
+    joined.clear();
+    if (!socket) return Promise.resolve();
+    return new Promise((resolve) => {
+      if (wasRunning) {
+        try { enqueue({ bye: true, buf: buildAnnouncement({ id: getSelf().id, bye: true }) }); } catch {}
+      }
+      enqueue({ close: true, done: resolve });
+    });
+  }
+
+  function listPeers() {
+    return [...peers.values()].map((p) => ({
+      id: p.id, name: p.name, address: p.address, port: p.port, lastSeen: p.lastSeen,
+    }));
+  }
+
+  return { start, stop, peers: listPeers };
+}
+
+module.exports = { createDiscovery };
