@@ -17,8 +17,8 @@ Under each friend on Settings → Friends, `Bia's screen`: `Left`, `Either` or `
 
 - **Throws** — a throw at your left edge goes only to a friend on the left or on either side, and one at your right edge only to a friend on the right or on either side. Among them, the most points and then the latest visit still decide.
 - **Ball game** — the ball goes out and comes in by the edge on that friend's side.
-- **Visits** — that friend's Clawd stands on that side of yours, and thrown, flies in by that edge.
-- **As before when it can't** — `Either`, the default, works exactly as in 1.7.0.17. The side only picks an edge with no monitor of yours past it: at the seam between two of your monitors a throw still bounces and the ball takes your other outer edge. A visitor with no room on that side stands on the other.
+- **Visits** — that friend's Clawd, coming by box, stands on that side of yours; thrown, he flies in by that edge and lands where his flight ends.
+- **As before when it can't** — `Either`, the default, works exactly as in 1.7.0.17. The side only picks an edge with no monitor of yours past it: at the seam between two of your monitors a throw still bounces, and the ball and a friend thrown to you take your other outer edge. A visitor with no room on that side stands on the other.
 - **Yours only** — the side is kept on your computer with the friend and never sent, so each of you sets your own (mirrored: Bia on the right of Ana's screen, Ana on the left of Bia's). A friend removed and invited again is back on `Either`.
 
 ### Privacy

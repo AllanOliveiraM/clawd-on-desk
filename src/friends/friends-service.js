@@ -133,6 +133,8 @@ function warn(message, error) {
 //   skit: a skit id every visit here plays after hello (tests only), or null;
 //   setHead(value), ownHat(): a hat between friends on our pet, in memory
 //     only, and the hat he wears of his own (friends-visit.js has the rest);
+//   outerSide(side) -> "left" | "right", optional: the outer edge a thrown
+//     guest whose screen is on `side` of ours flies in by (as the ball's);
 //   onHatTaken(friendId), optional: a hat changed heads with this friend.
 // getConfig() -> { enabled, name, visits, spontaneous }: visits is "Accept
 //   visits", spontaneous "Visit friends on his own"; both on for the draw.
@@ -644,6 +646,8 @@ function createFriendsService({
         selfId: () => selfId,
         personality: () => hooks.personality(),
         hasArt: (key) => hooks.hasArt(key) === true,
+        // A thrown guest set on a side comes in by main's outer edge for it.
+        outerSide: (side) => (typeof hooks.outerSide === "function" ? hooks.outerSide(side) : side),
         skit: hooks.skit || null,
         setHead: typeof hooks.setHead === "function" ? (value) => hooks.setHead(value) : null,
         ownHat: () => (typeof hooks.ownHat === "function" ? hooks.ownHat() : "none"),

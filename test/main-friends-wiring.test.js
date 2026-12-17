@@ -370,6 +370,18 @@ it("a visit gets the pet, our personality and the clawd art; one skit by name on
   h.values.idleActivities = false;
   assert.equal(visits.canWander(), false);
 
+  // A thrown guest set on a side comes in by the edge the ball would use for
+  // it: that side when it is outer, else the other outer edge.
+  const one = { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+  h.ctx.screen.getAllDisplays = () => [one];
+  h.ctx.getNearestWorkArea = () => ({ ...one.workArea });
+  assert.equal(visits.outerSide("left"), "left");
+  assert.equal(visits.outerSide("right"), "right");
+  h.ctx.screen.getAllDisplays = () => [one, { bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } }];
+  assert.equal(visits.outerSide("right"), "left", "a monitor of ours past the right edge: in by the left");
+  assert.equal(visits.outerSide("left"), "left");
+  assert.equal(h.options.ball.outerSide("right"), "left", "the ball reads the same screen");
+
   const dev = harness({ lanFriendsEnabled: true });
   dev.ctx.process.env.CLAWD_FRIENDS_SKIT = "coffee";
   dev.sync();

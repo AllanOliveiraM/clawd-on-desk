@@ -7286,6 +7286,8 @@ function readFriendsVisitHooks() {
     // Every visit here plays hello and this one skit, to look at it (never
     // in the packaged app; an unknown id is ignored).
     skit: typeof skit === "string" && skit ? skit : null,
+    // A thrown guest set on a side flies in by the edge the ball would use.
+    outerSide: friendsOuterSide,
   };
 }
 // The ball game (phase C): the ball window's controller, made when a rally
@@ -7307,6 +7309,18 @@ const friendsBallRules = () => require("./friends/friends-ball");
 function friendsPetWorkArea() {
   const bounds = getPetWindowBounds();
   return bounds ? getNearestWorkArea(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2) : null;
+}
+// The edge of the pet's screen the ball goes by with a friend, and a thrown
+// guest of his comes in by: `prefer` (the side of this screen the friend's
+// is on, null for either) when no monitor of ours is past it, else the
+// other outer edge, else the side with more room (outerSideFor).
+function friendsOuterSide(prefer) {
+  return friendsBallRules().outerSideFor({
+    displays: screen.getAllDisplays(),
+    workArea: friendsPetWorkArea(),
+    body: friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
+    prefer,
+  });
 }
 // The ball game needs the clawd theme and a pet no work holds: no agent busy,
 // permission, DND, mini or hidden pet. A drag or his menu is no reason to
@@ -7345,13 +7359,7 @@ function readFriendsBallHooks() {
     canStart: () => !friendsBallBlocked() && isPetFreeForIdle() && isFriendsPetAwake(),
     getHostBounds: () => friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
     getWorkArea: friendsPetWorkArea,
-    // `prefer`: the side of this screen the friend's is on (null: either).
-    outerSide: (prefer) => friendsBallRules().outerSideFor({
-      displays: screen.getAllDisplays(),
-      workArea: friendsPetWorkArea(),
-      body: friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
-      prefer,
-    }),
+    outerSide: friendsOuterSide,
     personality: () => readCompanionConfig().personality,
   };
 }

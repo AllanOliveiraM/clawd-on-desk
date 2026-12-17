@@ -256,6 +256,11 @@ function fakeVisitGuest(h, options) {
   };
   g.play = () => new Promise(() => {});
   g.walk = () => new Promise(() => {});
+  g.flown = [];
+  g.fly = (args) => {
+    g.flown.push(args);
+    return new Promise(() => {});
+  };
   g.side = () => "right";
   g.wear = (look) => g.worn.push(look);
   g.leave = () => {
@@ -359,6 +364,8 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, h
     dice: 0.99, // the ball game's dice: 0.99 never misses
     rallies: [], // what onRallyEnd heard
     outerAsked: [], // what the ball's outerSide hook was asked with
+    visitOuterAsked: [], // what the visit's outerSide hook was asked with
+    outerEdge: null,
   };
   h.pet = fakeVisitPet(h);
   h.service = createFriendsService({
@@ -392,6 +399,11 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, h
         return h.canHost;
       },
       canTravel: () => h.canTravel,
+      // main's outer edge for a friend set on `prefer` (h.outerEdge overrides).
+      outerSide: (prefer) => {
+        h.visitOuterAsked.push(prefer);
+        return h.outerEdge || prefer;
+      },
       personality: () => "calm",
       hasArt: () => true,
       ...(hats ? { setHead: (value) => h.heads.push(value), ownHat: () => h.ownHat } : {}),
@@ -2328,4 +2340,23 @@ test("a visiting friend's window opens on the side of our screen he is on", asyn
   const either = receive(other, cid);
   await flush();
   assert.equal(either.openedSide, null, "either side: left to the room, as before");
+});
+
+test("a thrown friend set on a side flies in by the edge main picks for that side", async (t) => {
+  for (const [set, outerEdge, from] of [["right", "left", "left"], ["right", null, "right"], [null, "right", "left"]]) {
+    const h = setup(t, { visits: true });
+    await h.service.sync();
+    const bia = onlineFriend(h, "Bia");
+    if (set) await h.service.action({ op: "set-side", id: bia.id, side: set });
+    h.outerEdge = outerEdge; // "left": a monitor of ours is past the right edge
+    h.link.emit("message", { id: bia.id, message: { t: "visit-ask", visitId: "v1", mode: "thrown" } });
+    assert.equal(h.link.messages("visit-yes").length, 1);
+    h.link.emit("message", { id: bia.id, message: { t: "visit-start", visitId: "v1", fly: { side: "right", vx: 2600, vy: 0, y: 0.5 } } });
+    const [guest] = h.guests;
+    assert.equal(guest.openedSide, set);
+    guest.arrive(true);
+    await flush();
+    assert.deepEqual(guest.flown.map((f) => f.from), [from], `${set}/${outerEdge}`);
+    assert.deepEqual(h.visitOuterAsked, set ? [set] : [], "asked only for a side that is set");
+  }
 });

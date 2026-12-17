@@ -36,9 +36,9 @@
 // the wall decides. A yes already in: he goes through, the closed box takes
 // his place at home (no boxIn) and visit-start carries his flight
 // { side, vx, vy, y }; the host's guest flies in at the same height instead
-// of the box dropping, by the edge on the side of the host's screen the
-// traveler's is on (getFriend's side), or else by the edge across from the
-// one he left by. No yes yet: visit-cancel, and he bounces as always (a late
+// of the box dropping, by the outer edge on the side of the host's screen
+// the traveler's is on (getFriend's side, through outerSide), or else by the
+// edge across from the one he left by. No yes yet: visit-cancel, and he bounces as always (a late
 // yes gets visit-cancel too). A thrown ask that comes to nothing is never a
 // refusal: he just bounced.
 //
@@ -58,7 +58,13 @@
 //   isOnline(friendId) -> boolean.
 //   getFriend(friendId) -> { name, look, personality, visits, side } | null:
 //     side is the side of our screen his is on ("left" | "right"), or null
-//     for either side. His window opens there, and thrown he flies in by it.
+//     for either side. His window opens there, and thrown he flies in by
+//     outerSide(side).
+//   outerSide(side) -> "left" | "right": the edge of our screen a thrown
+//     guest set on `side` flies in by: that one when no monitor of ours is
+//     past it, else the other outer edge (main's outerSideFor, as the ball).
+//     Asked only for a side that is set; without it, or with no clear
+//     answer, the side itself.
 //   pet: { playSocial, stopSocial, setSocial, startAway, endAway }, the
 //     companion runtime (its contract is above playSocial there).
 //   openGuest({ friendId, onSendHome, onLost }) -> a guest window
@@ -393,6 +399,7 @@ function createVisits({
   onHatTaken = () => {},
   onHatLoan = () => {},
   makeRoom = () => {},
+  outerSide = (side) => side,
 } = {}) {
   const onlySkit = typeof skit === "string" && skit !== "hello" && Object.hasOwn(SKITS, skit) ? SKITS[skit] : null;
   // The traveler's side: { friendId, visitId, mode, phase, started, timer,
@@ -478,6 +485,12 @@ function createVisits({
   function friendOf(friendId) {
     const friend = valueOf(() => getFriend(friendId));
     return friend && typeof friend === "object" ? friend : null;
+  }
+
+  // The edge a thrown guest set on `side` comes in by (outerSide above).
+  function inEdge(side) {
+    const edge = valueOf(() => outerSide(side));
+    return edge === "left" || edge === "right" ? edge : side;
   }
 
   // ── hats ──
@@ -921,10 +934,12 @@ function createVisits({
     }
     if (v.phase !== "expecting") return;
     const fly = v.mode === "thrown" ? flyOf(flight) : null;
-    // He comes in by the edge on the side his screen is on; with either
-    // side, by the one across from the edge he left the friend's screen by.
+    // He comes in by the outer edge on the side his screen is on (never
+    // through a seam of our own monitors); with either side, by the one
+    // across from the edge he left the friend's screen by, as before.
     if (fly) {
-      const from = sideOf(friendOf(friendId)) || (fly.side === "right" ? "left" : "right");
+      const side = sideOf(friendOf(friendId));
+      const from = side ? inEdge(side) : (fly.side === "right" ? "left" : "right");
       v.fly = { from, vx: fly.vx, vy: fly.vy, y: fly.y };
     }
     v.timer = cancel(v.timer);

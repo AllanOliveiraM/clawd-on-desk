@@ -231,6 +231,8 @@ function world() {
     const node = {
       id, can: { host: true, travel: true }, travelAsked: [], guests: [], refused: [], deaf: false, noVisits: false,
       flyResult: true, sideOf: {}, // the side of this screen each friend's is on, as set here
+      seam: null, // an edge of this screen with another of its monitors past it
+      outerAsked: [], // what outerSide was asked with
     };
     node.pet = fakePet(clock);
     node.visits = createVisits({
@@ -254,6 +256,13 @@ function world() {
       canTravel: (mode) => {
         node.travelAsked.push(mode);
         return node.can.travel;
+      },
+      // As main's outerSideFor: the side asked for when that edge is outer,
+      // else the other one.
+      outerSide: (prefer) => {
+        node.outerAsked.push(prefer);
+        if (node.outerSide) return node.outerSide(prefer);
+        return node.seam === prefer ? (prefer === "left" ? "right" : "left") : prefer;
       },
       timers: clock.timers,
       now: clock.now,
@@ -331,6 +340,41 @@ test("thrown to a friend who set the side we are on: he flies in by that edge, h
     assert.ok(guest, `${wall}/${set}: the friend's screen gets him`);
     assert.equal(guest.openedWith.side, set, `${wall}/${set}: his window opens on that side`);
     assert.deepEqual(guest.flown, [{ from, vx, vy: 300, y: 0.35 }], `${wall}/${set}: in from the ${from}`);
+    assert.deepEqual(b.outerAsked, set ? [set] : [], `${wall}/${set}: the screen is asked only for a side that is set`);
+  }
+});
+
+test("thrown to a friend whose set side is a seam of his own monitors: he flies in by the other, outer edge", async () => {
+  // [the side B set for A, B's seam, the edge he comes in by]; A leaves by his right wall.
+  for (const [set, seam, from] of [["right", "right", "left"], ["left", "left", "right"], ["right", "left", "right"], [null, "left", "left"]]) {
+    const w = world();
+    const a = w.nodes[A];
+    const b = w.nodes[B];
+    if (set) b.sideOf[A] = set;
+    b.seam = seam;
+    assert.deepEqual(a.visits.throwTo(B, THROW), { ok: true });
+    await w.clock.advance(2 * LATENCY_MS);
+    assert.equal(a.visits.wallHit(WALL), true);
+    await w.clock.advance(2 * LATENCY_MS + 30);
+    const [guest] = b.guests;
+    assert.ok(guest, `${set}/${seam}: the friend's screen gets him`);
+    assert.deepEqual(guest.flown, [{ from, vx: 2600, vy: 300, y: 0.35 }], `${set}/${seam}: in from the ${from}`);
+    assert.equal(guest.openedWith.side, set, "his window still opens on the side set (only the flight needs an outer edge)");
+  }
+});
+
+test("a screen that cannot say, or says nonsense: a set side is taken as it is", async () => {
+  for (const answer of [() => { throw new Error("no screen"); }, () => "up", () => undefined]) {
+    const w = world();
+    const a = w.nodes[A];
+    const b = w.nodes[B];
+    b.sideOf[A] = "right";
+    b.outerSide = answer;
+    assert.deepEqual(a.visits.throwTo(B, THROW), { ok: true });
+    await w.clock.advance(2 * LATENCY_MS);
+    assert.equal(a.visits.wallHit(WALL), true);
+    await w.clock.advance(2 * LATENCY_MS + 30);
+    assert.deepEqual(b.guests[0].flown, [{ from: "right", vx: 2600, vy: 300, y: 0.35 }]);
   }
 });
 
@@ -344,6 +388,7 @@ test("by box, his window opens on the side the host set for him; either side is 
     assert.ok(await until(w, () => b.guests.length === 1 && b.guests[0].openedWith), `${set}: he comes over`);
     assert.equal(b.guests[0].openedWith.side, set);
     assert.deepEqual(b.guests[0].flown, [], "by box: no flight");
+    assert.deepEqual(b.outerAsked, [], "by box: no edge to ask about");
   }
 });
 
