@@ -421,12 +421,63 @@ test("today and the best rally are kept, and junk in them never costs a friend",
   assert.deepEqual([read.today, read.recordBall], [null, 0]);
 });
 
+// ── the side of the screen a friend is on (alive-1.7.0.18) ──
+
+test("the side a friend's screen is on is kept; anything else is either side, and never costs a friend", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const f = makeFriend();
+  store.add(f);
+  assert.equal(store.get(f.id).side, null, "either side by default");
+  assert.equal(store.list()[0].side, null);
+  assert.equal(store.update(f.id, { side: "left" }), true);
+  assert.equal(store.get(f.id).side, "left");
+  store.flush();
+  assert.equal(createFriendsStore({ filePath: file }).get(f.id).side, "left", "saved");
+
+  // Only left, right or either: anything else leaves it as it was.
+  for (const junk of ["up", "LEFT", 1, {}, [], undefined, ""]) store.update(f.id, { side: junk });
+  assert.equal(store.get(f.id).side, "left");
+  store.update(f.id, { side: "right" });
+  assert.equal(store.get(f.id).side, "right");
+  store.update(f.id, { side: null });
+  assert.equal(store.get(f.id).side, null);
+
+  // From a file: junk is either side, and the friend is kept.
+  const junkFile = tmpFile(t);
+  fs.mkdirSync(path.dirname(junkFile), { recursive: true });
+  const [g, h, k] = [makeFriend(), makeFriend(), makeFriend()];
+  fs.writeFileSync(junkFile, JSON.stringify({
+    version: 1, identity: createIdentity(), blocked: [],
+    friends: [{ ...g, side: "middle" }, { ...h, side: 7 }, { ...k, side: "right" }],
+  }));
+  const read = createFriendsStore({ filePath: junkFile });
+  assert.deepEqual(read.list().map((x) => x.side), [null, null, "right"]);
+});
+
+test("a friend paired again keeps his side; one removed and invited again is back to either side", (t) => {
+  const file = tmpFile(t);
+  const store = createFriendsStore({ filePath: file });
+  const f = makeFriend();
+  store.add(f);
+  store.update(f.id, { side: "left" });
+  // A new pairing with a friend we still have: points, dates and side stay.
+  assert.ok(store.rekey(f.id, { publicKey: f.publicKey, pairKey: "bmV3a2V5", name: "Pip" }));
+  assert.equal(store.get(f.id).side, "left");
+  assert.ok(store.remove(f.id));
+  assert.ok(store.add(f), "invited again");
+  assert.equal(store.get(f.id).side, null, "a new friendship starts on either side");
+  store.flush();
+  assert.equal(createFriendsStore({ filePath: file }).get(f.id).side, null);
+});
+
 // The worst case: 24 friends with the longest names (lone surrogates, 6 bytes
 // each in JSON) and addresses, real pair keys, every friendship field full
 // (a count for every kind of moment phase C has: visit, party, hat, ball,
-// wave; the ball record at its most), and 200 blocks, the newest 50 with
-// such names. Phase C keeps nothing else per friend: the hat on loan and
-// the rally live in memory only.
+// wave; the ball record at its most), each on a side of the screen
+// ("right", the longest), and 200 blocks, the newest 50 with such names.
+// Nothing else is kept per friend: the hat on loan and the rally live in
+// memory only.
 function worstCase(t) {
   const file = tmpFile(t);
   const store = createFriendsStore({ filePath: file });
@@ -447,6 +498,7 @@ function worstCase(t) {
       lastVisitAt: 9_999_999_999_999,
       today: { day: "2026-12-16", points: 20 },
       recordBall: 10_000,
+      side: "right",
     });
   }
   return { file, store, ids, friends };
@@ -463,6 +515,7 @@ test("the worst case still fits in 32 KB, and the file reads back whole", (t) =>
   assert.equal(again.list().length, 24);
   assert.equal(again.blockedList().length, 200);
   assert.equal(again.get(friends[0]).recordBall, 10_000);
+  assert.equal(again.get(friends[0]).side, "right");
   assert.equal(again.blockedList().filter((b) => b.name !== "Clawd").length, 50, "no name had to go");
   assert.ok(fs.existsSync(file), "never quarantined");
 });

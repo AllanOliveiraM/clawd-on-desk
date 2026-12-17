@@ -21,7 +21,7 @@ const MAX_COUNTS = 64;
 const DEBOUNCE_MS = 5000;
 const ID_RE = /^[0-9a-f]{16}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const UPDATABLE = ["name", "address", "points", "counts", "lastVisitAt", "today", "recordBall"];
+const UPDATABLE = ["name", "address", "points", "counts", "lastVisitAt", "today", "recordBall", "side"];
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isObject(value) {
@@ -55,6 +55,12 @@ function sanitizeToday(value) {
   return { day: value.day, points: value.points };
 }
 
+// The side of this screen the friend's screen is on: "left", "right", or
+// null for either side (the default). Set here only, never sent.
+function cleanSide(value) {
+  return value === "left" || value === "right" ? value : null;
+}
+
 function validId(id, publicKey) {
   if (typeof id !== "string" || !ID_RE.test(id)) return false;
   try { return identityId(publicKey) === id; } catch { return false; }
@@ -66,7 +72,8 @@ function validIdentity(raw) {
 }
 
 // Returns a clean Friend, or null. Missing optional fields get their defaults;
-// the phase C ones (today, recordBall) also replace junk, never drop a friend.
+// the phase C ones (today, recordBall) and side also replace junk, never drop
+// a friend.
 function normalizeFriend(raw, nowMs) {
   if (!isObject(raw) || !isBase64(raw.publicKey) || !isBase64(raw.pairKey)) return null;
   if (!validId(raw.id, raw.publicKey)) return null;
@@ -90,6 +97,7 @@ function normalizeFriend(raw, nowMs) {
     lastVisitAt,
     today: sanitizeToday(raw.today),
     recordBall: isCount(raw.recordBall) ? raw.recordBall : 0,
+    side: cleanSide(raw.side),
   };
 }
 
@@ -314,6 +322,7 @@ function createFriendsStore(options = {}) {
       } else if (key === "lastVisitAt" && (value === null || isCount(value))) friend.lastVisitAt = value;
       else if (key === "today" && (value === null || sanitizeToday(value))) friend.today = sanitizeToday(value);
       else if (key === "recordBall" && isCount(value)) friend.recordBall = value;
+      else if (key === "side" && (value === null || cleanSide(value))) friend.side = value;
     }
     saveLater();
     return true;

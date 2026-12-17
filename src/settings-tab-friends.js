@@ -2,8 +2,9 @@
 
 // Settings → Friends (Clawd Amigos): turn the network on, name your Clawd,
 // answer and send invitations, wave at friends, visit them and play ball
-// with them, see how good friends they are, let your Clawd visit them on his
-// own, call him back or send a guest home. What the network knows comes
+// with them, see how good friends they are, say on which side of this
+// screen each friend's screen is, let your Clawd visit them on his own,
+// call him back or send a guest home. What the network knows comes
 // from main as one snapshot (settings:friends-snapshot), pulled again each
 // time main says it changed (settings:friends-changed). Every action goes
 // through settings:friends-action; removing and blocking are confirmed there,
@@ -22,6 +23,10 @@
   const PAGE_KEYS = new Set(["lanFriendsEnabled", "lanFriendsVisits", "lanFriendsSpontaneous", "lanFriendsName", "companionEnabled"]);
   // Friendship levels (phase C): 0 Acquaintances ... 3 Best friends.
   const LEVEL_KEYS = ["friendsLevel0", "friendsLevel1", "friendsLevel2", "friendsLevel3"];
+  // The side of this screen a friend's is on: the snapshot's "left", "right"
+  // or null, which the choice calls "either".
+  const SIDES = [["left", "friendsSideLeft"], ["either", "friendsSideEither"], ["right", "friendsSideRight"]];
+  const sideChoice = (entry) => (entry.side === "left" || entry.side === "right" ? entry.side : "either");
   const OFF = Object.freeze({
     enabled: false, port: null, addresses: [], nearby: [], friends: [], blocked: [],
     inviting: null, invite: null, inviteResult: null, incoming: null, error: null,
@@ -217,7 +222,11 @@
       part.update(item);
       nodes.push(part.element);
     }
-    for (const key of [...parts.keys()]) if (!seen.has(key)) parts.delete(key);
+    for (const [key, part] of [...parts]) {
+      if (seen.has(key)) continue;
+      parts.delete(key);
+      if (typeof part.dispose === "function") part.dispose();
+    }
     return nodes;
   }
 
@@ -356,6 +365,25 @@
     });
     control.append(wave, visit, ball, remove, block);
 
+    // On a line of its own under the row: the side of this screen the
+    // friend's is on, for throws, the ball and his visits. Set here only.
+    const sideLine = el("div", "friends-side");
+    const sideLabel = el("span", "friends-side-label");
+    sideLabel.id = `friends-side-${friend.id}`;
+    const side = helpers.buildSegmentedRadio({
+      id: `friends-side-${friend.id}`,
+      value: sideChoice(friend),
+      labelledBy: sideLabel.id,
+      className: "friends-side-choice",
+      options: SIDES.map(([value, key]) => ({ value, label: t(key) })),
+      onChange: async (value) => {
+        const result = await act({ op: "set-side", id: current.id, side: value === "either" ? null : value });
+        return result.status === "ok";
+      },
+    });
+    sideLine.append(sideLabel, side.element);
+    row.appendChild(sideLine);
+
     // The catalog may come after the row: the doll joins it then.
     function drawDoll(look) {
       if (!doll && catalog && root.ClawdSettingsDoll) {
@@ -389,8 +417,11 @@
         ball.setAttribute("aria-label", named("friendsBallName", next));
         remove.setAttribute("aria-label", named("friendsRemoveName", next));
         block.setAttribute("aria-label", named("friendsBlockName", next));
+        setText(sideLabel, named("friendsSide", next));
+        side.setValue(sideChoice(next));
         drawDoll(next.look && typeof next.look === "object" && !Array.isArray(next.look) ? next.look : {});
       },
+      dispose: () => side.dispose(),
     };
   }
 

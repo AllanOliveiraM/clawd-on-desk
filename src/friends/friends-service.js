@@ -43,13 +43,15 @@ const ID_RE = /^[0-9a-f]{16}$/;
 const HOSTNAME_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const OPS = new Set([
   "invite", "invite-address", "cancel-invite", "answer-invite", "block-invite", "wave", "remove", "block", "unblock",
-  "visit", "recall", "send-home", "ball",
+  "visit", "recall", "send-home", "ball", "set-side",
 ]);
 const TAILSCALE_IF_RE = /^tailscale/i;
 
 const OK = Object.freeze({ status: "ok" });
 const fail = (message) => ({ status: "error", message });
 const isId = (value) => typeof value === "string" && ID_RE.test(value);
+// The side of this screen a friend's is on: "left", "right", or null (either).
+const sideOf = (friend) => (friend && (friend.side === "left" || friend.side === "right") ? friend.side : null);
 
 // "host", "host:port", "[v6]", "[v6]:port" or a bare IPv6 address ->
 // { host, port } with port null when none was given; null for anything else.
@@ -141,7 +143,9 @@ function warn(message, error) {
 //     not mini, not hidden, the clawd theme), asked all through a rally;
 //     canStart() -> boolean, and he can start a scene now (awake, idle),
 //     asked before a new one (canPlay when missing); getHostBounds() -> the pet's
-//     body on screen; getWorkArea(); outerSide() -> "left" | "right";
+//     body on screen; getWorkArea(); outerSide(prefer) -> "left" | "right",
+//     the edge the ball goes by with a friend whose screen is on the
+//     `prefer` side of ours ("left", "right" or null for either side);
 //     personality() -> ours.
 // onRallyEnd({ friendId, n, winner }): a rally ended with a score (winner
 //   "me" or "friend"), once.
@@ -578,6 +582,8 @@ function createFriendsService({
       look: profile ? { ...profile.look } : {},
       personality: profile ? profile.personality : null,
       visits: !!profile && profile.visits === true && onlineIds().has(id),
+      // The side of our screen his is on: he comes in from there.
+      side: sideOf(friend),
     };
   }
 
@@ -781,10 +787,11 @@ function createFriendsService({
   // ── the throw between PCs (phase C, spec 7) ──
 
   // A throw that will hit a side wall: at an outer edge (main judges it),
-  // the friend who comes first among those online and taking visits is
-  // asked (pickThrowTarget). True when the ask went out. Whatever this
-  // throw is, an ask of an earlier flight still waiting for its wall is
-  // taken back first.
+  // the friend who comes first among those online, taking visits and whose
+  // screen is on that side of ours (or on either side) is asked
+  // (pickThrowTarget). True when the ask went out. Whatever this throw is,
+  // an ask of an earlier flight still waiting for its wall is taken back
+  // first.
   function noteThrow({ flight, side, speed, etaMs, outer } = {}) {
     if (!up() || !visits) return false;
     visitsDo((v) => v.withdrawThrow());
@@ -793,7 +800,8 @@ function createFriendsService({
     for (const id of onlineIds()) {
       const friend = store.get(id);
       const profile = profiles.get(id);
-      if (friend && profile && profile.visits === true) {
+      const there = sideOf(friend) === null || sideOf(friend) === side;
+      if (friend && profile && profile.visits === true && there) {
         candidates.push({ id, points: friend.points, lastVisitAt: friend.lastVisitAt });
       }
     }
@@ -882,7 +890,7 @@ function createFriendsService({
         ball: { show: lazy("show"), move: lazy("move"), hide: lazy("hide"), close: lazy("close"), size: lazy("size") },
         getHostBounds: () => ballValue("getHostBounds"),
         getWorkArea: () => ballValue("getWorkArea"),
-        outerSide: () => ballValue("outerSide"),
+        outerSide: (friendId) => ballOuterSide(friendId),
         personality: () => ballValue("personality"),
         canPlay: () => ballCan("canPlay"),
         // A new rally also waits for a visit and an invitation to be over.
@@ -897,6 +905,18 @@ function createFriendsService({
     } catch {
       rally = null;
       console.warn("Clawd friends: the ball game could not start");
+    }
+  }
+
+  // The edge the ball goes out (and comes in) by with this friend: main's
+  // outer edge on the side of our screen his is on, when he has one and it
+  // is outer; else the one main picks with more room.
+  function ballOuterSide(friendId) {
+    const friend = up() && isId(friendId) ? store.get(friendId) : null;
+    try {
+      return ballHooks.outerSide(sideOf(friend));
+    } catch {
+      return undefined;
     }
   }
 
@@ -1241,6 +1261,8 @@ function createFriendsService({
         level: levelOf(f.points),
         counts: { ...f.counts },
         recordBall: f.recordBall || 0,
+        // The side of this screen the friend's is on (null: either), set here.
+        side: sideOf(f),
       };
     }) : [];
     friends.sort((a, b) => (b.online - a.online) || byName(a, b));
@@ -1361,6 +1383,18 @@ function createFriendsService({
         const blocked = store.block(id, friend.name);
         changed();
         return blocked ? OK : fail("unknown");
+      }
+      case "set-side": {
+        // Kept with the friend on this PC only: nothing goes out.
+        const friend = isId(id) ? store.get(id) : null;
+        if (!friend) return fail("unknown");
+        const { side } = payload;
+        if (side !== null && side !== "left" && side !== "right") return fail("bad-side");
+        if (sideOf(friend) !== side) {
+          store.update(id, { side });
+          changed();
+        }
+        return OK;
       }
       case "unblock": {
         // It can be seen nearby and invite again; a friend it is not.

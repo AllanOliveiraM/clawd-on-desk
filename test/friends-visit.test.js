@@ -450,7 +450,7 @@ test("a whole visit: ask, yes, start, home, and both Clawds end where they began
   assert.deepEqual(a.visits.state().away, { friendId: B, phase: "away" });
   assert.equal(b.visits.state().guest.phase, "playing");
   assert.equal(b.guests.length, 1);
-  assert.deepEqual(b.guests[0].openedWith, { look: { head: "beanie" }, name: "Clawd 0a" });
+  assert.deepEqual(b.guests[0].openedWith, { look: { head: "beanie" }, name: "Clawd 0a", side: null });
 
   assert.ok(await until(w, () => idle(a) && idle(b)), "the visit ends");
   assert.deepEqual(w.types(), ["visit-ask", "visit-yes", "visit-start", "visit-home"]);

@@ -279,6 +279,44 @@ test("he opens on the side with more room, inside the work area, at the host's h
   assert.equal(win.wins[0].options.focusable, false);
 });
 
+test("he opens on the side of the host his screen is on when there is room there, else on the other side", async (t) => {
+  // 800 px of room on the left, 920 on the right: on his own he takes the right.
+  const left = harness(t);
+  const opening = left.guest.open({ look: {}, name: "Snow", side: "left" });
+  const w = left.wins[0];
+  w.ready();
+  assert.equal(await opening, true);
+  assert.ok(center(w.bounds) < center(left.state.host), "on the left, as set");
+  assert.equal(w.bounds.y, 600);
+  assert.ok(inside(w.bounds, DISPLAY_A.workArea));
+  assert.equal(left.guest.side(), "left");
+
+  // Either side, or anything else: the side with more room, as before.
+  for (const side of [null, undefined, "up", 3]) {
+    const h = harness(t);
+    const opened = h.guest.open({ look: {}, name: "Snow", side });
+    h.wins[0].ready();
+    assert.equal(await opened, true);
+    assert.equal(h.guest.side(), "right", String(side));
+  }
+
+  // Set on the right, but the host stands against the right edge: no room
+  // there, so he comes in on the left, as before.
+  const tight = harness(t, { host: { x: 1700, y: 300, width: 200, height: 200 } });
+  const opened = tight.guest.open({ look: {}, name: "Snow", side: "right" });
+  tight.wins[0].ready();
+  assert.equal(await opened, true);
+  assert.ok(center(tight.wins[0].bounds) < center(tight.state.host), "on the left, where the room is");
+  assert.ok(inside(tight.wins[0].bounds, DISPLAY_A.workArea));
+  assert.equal(tight.guest.side(), "left");
+  // ...and set on the left there, he is on the left anyway.
+  const same = harness(t, { host: { x: 1700, y: 300, width: 200, height: 200 } });
+  const there = same.guest.open({ look: {}, name: "Snow", side: "left" });
+  same.wins[0].ready();
+  assert.equal(await there, true);
+  assert.equal(same.guest.side(), "left");
+});
+
 test("he walks to his place at 0.8 window widths a second, facing the way he goes", async (t) => {
   const h = harness(t);
   const w = await h.opened();

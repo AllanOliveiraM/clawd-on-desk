@@ -97,6 +97,7 @@ function makeSide(world, name, id, { outer, random, personality = "balanced", la
     stops: 0, refused: 0, busy: false, canPlay: true, canStart: true, offline: false,
     area: { ...AREA }, body: { ...BODY }, windows: 0, opened: 0, shown: false, at: null, trail: [], errors: [],
     onEnded: null, clockOffset: 0, // the wall clock of this PC, set back or forward
+    outerAsked: [], // the friend each outerSide() was asked for
   };
   let scene = null;
   side.pet = {
@@ -167,7 +168,11 @@ function makeSide(world, name, id, { outer, random, personality = "balanced", la
     ball: side.ball,
     getHostBounds: () => ({ ...side.body }),
     getWorkArea: () => ({ ...side.area }),
-    outerSide: () => side.outer,
+    // `outer` may be a function of the friend's id (the side he is on).
+    outerSide: (friendId) => {
+      side.outerAsked.push(friendId);
+      return typeof side.outer === "function" ? side.outer(friendId) : side.outer;
+    },
     random: () => random(),
     timers: world.timers,
     now: () => world.now() + side.clockOffset,
@@ -720,6 +725,63 @@ test("the edge the ball leaves by: an outer one, with more room when both are", 
   ];
   assert.equal(outerSideFor({ displays: three, workArea: area, body: { x: 1500, y: 900, width: 90, height: 60 } }), "left");
   assert.equal(outerSideFor({ displays: [], workArea: area, body: null }), "right");
+});
+
+test("the edge the ball leaves by: the side the friend is on when that edge is outer, else as before", () => {
+  const one = [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
+  const area = one[0].workArea;
+  const nearRight = { x: 1500, y: 900, width: 90, height: 60 }; // more room on his left
+  const nearLeft = { x: 200, y: 900, width: 90, height: 60 };
+  // One monitor: both edges are outer, and the friend's side wins over the room.
+  assert.equal(outerSideFor({ displays: one, workArea: area, body: nearRight, prefer: "right" }), "right");
+  assert.equal(outerSideFor({ displays: one, workArea: area, body: nearLeft, prefer: "left" }), "left");
+  // Either side, or anything else: exactly as before.
+  for (const prefer of [null, undefined, "up", 1, {}]) {
+    assert.equal(outerSideFor({ displays: one, workArea: area, body: nearRight, prefer }), "left", String(prefer));
+    assert.equal(outerSideFor({ displays: one, workArea: area, body: nearLeft, prefer }), "right", String(prefer));
+  }
+  // A second monitor of ours on the right: a friend set on the right is past
+  // the seam, so the ball goes out by the other outer edge, never onto it.
+  const two = [
+    ...one,
+    { bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  assert.equal(outerSideFor({ displays: two, workArea: area, body: nearRight, prefer: "right" }), "left");
+  assert.equal(outerSideFor({ displays: two, workArea: area, body: nearLeft, prefer: "left" }), "left");
+  assert.equal(outerSideFor({ displays: two, workArea: two[1].workArea, body: { x: 2100, y: 900, width: 90, height: 60 }, prefer: "right" }), "right");
+  assert.equal(outerSideFor({ displays: two, workArea: two[1].workArea, body: { x: 2100, y: 900, width: 90, height: 60 }, prefer: "left" }), "right");
+  // Between two monitors, no outer edge: the side with more room, as before.
+  const three = [
+    { bounds: { x: -1920, y: 0, width: 1920, height: 1080 }, workArea: { x: -1920, y: 0, width: 1920, height: 1040 } },
+    ...two,
+  ];
+  assert.equal(outerSideFor({ displays: three, workArea: area, body: nearRight, prefer: "right" }), "left");
+  assert.equal(outerSideFor({ displays: three, workArea: area, body: nearLeft, prefer: "left" }), "right");
+});
+
+test("with each friend the ball goes out and comes in by the edge the rally is asked for him", () => {
+  const C_ID = "c".repeat(16);
+  const world = makeWorld();
+  const sides = { [B_ID]: "left", [C_ID]: "right" };
+  const a = makeSide(world, "a", A_ID, { outer: (id) => sides[id], random: () => 0.99 });
+  const leftEdge = AREA.x - BALL / 2;
+  const rightEdge = AREA.x + AREA.width + BALL / 2;
+  // B's ball comes in by the left edge, and goes back out by it.
+  a.rally.receive(B_ID, { t: "ball", rally: "r1", n: 1, y: 0.5, speed: 0.5 });
+  assert.deepEqual(a.trail[0], { x: leftEdge, y: AREA.y + AREA.height / 2 });
+  world.until(() => a.balls().length === 1);
+  assert.deepEqual(a.played, [["catchBody", "pokeLeft"]]);
+  assert.equal(a.trail.at(-1).x, leftEdge);
+  assert.ok(a.outerAsked.length > 0 && a.outerAsked.every((id) => id === B_ID), `asked for B (${a.outerAsked})`);
+  assert.equal(a.rally.cancel(), true);
+  // Our serve to C: poked to the right, out by the right edge.
+  a.outerAsked.length = 0;
+  a.played.length = 0;
+  assert.deepEqual(a.serve(C_ID), { ok: true });
+  world.until(() => a.balls().length === 2);
+  assert.deepEqual(a.played, [["pokeRight"]]);
+  assert.equal(a.trail.at(-1).x, rightEdge);
+  assert.ok(a.outerAsked.length > 0 && a.outerAsked.every((id) => id === C_ID), `asked for C (${a.outerAsked})`);
 });
 
 test("the pet's body on screen, from the clawd theme's layout", () => {

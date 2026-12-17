@@ -33,8 +33,9 @@
 //   ball: { show(point), move(point), hide(), close(), size() }: the ball's
 //     window by its centre (src/friends/ball-window.js). show() makes it.
 //   getHostBounds() -> the pet's body on screen (bodyOnScreen below);
-//   getWorkArea() -> the work area it is on; outerSide() -> "left" | "right",
-//   the edge the ball leaves and comes in by (outerSideFor below).
+//   getWorkArea() -> the work area it is on; outerSide(friendId) -> "left" |
+//   "right", the edge the ball leaves and comes in by in a rally with that
+//   friend (outerSideFor below, with the side his screen is on).
 //   random() in [0, 1): the rally id, the heights, the speeds and the misses.
 //   timers { setTimeout, clearTimeout }, now() (ms).
 //   onEnd({ friendId, n, winner }): a rally that ended with a score, once,
@@ -169,9 +170,12 @@ function catchFor(y) {
 }
 
 // The edge the ball leaves and comes in by: one with no other monitor past
-// it, so the ball never flies onto the person's own second screen; with
-// both (or neither) free, the one with more room beside the pet.
-function outerSideFor({ displays, workArea, body }) {
+// it, so the ball never flies onto the person's own second screen. `prefer`
+// is the side of this screen the friend's is on ("left" or "right"): that
+// edge when it is free. Otherwise (either side, or a monitor of ours past
+// that edge) the free one; with both (or neither) free, the one with more
+// room beside the pet.
+function outerSideFor({ displays, workArea, body, prefer = null }) {
   if (!isRect(workArea)) return "right";
   const middle = isRect(body) ? body.x + body.width / 2 : workArea.x + workArea.width / 2;
   const roomLeft = middle - workArea.x;
@@ -186,6 +190,8 @@ function outerSideFor({ displays, workArea, body }) {
   }
   const leftFree = !(edge && edge.left && edge.left.hasAdjacentDisplay);
   const rightFree = !(edge && edge.right && edge.right.hasAdjacentDisplay);
+  if (prefer === "left" && leftFree) return "left";
+  if (prefer === "right" && rightFree) return "right";
   if (leftFree && !rightFree) return "left";
   if (rightFree && !leftFree) return "right";
   return roomier;
@@ -316,7 +322,9 @@ function createRally({
     const value = valueOf(getWorkArea);
     return isRect(value) ? value : null;
   };
-  const side = () => (valueOf(outerSide) === "left" ? "left" : "right");
+  // The edge with the friend of rally g, asked each time: he may be dragged
+  // to another monitor between two balls.
+  const side = (g) => (valueOf(() => outerSide(g.friendId)) === "left" ? "left" : "right");
   const half = () => {
     const size = Number(ballDoes("size"));
     return Number.isFinite(size) && size > 0 ? size / 2 : 0;
@@ -547,7 +555,7 @@ function createRally({
     const b = body();
     if (!startable() || !b || !area()) return { ok: false, reason: "cannot" };
     const g = newGame(friendId, newRallyId(), "serve");
-    const s = side();
+    const s = side(g);
     let begun = false;
     game = g;
     // He pokes it out of his paw towards the edge it leaves by. A scene
@@ -580,7 +588,7 @@ function createRally({
       callOff(g);
       return;
     }
-    const s = side();
+    const s = side(g);
     const n = g.got + 1;
     const y = round3(Y_MIN + (Y_MAX - Y_MIN) * rnd());
     const speed = speedFor(n);
@@ -617,7 +625,7 @@ function createRally({
     }
     const kind = catchFor(y);
     const target = catchPoint(b, kind);
-    const from = edgePoint(a, side(), y);
+    const from = edgePoint(a, side(g), y);
     g.phase = "in";
     g.aim = { kind, target, width: b.width };
     ballDoes("show", place(from));
@@ -636,7 +644,7 @@ function createRally({
       const catchKey = CATCH_KEYS[kind];
       g.phase = "catch";
       g.ballAt = target;
-      if (play(g, [catchKey, POKE_KEYS[side()]], () => cutBeforeLaunch(g))) {
+      if (play(g, [catchKey, POKE_KEYS[side(g)]], () => cutBeforeLaunch(g))) {
         if (game !== g || g.phase !== "catch") return; // cut at once: already launched
         // He holds it, tosses it beside him, and pokes it away.
         g.timer = later(() => {
@@ -654,7 +662,7 @@ function createRally({
   function toss(g) {
     if (game !== g || g.phase !== "catch") return;
     const b = body();
-    const to = b ? pokePoint(b, side()) : g.ballAt;
+    const to = b ? pokePoint(b, side(g)) : g.ballAt;
     const from = g.ballAt;
     fly(g, from, to, POKE_HIT_MS, () => {
       g.ballAt = to;
@@ -672,7 +680,7 @@ function createRally({
     play(g, [MISS_KEYS[kind] || MISS_KEYS.body, "grumpy"], null);
     const a = area();
     const b = body();
-    const inward = side() === "left" ? 1 : -1;
+    const inward = side(g) === "left" ? 1 : -1;
     const to = a
       ? { x: from.x + inward * (b ? b.width : 60), y: a.y + a.height + half() * 2 }
       : from;

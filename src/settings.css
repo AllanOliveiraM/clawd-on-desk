@@ -5968,6 +5968,25 @@ html, body {
 }
 .friends-row.offline .friends-doll { filter: grayscale(1); opacity: 0.55; }
 .friends-presence { margin-top: 2px; }
+/* The side of this screen a friend's is on: a line of its own under the
+   row, lined up with the name. */
+.friends-friend-row { flex-wrap: wrap; row-gap: 8px; }
+.friends-side {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-left: 56px;
+}
+.friends-side-label {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.friends-side .settings-segmented-radio button { padding: 3px 10px; font-size: 11.5px; }
 .friends-empty {
   color: var(--text-secondary);
   font-size: 12px;

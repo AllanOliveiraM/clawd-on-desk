@@ -251,6 +251,7 @@ function fakeVisitGuest(h, options) {
   g.open = (o) => {
     h.log.push(["guest-open", o.name]);
     g.look = o.look;
+    g.openedSide = o.side;
     return new Promise((resolve) => { g.arrive = (ok = true) => resolve(ok); });
   };
   g.play = () => new Promise(() => {});
@@ -314,7 +315,11 @@ function fakeBallHooks(h) {
     canStart: () => h.canPlayBall && h.canStartBall, // as main's: no work and the rest, and free to start
     getHostBounds: () => ({ x: 900, y: 900, width: 90, height: 60 }),
     getWorkArea: () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
-    outerSide: () => "right",
+    // What the service asks it with: the side the friend is on, or null.
+    outerSide: (prefer) => {
+      h.outerAsked.push(prefer);
+      return prefer || "right";
+    },
     personality: () => "balanced",
   };
 }
@@ -353,6 +358,7 @@ function setup(t, { enabled = true, name = "Ana", lang = "en", visits = false, h
     canStartBall: true, // free for idle: awake, not paused, no click reaction
     dice: 0.99, // the ball game's dice: 0.99 never misses
     rallies: [], // what onRallyEnd heard
+    outerAsked: [], // what the ball's outerSide hook was asked with
   };
   h.pet = fakeVisitPet(h);
   h.service = createFriendsService({
@@ -572,9 +578,9 @@ test("a profile received is kept for the friend; a new name updates the stored f
   });
   assert.equal(h.store().get(cid.id).name, "Cido");
   assert.deepEqual(h.service.snapshot().friends, [
-    { id: cid.id, name: "Cido", online: true, personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true, level: 0, counts: {}, recordBall: 0 },
-    { id: ze.id, name: "Zé", online: true, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0 },
-    { id: bia.id, name: "Bia", online: false, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0 },
+    { id: cid.id, name: "Cido", online: true, personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true, level: 0, counts: {}, recordBall: 0, side: null },
+    { id: ze.id, name: "Zé", online: true, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0, side: null },
+    { id: bia.id, name: "Bia", online: false, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0, side: null },
   ], "online first, then by name");
 });
 
@@ -1361,7 +1367,7 @@ test("an offline friend shows no mood and no visits; addresses leave virtual net
   h.link.emit("message", { id: bia.id, message: { t: "profile", name: "Bia", personality: "calm", mood: "tired", look: { head: "party-hat" }, visits: true } });
   h.link.down(bia.id);
   assert.deepEqual(h.service.snapshot().friends, [
-    { id: bia.id, name: "Bia", online: false, personality: "calm", mood: null, look: { head: "party-hat" }, visits: false, level: 0, counts: {}, recordBall: 0 },
+    { id: bia.id, name: "Bia", online: false, personality: "calm", mood: null, look: { head: "party-hat" }, visits: false, level: 0, counts: {}, recordBall: 0, side: null },
   ]);
 });
 
@@ -1948,7 +1954,7 @@ test("two real Clawds: invite by address, become friends, swap profiles and wave
   const biaId = ana.service.snapshot().friends[0].id;
   const anaId = bia.service.snapshot().friends[0].id;
   assert.deepEqual(ana.service.snapshot().friends[0], {
-    id: biaId, name: "Bia", online: true, personality: "calm", mood: "content", look: { head: "party-hat" }, visits: true, level: 0, counts: {}, recordBall: 0,
+    id: biaId, name: "Bia", online: true, personality: "calm", mood: "content", look: { head: "party-hat" }, visits: true, level: 0, counts: {}, recordBall: 0, side: null,
   });
 
   assert.deepEqual(await ana.service.action({ op: "wave", id: biaId }), { status: "ok" });
@@ -2242,4 +2248,84 @@ test("a Clawd who cannot start a scene now (asleep, paused) turns a serve down: 
   h.canPlayBall = false; // work
   h.clock.advance(600);
   assert.equal(h.service.snapshot().rally, null);
+});
+
+// ── the side of the screen a friend is on (alive-1.7.0.18) ──
+
+test("set-side keeps the side of our screen a friend is on, here only; a friend removed and invited again is on either side", async (t) => {
+  const h = setup(t);
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const cidKey = createIdentity().publicKey;
+  const cid = { id: identityId(cidKey), name: "Cid" };
+  assert.ok(h.store().add({ ...cid, publicKey: cidKey, pairKey: "c2VjcmV0" }));
+  const sent = h.link.sent.length;
+  const changes = h.changes;
+  assert.deepEqual(h.service.snapshot().friends.map((f) => [f.name, f.side]), [["Bia", null], ["Cid", null]], "either side by default");
+  assert.deepEqual(await h.service.action({ op: "set-side", id: bia.id, side: "left" }), OK);
+  assert.deepEqual(await h.service.action({ op: "set-side", id: cid.id, side: "right" }), OK, "offline friends too");
+  assert.deepEqual(h.service.snapshot().friends.map((f) => [f.name, f.side]), [["Bia", "left"], ["Cid", "right"]]);
+  assert.equal(h.store().get(bia.id).side, "left", "kept with the friend");
+  h.clock.advance(300);
+  assert.ok(h.changes > changes, "the page hears of it");
+  assert.equal(h.link.sent.length, sent, "nothing goes out: each computer sets its own");
+
+  // Only left, right or either (null); only for a friend.
+  for (const side of ["up", "", 0, undefined, "LEFT", {}]) {
+    assert.deepEqual(await h.service.action({ op: "set-side", id: bia.id, side }), { status: "error", message: "bad-side" }, String(side));
+  }
+  assert.deepEqual(await h.service.action({ op: "set-side", id: "nope", side: "left" }), { status: "error", message: "unknown" });
+  const stranger = newIdentity(h).id;
+  h.discovery.see([peer(stranger, "Eve")]);
+  assert.deepEqual(await h.service.action({ op: "set-side", id: stranger, side: "left" }), { status: "error", message: "unknown" }, "someone nearby is no friend");
+  assert.equal(h.store().get(bia.id).side, "left", "nothing changed");
+  assert.deepEqual(await h.service.action({ op: "set-side", id: bia.id, side: null }), OK);
+  assert.equal(h.service.snapshot().friends.find((f) => f.id === bia.id).side, null);
+
+  // Removed, then friends again: a new friendship starts on either side.
+  assert.deepEqual(await h.service.action({ op: "remove", id: cid.id }), OK);
+  assert.ok(h.store().add({ ...cid, publicKey: cidKey, pairKey: "bmV3a2V5", address: null }), "invited again (the link saves him so)");
+  h.link.emit("friend-added", { id: cid.id });
+  assert.equal(h.service.snapshot().friends.find((f) => f.id === cid.id).side, null);
+
+  // With the network off there is nothing to set.
+  h.config.enabled = false;
+  await h.service.sync();
+  assert.deepEqual(await h.service.action({ op: "set-side", id: bia.id, side: "left" }), { status: "error", message: "off" });
+});
+
+test("the ball goes out by the side the friend is on, asked for that friend each time", async (t) => {
+  const h = setup(t, { ball: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  const cid = onlineFriend(h, "Cid");
+  await h.service.action({ op: "set-side", id: bia.id, side: "left" });
+  assert.deepEqual(await h.service.action({ op: "ball", id: bia.id }), OK);
+  until(h, () => h.link.messages("ball").length === 1);
+  assert.ok(h.outerAsked.length > 0 && h.outerAsked.every((side) => side === "left"), `Bia: ${h.outerAsked}`);
+  ballEndFrom(h, bia, { rally: h.link.messages("ball")[0].message.rally, n: 1 });
+  h.clock.advance(5000);
+  // Cid's serve comes in by the edge of the side he is on: either here.
+  h.outerAsked.length = 0;
+  ballFrom(h, cid, { rally: "rc", n: 1 });
+  until(h, () => h.link.messages("ball").length === 2);
+  assert.ok(h.outerAsked.length > 0 && h.outerAsked.every((side) => side === null), `Cid: ${h.outerAsked}`);
+});
+
+test("a visiting friend's window opens on the side of our screen he is on", async (t) => {
+  const h = setup(t, { visits: true });
+  await h.service.sync();
+  const bia = onlineFriend(h, "Bia");
+  await h.service.action({ op: "set-side", id: bia.id, side: "right" });
+  const guest = receive(h, bia);
+  await flush();
+  assert.equal(guest.openedSide, "right");
+  assert.deepEqual(await h.service.action({ op: "send-home" }), OK);
+
+  const other = setup(t, { visits: true });
+  await other.service.sync();
+  const cid = onlineFriend(other, "Cid");
+  const either = receive(other, cid);
+  await flush();
+  assert.equal(either.openedSide, null, "either side: left to the room, as before");
 });

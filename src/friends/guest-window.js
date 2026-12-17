@@ -19,8 +19,10 @@
 //   companion pets do; onShown(win) and onGeometryChanged() are for the
 //   macOS window levels (src/topmost-runtime.js).
 //
-//   open({ look, name }) -> Promise<boolean>: the window, empty, on the side
-//     of the host with more room, `near` it. True once the page is ready.
+//   open({ look, name, side }) -> Promise<boolean>: the window, empty, `near`
+//     the host on `side` ("left" | "right": the side of the host's screen
+//     the guest's own screen is on), or, with no side or no room there, on
+//     the side with more room. True once the page is ready.
 //   play(key, { loopMs }) -> Promise<boolean>: any companionAnimations key,
 //     or an @ key turned towards the host (facing). True at its end (loopMs,
 //     or the animation's duration), false when it was cut short or has no art.
@@ -1104,17 +1106,22 @@ function createGuestWindow({
 
   // ---- the window ----
 
-  function open({ look: worn = {}, name: who } = {}) {
+  function open({ look: worn = {}, name: who, side: from = null } = {}) {
     if (win) return Promise.resolve(false);
     const theme = typeof getTheme === "function" ? getTheme() : null;
     const host = readHost();
     const area = host && readArea(host);
     if (!theme || !host || !area) return Promise.resolve(false);
     const nextSize = { width: host.width, height: host.height };
-    const roomLeft = host.x - area.x;
-    const roomRight = area.x + area.width - (host.x + host.width);
-    let preferred = roomRight > roomLeft ? "right" : "left";
-    if (roomRight === roomLeft) preferred = random() < 0.5 ? "left" : "right";
+    // The side his screen is on; else the one with more room. spotFor goes
+    // to the other side when there is no room for `near` on this one.
+    let preferred = from === "left" || from === "right" ? from : null;
+    if (!preferred) {
+      const roomLeft = host.x - area.x;
+      const roomRight = area.x + area.width - (host.x + host.width);
+      preferred = roomRight > roomLeft ? "right" : "left";
+      if (roomRight === roomLeft) preferred = random() < 0.5 ? "left" : "right";
+    }
     const spot = spotFor("near", preferred, host, area, nextSize);
     if (!spot) return Promise.resolve(false);
 

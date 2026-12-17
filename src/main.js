@@ -7345,10 +7345,12 @@ function readFriendsBallHooks() {
     canStart: () => !friendsBallBlocked() && isPetFreeForIdle() && isFriendsPetAwake(),
     getHostBounds: () => friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
     getWorkArea: friendsPetWorkArea,
-    outerSide: () => friendsBallRules().outerSideFor({
+    // `prefer`: the side of this screen the friend's is on (null: either).
+    outerSide: (prefer) => friendsBallRules().outerSideFor({
       displays: screen.getAllDisplays(),
       workArea: friendsPetWorkArea(),
       body: friendsBallRules().bodyOnScreen(getActiveTheme(), getPetWindowBounds()),
+      prefer,
     }),
     personality: () => readCompanionConfig().personality,
   };

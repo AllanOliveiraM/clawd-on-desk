@@ -28,8 +28,9 @@ const SPAM = "4444444444444444";
 const XSS = '<img src=x onerror="window.__pwned = true">';
 
 // What the network reports in the screenshots: an invitation waiting, two
-// Clawds nearby, three friends, one of them online in a hat and glasses, and
-// a Clawd that was blocked.
+// Clawds nearby, three friends, one of them online in a hat and glasses (her
+// screen on the left of this one, the others on either side), and a Clawd
+// that was blocked.
 const FULL = {
   enabled: true,
   port: 23390,
@@ -38,13 +39,13 @@ const FULL = {
   friends: [
     {
       id: BIA, name: "Bia", online: true, personality: "playful", mood: "happy", look: { head: "cowboy-hat", eyes: "sunglasses" }, visits: true,
-      level: 2, counts: { visit: 9, wave: 14 }, recordBall: 0,
+      level: 2, counts: { visit: 9, wave: 14 }, recordBall: 0, side: "left",
     },
     {
       id: CAIO, name: "Caio & Cia", online: false, personality: "calm", mood: null, look: { neck: "scarf", tint: "midnight" }, visits: false,
-      level: 1, counts: { wave: 12 }, recordBall: 0,
+      level: 1, counts: { wave: 12 }, recordBall: 0, side: null,
     },
-    { id: ZE, name: "Zé", online: false, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0 },
+    { id: ZE, name: "Zé", online: false, personality: null, mood: null, look: {}, visits: false, level: 0, counts: {}, recordBall: 0, side: null },
   ],
   blocked: [{ id: SPAM, name: "Spam Bot 3000" }],
   invite: null,
@@ -77,7 +78,15 @@ async function setup(SRC_DIR, prefsPath, shell, off) {
     getFriends: async () => ({ status: "ok", snapshot: JSON.parse(JSON.stringify(page.snapshot)) }),
     friendsAction: async (payload) => {
       page.actions.push(JSON.parse(JSON.stringify(payload)));
-      return page.results[payload.op] || { status: "ok" };
+      const result = page.results[payload.op] || { status: "ok" };
+      // Like the service: a side that was set is in the next snapshot.
+      if (payload.op === "set-side" && result.status === "ok") {
+        page.snapshot = {
+          ...page.snapshot,
+          friends: page.snapshot.friends.map((friend) => (friend.id === payload.id ? { ...friend, side: payload.side } : friend)),
+        };
+      }
+      return result;
     },
     command: (name, payload) => controller.applyCommand(name, payload),
     update: (key, value) => controller.applyUpdate(key, value),
@@ -270,6 +279,21 @@ async function main() {
       ball: [bia, caio].map((row) => page.button(row, "friendsBall").disabled),
       ballLabel: page.button(bia, "friendsBall").getAttribute("aria-label"),
       buttons: page.$$("button", bia).map((node) => node.textContent),
+      // The side of this screen each friend's is on: a choice of three under the row.
+      sides: page.$$(".friends-friend-row").map((row) => {
+        const group = page.$('[role="radiogroup"]', row);
+        const label = page.$(".friends-side-label", row);
+        const named = group && document.getElementById(group.getAttribute("aria-labelledby"));
+        return {
+          shown: page.shown(group) && page.shown(label),
+          label: label && label.textContent,
+          named: named === label,
+          options: page.$$('[role="radio"]', group).map((node) => node.textContent),
+          checked: page.$$('[role="radio"][aria-checked="true"]', group).map((node) => node.textContent),
+          disabled: page.$$('[role="radio"]', group).some((node) => node.disabled),
+          below: !!label && label.getBoundingClientRect().top >= page.$(".friends-row-actions", row).getBoundingClientRect().bottom - 1,
+        };
+      }),
       painted: pictures.map((img) => img.getAttribute("src").split("/").pop().replace(".svg", "")),
       broken: pictures.filter((img) => !img.naturalWidth).map((img) => img.src),
       incoming: page.$(".friends-incoming .friends-card-title").textContent,
@@ -320,7 +344,13 @@ async function main() {
   assert.equal(on.visitLabel, "Visit \u2068Bia\u2069");
   assert.deepEqual(on.ball, [false, true], "a ball game with someone online, none with someone offline");
   assert.equal(on.ballLabel, "Play ball with \u2068Bia\u2069");
-  assert.deepEqual(on.buttons, ["Wave", "Visit", "Play ball", "Remove", "Block"]);
+  assert.deepEqual(on.buttons, ["Wave", "Visit", "Play ball", "Remove", "Block", "Left", "Either", "Right"]);
+  assert.deepEqual(on.sides.map((side) => side.label), ["\u2068Bia\u2069’s screen", "\u2068Caio & Cia\u2069’s screen", "\u2068Zé\u2069’s screen"]);
+  assert.deepEqual(on.sides.map((side) => side.checked), [["Left"], ["Either"], ["Either"]], "Bia on the left, the others on either side");
+  for (const side of on.sides) {
+    assert.deepEqual([side.shown, side.named, side.options, side.disabled, side.below], [true, true, ["Left", "Either", "Right"], false, true],
+      `${side.label}: shown, named by its title, offline friends too, on a line of its own`);
+  }
   assert.deepEqual(on.painted, ["clawd-static-base", "sunglasses", "cowboy-hat"], "the friend's own look, from the shared doll");
   assert.deepEqual(on.broken, []);
   // A name inside a sentence is set apart (U+2068 ... U+2069); alone, it is not.
@@ -729,6 +759,61 @@ async function main() {
   assert.equal(ball.visiting, true);
   assert.deepEqual(ball.actions, Array(6).fill({ op: "ball", id: "aaaaaaaaaaaaaaaa" }));
 
+  // The side of this screen a friend's is on: chosen in the row, asked of
+  // main, patched in place; a failure puts the choice back.
+  const sides = await run(async () => {
+    const bia = page.row("friend", "aaaaaaaaaaaaaaaa");
+    const caio = page.row("friend", "bbbbbbbbbbbbbbbb");
+    const ze = page.row("friend", "cccccccccccccccc");
+    const checked = (row) => page.$$('[role="radio"][aria-checked="true"]', row).map((node) => node.textContent);
+    const seen = {};
+    const renders = page.renders;
+    await page.press(caio, "friendsSideRight");
+    seen.caio = { checked: checked(caio), kept: page.row("friend", "bbbbbbbbbbbbbbbb") === caio, toasts: page.toasts.splice(0) };
+    // By keyboard: from Left, the arrow moves to Either, and the keys stay there.
+    const left = page.button(bia, "friendsSideLeft");
+    left.focus();
+    left.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    await page.settle();
+    seen.bia = {
+      checked: checked(bia),
+      focused: document.activeElement === page.button(bia, "friendsSideEither"),
+      tabStops: page.$$('[role="radio"]', bia).map((node) => node.tabIndex),
+    };
+    // Main says no: the choice goes back, and a toast says why.
+    page.results["set-side"] = { status: "error", message: "unknown" };
+    await page.press(ze, "friendsSideLeft");
+    seen.failed = { checked: checked(ze), toasts: page.toasts.splice(0) };
+    delete page.results["set-side"];
+    // Set from elsewhere (main's snapshot changed): the row follows.
+    await page.push({ friends: page.snapshot.friends.map((friend) => (friend.id === "cccccccccccccccc" ? { ...friend, side: "right" } : friend)) });
+    seen.pushed = checked(ze);
+    seen.renders = page.renders - renders;
+    seen.actions = page.actions.splice(0);
+    return seen;
+  });
+  assert.deepEqual(sides.caio, { checked: ["Right"], kept: true, toasts: [] }, "no toast: the choice says it");
+  assert.deepEqual(sides.bia, { checked: ["Either"], focused: true, tabStops: [-1, 0, -1] });
+  assert.deepEqual(sides.failed, { checked: ["Either"], toasts: [{ text: "That Clawd is no longer on the list.", error: true }] });
+  assert.deepEqual(sides.pushed, ["Right"]);
+  assert.equal(sides.renders, 0, "patched in place, never rebuilt");
+  assert.deepEqual(sides.actions, [
+    { op: "set-side", id: CAIO, side: "right" },
+    { op: "set-side", id: BIA, side: null },
+    { op: "set-side", id: ZE, side: "left" },
+  ]);
+  if (shots) {
+    // The friends list, Bia back on the left and Caio on either side.
+    await run(async (full) => {
+      await page.push({ friends: full.friends });
+      page.$(".friends-list").scrollIntoView({ block: "start" });
+      await page.settle();
+    }, FULL);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(shots, "friends-page-sides.png"), (await win.webContents.capturePage()).toPNG());
+    await run(async () => { page.$("#content").scrollTop = 0; });
+  }
+
   // Unblocking: asked of main, no box; the section goes when the list is empty.
   const unblock = await run(async () => {
     const row = page.row("blocked", "4444444444444444");
@@ -935,6 +1020,7 @@ async function main() {
       incoming: page.$(".friends-incoming .friends-card-title").textContent,
       incomingButtons: page.$$("button", page.$(".friends-incoming")).map((node) => node.textContent),
       buttons: page.$$("button", page.row("friend", "aaaaaaaaaaaaaaaa")).map((node) => node.textContent),
+      sides: page.$$(".friends-side-label").map((node) => node.textContent),
       levels: page.$$(".friends-level").map((node) => node.textContent),
       spontaneous: page.switchOf("lanFriendsSpontaneous").element.closest(".row").querySelector(".row-label").textContent,
     };
@@ -942,7 +1028,8 @@ async function main() {
   assert.deepEqual(portuguese.sections, ["Meu Clawd", "Por perto", "Amigos", "Bloqueados", "Conectar por endereço"]);
   assert.equal(portuguese.incoming, "\u2068Nina\u2069 quer ser amigo do seu Clawd");
   assert.deepEqual(portuguese.incomingButtons, ["Aceitar", "Agora não", "Bloquear"]);
-  assert.deepEqual(portuguese.buttons, ["Acenar", "Visitar", "Jogar bola", "Remover", "Bloquear"]);
+  assert.deepEqual(portuguese.buttons, ["Acenar", "Visitar", "Jogar bola", "Remover", "Bloquear", "Esquerda", "Tanto faz", "Direita"]);
+  assert.deepEqual(portuguese.sides, ["Tela de \u2068Bia\u2069", "Tela de \u2068Caio & Cia\u2069", "Tela de \u2068Zé\u2069"]);
   assert.deepEqual(portuguese.levels, ["Amizade: Amigos", "Amizade: Colegas", "Amizade: Conhecidos"]);
   assert.equal(portuguese.spontaneous, "Visitar amigos por conta própria");
   const fits = await run(measure);
@@ -951,6 +1038,12 @@ async function main() {
   if (shots) {
     await new Promise((resolve) => setTimeout(resolve, 200));
     fs.writeFileSync(path.join(shots, "friends-page-800x640-pt-BR.png"), (await win.webContents.capturePage()).toPNG());
+    await run(async () => {
+      page.$(".friends-list").scrollIntoView({ block: "start" });
+      await page.settle();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(shots, "friends-page-800x640-pt-BR-sides.png"), (await win.webContents.capturePage()).toPNG());
   }
 }
 

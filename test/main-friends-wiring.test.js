@@ -639,6 +639,15 @@ it("a ball game gets the pet, one ball window controller, the pet's body and scr
   h.ctx.screen.getAllDisplays = () => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
   h.ctx.getNearestWorkArea = () => ({ x: 0, y: 0, width: 1920, height: 1040 });
   assert.equal(ball.outerSide(), "right", "the side with more room");
+  assert.equal(ball.outerSide(null), "right", "a friend on either side: the same");
+  // A friend on the left of this screen: out by the left edge, an outer one.
+  assert.equal(ball.outerSide("left"), "left");
+  // With a monitor of ours past the left edge, the ball never flies onto it.
+  h.ctx.screen.getAllDisplays = () => [
+    { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { bounds: { x: -1920, y: 0, width: 1920, height: 1080 }, workArea: { x: -1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  assert.equal(ball.outerSide("left"), "right");
 
   assert.equal(ball.canPlay(), true);
   for (const [key, label] of [["doNotDisturb", "dnd"], ["miniMode", "mini"], ["permission", "permission"], ["working", "work"], ["hidden", "hidden"]]) {

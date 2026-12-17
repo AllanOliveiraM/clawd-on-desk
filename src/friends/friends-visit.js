@@ -35,10 +35,12 @@
 // of the screen asks as he leaves the hand (visit-ask mode "thrown"), and
 // the wall decides. A yes already in: he goes through, the closed box takes
 // his place at home (no boxIn) and visit-start carries his flight
-// { side, vx, vy, y }; the host's guest flies in from the other edge at the
-// same height instead of the box dropping. No yes yet: visit-cancel, and he
-// bounces as always (a late yes gets visit-cancel too). A thrown ask that
-// comes to nothing is never a refusal: he just bounced.
+// { side, vx, vy, y }; the host's guest flies in at the same height instead
+// of the box dropping, by the edge on the side of the host's screen the
+// traveler's is on (getFriend's side), or else by the edge across from the
+// one he left by. No yes yet: visit-cancel, and he bounces as always (a late
+// yes gets visit-cancel too). A thrown ask that comes to nothing is never a
+// refusal: he just bounced.
 //
 // Between the wall and the box: the drag pose a hand throw leaves on him
 // ends with the flight, and the pet is free again (idle no longer paused)
@@ -54,7 +56,9 @@
 //
 //   send(friendId, message) -> boolean (false: not delivered).
 //   isOnline(friendId) -> boolean.
-//   getFriend(friendId) -> { name, look, personality, visits } | null.
+//   getFriend(friendId) -> { name, look, personality, visits, side } | null:
+//     side is the side of our screen his is on ("left" | "right"), or null
+//     for either side. His window opens there, and thrown he flies in by it.
 //   pet: { playSocial, stopSocial, setSocial, startAway, endAway }, the
 //     companion runtime (its contract is above playSocial there).
 //   openGuest({ friendId, onSendHome, onLost }) -> a guest window
@@ -351,6 +355,9 @@ function pickThrowTarget(friends) {
 
 // Gravity's id of a flight, or null.
 const flightOf = (value) => (Number.isSafeInteger(value) ? value : null);
+
+// The side of the host's screen a friend's is on ("left" | "right"), or null.
+const sideOf = (friend) => (friend && (friend.side === "left" || friend.side === "right") ? friend.side : null);
 
 // A flight as visit-start carries it: { side, vx, vy, y }, or null.
 function flyOf(value) {
@@ -914,8 +921,12 @@ function createVisits({
     }
     if (v.phase !== "expecting") return;
     const fly = v.mode === "thrown" ? flyOf(flight) : null;
-    // He left the friend's screen by one edge: he comes in by the other.
-    if (fly) v.fly = { from: fly.side === "right" ? "left" : "right", vx: fly.vx, vy: fly.vy, y: fly.y };
+    // He comes in by the edge on the side his screen is on; with either
+    // side, by the one across from the edge he left the friend's screen by.
+    if (fly) {
+      const from = sideOf(friendOf(friendId)) || (fly.side === "right" ? "left" : "right");
+      v.fly = { from, vx: fly.vx, vy: fly.vy, y: fly.y };
+    }
     v.timer = cancel(v.timer);
     v.phase = "playing";
     v.started = true;
@@ -954,7 +965,7 @@ function createVisits({
       return;
     }
     v.guest = guest;
-    const opened = await settled(() => guest.open({ look: friend.look || {}, name: friend.name }));
+    const opened = await settled(() => guest.open({ look: friend.look || {}, name: friend.name, side: sideOf(friend) }));
     if (!live(v)) return;
     if (!opened) {
       endHost(v);

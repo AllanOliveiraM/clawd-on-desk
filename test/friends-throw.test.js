@@ -230,7 +230,7 @@ function world() {
   [A, B].forEach((id, index) => {
     const node = {
       id, can: { host: true, travel: true }, travelAsked: [], guests: [], refused: [], deaf: false, noVisits: false,
-      flyResult: true,
+      flyResult: true, sideOf: {}, // the side of this screen each friend's is on, as set here
     };
     node.pet = fakePet(clock);
     node.visits = createVisits({
@@ -238,7 +238,10 @@ function world() {
       send: (to, message) => deliver(id, to, message),
       isOnline: (to) => !!nodes[to],
       getFriend: (friendId) => (friendId !== id && (friendId === A || friendId === B)
-        ? { name: `Clawd ${friendId.slice(0, 2)}`, look: { head: "beanie" }, personality: "balanced", visits: !node.noVisits }
+        ? {
+          name: `Clawd ${friendId.slice(0, 2)}`, look: { head: "beanie" }, personality: "balanced", visits: !node.noVisits,
+          side: node.sideOf[friendId] || null,
+        }
         : null),
       pet: node.pet,
       openGuest: () => {
@@ -308,6 +311,40 @@ test("a yes before the wall: he leaves through it, the box waits at home, and he
   assert.deepEqual(w.types(), ["visit-ask", "visit-yes", "visit-start", "visit-home"]);
   assert.deepEqual(a.pet.log.slice(-1), [["endAway"]], "and he climbs out of the box at home");
   assert.deepEqual(a.refused, []);
+});
+
+test("thrown to a friend who set the side we are on: he flies in by that edge, his window on that side of the host", async () => {
+  // [the wall he leaves by, the side B set for A, the edge he comes in by]
+  for (const [wall, set, from] of [["right", null, "left"], ["right", "right", "right"], ["left", null, "right"], ["left", "left", "left"]]) {
+    const w = world();
+    const a = w.nodes[A];
+    const b = w.nodes[B];
+    if (set) b.sideOf[A] = set;
+    const vx = wall === "right" ? 2600 : -2600;
+    assert.deepEqual(a.visits.throwTo(B, { ...THROW, side: wall }), { ok: true });
+    await w.clock.advance(2 * LATENCY_MS);
+    assert.equal(a.visits.wallHit({ ...WALL, side: wall, vx }), true);
+    await w.clock.advance(0);
+    assert.deepEqual(w.log.at(-1).fly, { side: wall, vx, vy: 300, y: 0.35 }, "the flight travels as before");
+    await w.clock.advance(2 * LATENCY_MS + 30);
+    const [guest] = b.guests;
+    assert.ok(guest, `${wall}/${set}: the friend's screen gets him`);
+    assert.equal(guest.openedWith.side, set, `${wall}/${set}: his window opens on that side`);
+    assert.deepEqual(guest.flown, [{ from, vx, vy: 300, y: 0.35 }], `${wall}/${set}: in from the ${from}`);
+  }
+});
+
+test("by box, his window opens on the side the host set for him; either side is left to the room", async () => {
+  for (const set of ["left", "right", null]) {
+    const w = world();
+    const a = w.nodes[A];
+    const b = w.nodes[B];
+    if (set) b.sideOf[A] = set;
+    assert.deepEqual(a.visits.go(B), { ok: true });
+    assert.ok(await until(w, () => b.guests.length === 1 && b.guests[0].openedWith), `${set}: he comes over`);
+    assert.equal(b.guests[0].openedWith.side, set);
+    assert.deepEqual(b.guests[0].flown, [], "by box: no flight");
+  }
 });
 
 test("the yes arrives after the wall: he bounces, the friend hears visit-cancel and no window opens there", async () => {
@@ -640,6 +677,47 @@ test("the service asks the friend who comes first, online and taking visits, onl
   assert.equal(h.service.noteThrow({ ...info, outer: true }), true);
   assert.equal(h.asks().at(-1).id, bia);
   assert.equal(h.service.noteThrow({ ...info, speed: 500, outer: true }), false, "a weak throw");
+});
+
+test("each edge leads to the friend on that side; a friend on either side is there for both", async (t) => {
+  const h = await serviceWith(t);
+  const lia = h.friend("Lia", { points: 50 });
+  const rui = h.friend("Rui", { points: 10 });
+  const eve = h.friend("Eve", { points: 5 });
+  assert.deepEqual(await h.service.action({ op: "set-side", id: lia, side: "left" }), { status: "ok" });
+  assert.deepEqual(await h.service.action({ op: "set-side", id: rui, side: "right" }), { status: "ok" });
+  const info = { speed: 2600, etaMs: 400, outer: true };
+  const asked = (side, flight) => {
+    assert.equal(h.service.noteThrow({ ...info, side, flight }), true, `${side}: someone is asked`);
+    return h.asks().at(-1).id;
+  };
+  assert.equal(asked("right", 1), rui, "right: Rui, who is there (Lia is on the left)");
+  assert.equal(asked("left", 2), lia, "left: Lia");
+  // Eve, on either side, with the most points: both edges lead to her.
+  h.store().update(eve, { points: 90 });
+  assert.equal(asked("right", 3), eve);
+  assert.equal(asked("left", 4), eve);
+  // Nobody on that side and nobody on either: he bounces, nobody is asked.
+  assert.deepEqual(await h.service.action({ op: "set-side", id: eve, side: "right" }), { status: "ok" });
+  assert.deepEqual(await h.service.action({ op: "set-side", id: lia, side: "right" }), { status: "ok" });
+  const before = h.asks().length;
+  assert.equal(h.service.noteThrow({ ...info, side: "left", flight: 5 }), false);
+  assert.equal(h.asks().length, before);
+  assert.equal(asked("right", 6), eve, "the right still has them all");
+});
+
+test("a friend set on a side that is a seam of our own monitors: he bounces there, and the outer edge asks nobody", async (t) => {
+  const h = await serviceWith(t);
+  const bia = h.friend("Bia");
+  assert.deepEqual(await h.service.action({ op: "set-side", id: bia, side: "right" }), { status: "ok" });
+  // Our second monitor is on the right: main judges that edge no way out.
+  assert.equal(h.service.noteThrow({ side: "right", speed: 2600, etaMs: 400, flight: 1, outer: false }), false);
+  assert.equal(h.service.wallHit({ side: "right", vx: 2600, vy: 0, y: 0.5, flight: 1 }), false, "he bounces, as always");
+  // The left edge is outer, but Bia is not there.
+  assert.equal(h.service.noteThrow({ side: "left", speed: 2600, etaMs: 400, flight: 2, outer: true }), false);
+  assert.equal(h.service.wallHit({ side: "left", vx: -2600, vy: 0, y: 0.5, flight: 2 }), false);
+  assert.deepEqual(h.asks(), [], "nobody asked, nobody waits for him");
+  assert.deepEqual(h.travelAsked, []);
 });
 
 test("the service with no friend online, or with the network off, asks nobody", async (t) => {
