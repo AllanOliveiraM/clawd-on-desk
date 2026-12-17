@@ -68,7 +68,7 @@ This document holds the per-file responsibility table that was previously embedd
 | `src/friends/friends-skits.js` | 双人场景的数据（每拍主人一段、客人一段，`level` 为所需友谊等级，如 `hatHeist` 为 1 且主人要戴帽子、`hug` 为 2；拍子的 `effect` 是 `take-hat` / `give-back`）、按两边性格、友谊等级和主人的帽子抽签的 `planVisit`、决定互换角色和接球结果的 `resolveSkit`；纯函数 |
 | `src/friends/friends-friendship.js` | 友谊规则：每种时刻的点数、每个本地日最多 20 点、四个等级（0 / 10 / 30 / 80），以及自发拜访的概率、时段（7–23 点）与同一好友 45 分钟间隔；纯函数 |
 | `src/friends/guest-window.js` | 主人屏幕上的客人窗口：站位（close / beside / near / far / behind）、走路（身体和主人重叠时藏到主人身后）、播放、换装、戴上偷来的帽子（`wearHat`）、被扔过来时从边缘旋转着飞进来（`fly`，用 `gravity.js` 的 `advanceThrow` 和旋转）、点击反应和「送回家」菜单、离开（`boxIn` + `boxLift`，快速离开 4 s 内）、跟随主人和显示器变化；Linux 上身体上方的小命中窗口 |
-| `src/friends/friends-ball.js` | 跨屏玩球：抛物线 `pathTo`、失误率 `missChance`、按高度接球 `catchFor`、外侧边缘 `outerSideFor`、`bodyOnScreen`，以及一场球赛的两端 `createRally`（`ball` / `ball-end`、6 s 无回应、工作等打断无比分）；无 Electron |
+| `src/friends/friends-ball.js` | 跨屏玩球：抛物线 `pathTo`、失误率 `missChance`、按高度接球 `catchFor`、外侧边缘 `outerSideFor`、`bodyOnScreen`，以及一场球赛的两端 `createRally`（`ball` / `ball-end`、6 s 无回应、工作等打断无比分、好友发球的防刷：每场后 20 s、10 分钟最多 6 次）；无 Electron |
 | `src/friends/ball-window.js` + `src/ball.html` | 球的窗口：pet 宽度的 0.3，透明、不可聚焦、鼠标穿透、不进任务栏，一次一个，球赛结束即销毁；页面只有一张 `<img>`（`assets/svg/clawd-friends-ball.svg`），无脚本、无 preload |
 | `src/guest.html` + `src/guest.css` + `src/guest-renderer.js` + `src/preload-guest.js` | 客人页面：`<object>` 播放 SVG，衣物按宠物的顺序分五层，在主人身后时淡出；preload 只收四种消息、发五种，每种都先校验 |
 | `src/guest-hit.html` + `src/preload-guest-hit.js` | Linux 上客人身体上方命中窗口的空白页面：只报告点了身体哪一半和右键，不向页面暴露任何东西 |

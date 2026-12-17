@@ -27,11 +27,11 @@ When the host wears a hat, the guest may pounce and take it. Most of the time he
 
 ### Throw him to a friend
 
-With `Gravity` on, throw your Clawd hard at the outer edge of your screen while a friend is online. If the friend says yes before he hits the wall, he goes through it and flies in spinning on the friend's screen, lands dizzy, and the visit goes on as usual. Otherwise he bounces as always. The edge between two of your own monitors never sends him away.
+With `Gravity` on, throw your Clawd hard at the outer edge of your screen while a friend is online. If the friend says yes before he hits the wall, he goes through it and flies in spinning on the friend's screen, lands dizzy, and the visit goes on as usual. Without a yes by then he bounces as always; and if his box cannot take his place at home within a moment, he drops to the floor by the wall instead. The edge between two of your own monitors never sends him away.
 
 ### Ball game
 
-`Play ball` next to an online friend, on the Friends page or in the pet's `Friends` menu. Each Clawd stays on his own screen and the ball flies from one to the other. Every touch makes a miss more likely. At the end both get a bubble with the touches and your record together. Work, Do Not Disturb or a visit end the game with no score.
+`Play ball` next to an online friend, on the Friends page or in the pet's `Friends` menu. Each Clawd stays on his own screen and the ball flies from one to the other. Every touch makes a miss more likely. At the end both get a bubble with the touches and your record together. Work, Do Not Disturb, a visit your Clawd says yes to, `Block` or `Remove` end the game with no score. The game has no switch of its own: `Accept visits` does not apply to it. A friend who serves again and again is turned down, with no score and no bubble: for 20 seconds after each game he served, and once 6 of his serves were played in 10 minutes.
 
 ### Privacy
 
